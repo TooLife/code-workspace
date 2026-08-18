@@ -1,5 +1,7 @@
 # Code Workspace
 
+[English](README.md) | [中文](README.zh-CN.md)
+
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
 Current version: **0.1.27**.
