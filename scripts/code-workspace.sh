@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Code Workspace launcher: cw-<slug>/ + .code-workspace
 # Usage:
-#   req-workspace.sh --name <slug> --repo <SPEC> [--repo <SPEC> ...]
-#   req-workspace.sh init|list|open <slug>
+#   code-workspace.sh --name <slug> --repo <SPEC> [--repo <SPEC> ...]
+#   code-workspace.sh init|list|open <slug>
 #   [--parent DIR] [--base REF] [--branch BRANCH] [--no-open]
 set -euo pipefail
 
@@ -17,10 +17,10 @@ COMMAND="create"
 usage() {
   cat <<'EOF' >&2
 用法:
-  req-workspace.sh --name <slug> --repo <SPEC> [--repo <SPEC> ...]
-  req-workspace.sh init
-  req-workspace.sh list
-  req-workspace.sh open <slug>
+  code-workspace.sh --name <slug> --repo <SPEC> [--repo <SPEC> ...]
+  code-workspace.sh init
+  code-workspace.sh list
+  code-workspace.sh open <slug>
   [--parent DIR] [--base REF] [--branch BRANCH] [--no-open]
 
 SPEC: [worktree:|ref:]SOURCE[=ALIAS][:SUBPATH][@BRANCH]
@@ -86,7 +86,7 @@ cmd_list() {
 
 cmd_open() {
   if [[ -z "$SLUG" ]]; then
-    echo "错误: open 需要 slug，例如: req-workspace.sh open kafka-canary-v1" >&2
+    echo "错误: open 需要 slug，例如: code-workspace.sh open kafka-canary-v1" >&2
     exit 1
   fi
   local req_dir ws

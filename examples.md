@@ -13,7 +13,7 @@ Reload Window 后用左侧「Code Workspace」面板，不必手写 `--repo`。
 ## 1. 业务仓 + 部署仓子目录
 
 ```bash
-bash ./scripts/req-workspace.sh \
+bash ./scripts/code-workspace.sh \
   --name kafka-canary-v1 \
   --repo /path/to/order-service=order-service \
   --repo /path/to/deploy=deploy:apps/prod
@@ -33,7 +33,7 @@ Workspace folders：`order-service`、`deploy/apps/prod`。
 ## 2. 指定业务分支名
 
 ```bash
-bash ./scripts/req-workspace.sh \
+bash ./scripts/code-workspace.sh \
   --name kafka-canary-v1 \
   --branch feature/canary-v1 \
   --repo /path/to/order-service=order-service \
@@ -43,7 +43,7 @@ bash ./scripts/req-workspace.sh \
 ## 3. 收编已有 worktree
 
 ```bash
-bash ./scripts/req-workspace.sh \
+bash ./scripts/code-workspace.sh \
   --name kafka-canary-v1 \
   --repo 'ref:/path/to/order-service-canary=order-service' \
   --repo /path/to/deploy=deploy:apps/prod
@@ -54,7 +54,7 @@ bash ./scripts/req-workspace.sh \
 ## 4. 只生成不打开
 
 ```bash
-bash ./scripts/req-workspace.sh \
+bash ./scripts/code-workspace.sh \
   --name dual-conn \
   --no-open \
   --repo /path/to/order-service \
@@ -64,5 +64,5 @@ bash ./scripts/req-workspace.sh \
 ## 5. 打开已有切片（不重建）
 
 ```bash
-bash ./scripts/req-workspace.sh open dual-conn --no-open
+bash ./scripts/code-workspace.sh open dual-conn --no-open
 ```

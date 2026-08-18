@@ -2,11 +2,11 @@
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.26**.
+Current version: **0.1.27**.
 
 Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give the workspace a name, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
-The launcher `scripts/req-workspace.sh` is bundled in the VSIX. This repository is the standalone extension; it is not a Cursor Skill and does not live under `~/.cursor/skills`.
+The launcher `scripts/code-workspace.sh` is bundled in the VSIX. This repository is the standalone extension; it is not a Cursor Skill and does not live under `~/.cursor/skills`.
 
 ## Install
 
@@ -18,7 +18,7 @@ bash ./install.sh
 
 Then **Developer: Reload Window**. **Code Workspace** appears in the Activity Bar.
 
-Or: Extensions → **Install from VSIX…** → `req-slice-0.1.26.vsix`.
+Or: Extensions → **Install from VSIX…** → `req-slice-0.1.27.vsix`.
 
 ## Panel
 
@@ -94,7 +94,7 @@ Git cannot check out the same branch in two worktrees. Two workspace names that 
 | --- | --- | --- |
 | `reqSlice.parentFolder` | `~/Documents/code-workspace` | Generated workspaces + `repos.yaml` |
 | `reqSlice.cloneFolder` | `~/Documents/code-workspace/repos` | Destination for **Add Remote** clones |
-| `reqSlice.scriptPath` | bundled `scripts/req-workspace.sh` | Override the launcher |
+| `reqSlice.scriptPath` | bundled `scripts/code-workspace.sh` | Override the launcher |
 | `reqSlice.baseRef` | `origin/production` | Base ref when creating a **new** branch worktree |
 | `reqSlice.openInNewWindow` | `true` | Open launched / updated / existing workspaces in a new window |
 
@@ -110,7 +110,7 @@ Git cannot check out the same branch in two worktrees. Two workspace names that 
 The side panel is the main entry. The extension always passes `--no-open` and then opens the window itself.
 
 ```bash
-bash ./scripts/req-workspace.sh --name <name> --repo <SPEC> [--repo <SPEC> ...]
+bash ./scripts/code-workspace.sh --name <name> --repo <SPEC> [--repo <SPEC> ...]
 ```
 
 Useful flags: `--parent`, `--base`, `--branch`, `--no-open`. Also: `init`, `list`, `open <name>`.

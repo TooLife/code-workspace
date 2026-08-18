@@ -5,7 +5,7 @@
 ## CLI
 
 ```bash
-bash ./scripts/req-workspace.sh \
+bash ./scripts/code-workspace.sh \
   --name <slug> \
   --repo <SPEC> \
   [--repo <SPEC> ...] \
@@ -14,9 +14,9 @@ bash ./scripts/req-workspace.sh \
   [--branch <branch>] \
   [--no-open]
 
-bash ./scripts/req-workspace.sh init
-bash ./scripts/req-workspace.sh list
-bash ./scripts/req-workspace.sh open <slug>
+bash ./scripts/code-workspace.sh init
+bash ./scripts/code-workspace.sh list
+bash ./scripts/code-workspace.sh open <slug>
 ```
 
 | 参数 | 必填 | 说明 |

@@ -20,7 +20,7 @@ function defaultCloneFolder() {
 }
 
 function defaultScript() {
-  return path.join(__dirname, "scripts", "req-workspace.sh");
+  return path.join(__dirname, "scripts", "code-workspace.sh");
 }
 
 function cfg() {
