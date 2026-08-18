@@ -7,7 +7,7 @@
 ## CLI
 
 ```bash
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh \
+bash extension/scripts/req-workspace.sh \
   --name <slug> \
   --repo <SPEC> \
   [--repo <SPEC> ...] \
@@ -16,16 +16,16 @@ bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh \
   [--branch <branch>] \
   [--no-open]
 
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh init
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh list
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh open <slug>
+bash extension/scripts/req-workspace.sh init
+bash extension/scripts/req-workspace.sh list
+bash extension/scripts/req-workspace.sh open <slug>
 ```
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
-| `--name` | 创建时是 | slug；目录名 `requirements-<slug>` |
+| `--name` | 创建时是 | workspace name（字母/数字/`_`/`-`，无空格）；目录名 `cw-<slug>` |
 | `--repo` | 创建时是（可重复） | 见 SKILL.md SPEC |
-| `--parent` | 否 | 默认 `$HOME/Documents/bgkj/requirements` |
+| `--parent` | 否 | 默认 `$HOME/Documents/code-workspace` |
 | `--base` | 否 | 默认 `origin/production` |
 | `--branch` | 否 | 默认 `req/<slug>` |
 | `--no-open` | 否 | 只生成，不调用 `cursor` |
@@ -46,7 +46,7 @@ bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh open <slug>
 
 ```text
 OPENED=0|1
-PATH=<requirements-dir>
+PATH=<cw-dir>
 WORKSPACE=<code-workspace-file>
 ```
 

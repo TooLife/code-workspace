@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 需求切片启动器：requirements-<slug>/ + .code-workspace
+# Code Workspace launcher: cw-<slug>/ + .code-workspace
 # Usage:
 #   req-workspace.sh --name <slug> --repo <SPEC> [--repo <SPEC> ...]
 #   req-workspace.sh init|list|open <slug>
@@ -7,7 +7,7 @@
 set -euo pipefail
 
 SLUG=""
-PARENT="${HOME}/Documents/bgkj/requirements"
+PARENT="${HOME}/Documents/code-workspace"
 BASE_REF="origin/production"
 BRANCH=""
 NO_OPEN=0
@@ -45,20 +45,39 @@ EOF
   echo "PATH=${PARENT}"
 }
 
+resolve_workspace_dir() {
+  local slug="$1"
+  if [[ -d "${PARENT}/cw-${slug}" ]]; then
+    printf '%s\n' "${PARENT}/cw-${slug}"
+  elif [[ -d "${PARENT}/requirements-${slug}" ]]; then
+    printf '%s\n' "${PARENT}/requirements-${slug}"
+  else
+    printf '%s\n' "${PARENT}/cw-${slug}"
+  fi
+}
+
 cmd_list() {
   mkdir -p "$PARENT"
   echo "| SLUG | FOLDERS | WORKSPACE |"
   echo "| --- | --- | --- |"
-  local dir slug ws count
+  local dir slug ws count listed base
+  listed=" "
   shopt -s nullglob
-  for dir in "${PARENT}"/requirements-*; do
+  for dir in "${PARENT}"/cw-* "${PARENT}"/requirements-*; do
     [[ -d "$dir" ]] || continue
-    slug="${dir##*/requirements-}"
-    ws="${dir}/requirements-${slug}.code-workspace"
-    count=0
-    if [[ -f "$ws" ]]; then
-      count="$(grep -c '"path"' "$ws" || true)"
+    base="$(basename "$dir")"
+    if [[ "$base" == cw-* ]]; then
+      slug="${base#cw-}"
+    elif [[ "$base" == requirements-* ]]; then
+      slug="${base#requirements-}"
+    else
+      continue
     fi
+    [[ "$listed" == *" ${slug} "* ]] && continue
+    ws="${dir}/${base}.code-workspace"
+    [[ -f "$ws" ]] || continue
+    listed="${listed}${slug} "
+    count="$(grep -c '"path"' "$ws" || true)"
     echo "| ${slug} | ${count} | ${ws} |"
   done
   shopt -u nullglob
@@ -71,8 +90,8 @@ cmd_open() {
     exit 1
   fi
   local req_dir ws
-  req_dir="${PARENT}/requirements-${SLUG}"
-  ws="${req_dir}/requirements-${SLUG}.code-workspace"
+  req_dir="$(resolve_workspace_dir "$SLUG")"
+  ws="${req_dir}/$(basename "$req_dir").code-workspace"
   if [[ ! -f "$ws" ]]; then
     echo "错误: 切片不存在: ${ws}" >&2
     echo "请先创建，或检查 --parent / slug。" >&2
@@ -132,8 +151,8 @@ if [[ -z "$SLUG" ]]; then
   usage
   exit 1
 fi
-if [[ ! "$SLUG" =~ ^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$ ]]; then
-  echo "错误: slug 仅允许小写字母/数字/._- ，且不能以分隔符开头或结尾: ${SLUG}" >&2
+if [[ ! "$SLUG" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  echo "错误: workspace name 仅允许字母、数字、_、- ，不允许空格: ${SLUG}" >&2
   exit 1
 fi
 if [[ ${#REPOS[@]} -eq 0 ]]; then
@@ -144,8 +163,8 @@ fi
 
 # 全局 --branch 可选；未指定时每个仓用 SPEC 里的 @branch，再否则保持当前检出
 
-REQ_DIR="${PARENT}/requirements-${SLUG}"
-WS_FILE="${REQ_DIR}/requirements-${SLUG}.code-workspace"
+REQ_DIR="$(resolve_workspace_dir "$SLUG")"
+WS_FILE="${REQ_DIR}/$(basename "$REQ_DIR").code-workspace"
 mkdir -p "$REQ_DIR"
 
 # folders_json_parts collected as lines: {"name":"...","path":"..."}
@@ -263,6 +282,56 @@ add_new_branch_worktree() {
   git -C "$main_root" worktree add -b "$branch" "$dest" "$base"
 }
 
+add_isolated_worktree() {
+  local main_root="$1"
+  local dest="$2"
+  local branch="$3"
+  local isolated="req/${SLUG}/${ALIAS}"
+
+  if git -C "$main_root" show-ref --verify --quiet "refs/heads/${branch}"; then
+    if git -C "$main_root" worktree add "$dest" "$branch" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  if git -C "$main_root" show-ref --verify --quiet "refs/remotes/origin/${branch}"; then
+    if git -C "$main_root" worktree add -b "$branch" "$dest" "origin/${branch}" >/dev/null 2>&1; then
+      return 0
+    fi
+    if git -C "$main_root" worktree add -b "$isolated" "$dest" "origin/${branch}"; then
+      echo "分支 ${branch} 已在其他 worktree 检出，改用 ${isolated}"
+      return 0
+    fi
+  fi
+  if git -C "$main_root" show-ref --verify --quiet "refs/heads/${branch}"; then
+    if git -C "$main_root" worktree add -b "$isolated" "$dest" "$branch"; then
+      echo "分支 ${branch} 已在其他 worktree 检出，改用 ${isolated}"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+checkout_dest_branch() {
+  local dest="$1"
+  local branch="$2"
+  local main_root="$3"
+  local current
+  current="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
+  if [[ "$current" == "$branch" ]]; then
+    return 0
+  fi
+  if git -C "$dest" checkout "$branch"; then
+    return 0
+  fi
+  if git -C "$main_root" show-ref --verify --quiet "refs/remotes/origin/${branch}"; then
+    if git -C "$dest" checkout -B "$branch" "origin/${branch}"; then
+      return 0
+    fi
+  fi
+  echo "错误: 无法在 ${dest} 切换到 ${branch}（该分支可能已在其他 worktree 检出）" >&2
+  return 1
+}
+
 json_escape() {
   # minimal JSON string escape
   local s="$1"
@@ -376,19 +445,24 @@ process_repo() {
     fi
     mode_note="$2"
     branch_now="$3"
-    if [[ -n "$SUBPATH" ]]; then
-      if [[ ! -e "${root}/${SUBPATH}" ]]; then
-        echo "错误: SUBPATH 不存在: ${root}/${SUBPATH}" >&2
-        exit 1
-      fi
-      if [[ "$root" == "$dest" ]]; then
+    if [[ -n "$SUBPATH" && ! -e "${root}/${SUBPATH}" ]]; then
+      echo "错误: SUBPATH 不存在: ${root}/${SUBPATH}" >&2
+      exit 1
+    fi
+    local dest_abs="" root_abs
+    root_abs="$(cd "$root" && pwd -P)"
+    if [[ -d "$dest" ]]; then
+      dest_abs="$(cd "$dest" && pwd -P)"
+    fi
+    if [[ -n "$dest_abs" && "$root_abs" == "$dest_abs" ]]; then
+      if [[ -n "$SUBPATH" ]]; then
         folder_path="${ALIAS}/${SUBPATH}"
       else
-        folder_path="${root}/${SUBPATH}"
+        folder_path="$ALIAS"
       fi
     else
-      if [[ "$root" == "$dest" ]]; then
-        folder_path="$ALIAS"
+      if [[ -n "$SUBPATH" ]]; then
+        folder_path="${root}/${SUBPATH}"
       else
         folder_path="$root"
       fi
@@ -408,48 +482,53 @@ process_repo() {
     exit 1
   fi
 
-  local main_root existing
+  local main_root
   main_root="$(resolve_main_root "$SOURCE")"
   git -C "$main_root" fetch origin --prune >/dev/null 2>&1 || true
 
   if [[ -z "$want_branch" ]]; then
-    branch_now="$(git -C "$SOURCE" rev-parse --abbrev-ref HEAD)"
-    emit_folder "$SOURCE" "current" "$branch_now"
-    return
-  fi
-
-  branch_now="$(git -C "$SOURCE" rev-parse --abbrev-ref HEAD)"
-  if [[ "$branch_now" == "$want_branch" ]]; then
-    emit_folder "$SOURCE" "current" "$want_branch"
-    return
-  fi
-
-  existing="$(find_worktree_for_branch "$main_root" "$want_branch" || true)"
-  if [[ -n "$existing" ]]; then
-    echo "复用已有 worktree: ${existing} (${want_branch})"
-    emit_folder "$existing" "open-worktree" "$want_branch"
-    return
-  fi
-
-  if branch_exists "$main_root" "$want_branch"; then
-    if ! checkout_existing_branch "$SOURCE" "$want_branch" "$main_root"; then
-      echo "错误: ${ALIAS} 分支 ${want_branch} 已存在，但无法 checkout。" >&2
-      exit 2
+    want_branch="$(git -C "$SOURCE" rev-parse --abbrev-ref HEAD)"
+    if [[ "$want_branch" == "HEAD" ]]; then
+      want_branch=""
     fi
-    echo "已 checkout ${ALIAS} -> ${want_branch}"
-    emit_folder "$SOURCE" "checkout" "$want_branch"
-    return
   fi
 
   if [[ -e "$dest" ]]; then
     if git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      if [[ -n "$want_branch" ]]; then
+        if ! checkout_dest_branch "$dest" "$want_branch" "$main_root"; then
+          exit 2
+        fi
+      fi
       branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
-      echo "复用切片目录内 worktree: ${dest} (${branch_now})"
-      emit_folder "$dest" "reuse-dest" "$branch_now"
+      echo "复用需求目录 worktree: ${dest} (${branch_now})"
+      emit_folder "$dest" "dest" "$branch_now"
       return
     fi
     echo "错误: 路径已存在但不是 git worktree: ${dest}" >&2
     exit 1
+  fi
+
+  if [[ -z "$want_branch" ]]; then
+    echo "创建 worktree ${ALIAS} <- HEAD"
+    if ! git -C "$main_root" worktree add --detach "$dest" "$(git -C "$SOURCE" rev-parse HEAD)"; then
+      echo "错误: 无法为 ${ALIAS} 创建 worktree" >&2
+      exit 2
+    fi
+    branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
+    emit_folder "$dest" "detach" "$branch_now"
+    return
+  fi
+
+  if branch_exists "$main_root" "$want_branch"; then
+    if ! add_isolated_worktree "$main_root" "$dest" "$want_branch"; then
+      echo "错误: 无法为 ${ALIAS} 创建 worktree ${want_branch}" >&2
+      exit 2
+    fi
+    branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
+    echo "已创建 worktree ${ALIAS} -> ${branch_now}"
+    emit_folder "$dest" "worktree" "$branch_now"
+    return
   fi
 
   local base_ref
@@ -459,7 +538,8 @@ process_repo() {
     echo "错误: 创建 worktree 失败: ${ALIAS} ${want_branch} (base=${base_ref})" >&2
     exit 2
   fi
-  emit_folder "$dest" "create-worktree" "$want_branch"
+  branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
+  emit_folder "$dest" "create-worktree" "$branch_now"
 }
 
 for spec in "${REPOS[@]}"; do
@@ -478,8 +558,9 @@ done
     _first=0
   done
   printf '\n  ],\n'
+  printf '  "settings": {\n'
+  printf '    "window.title": "%s — ${rootName}",\n' "$(json_escape "$SLUG")"
   cat <<'EOF'
-  "settings": {
     "files.exclude": {
       "**/target": true,
       "**/node_modules": true,
@@ -507,7 +588,7 @@ if [[ "$NO_OPEN" -eq 1 ]]; then
   echo "跳过打开 Cursor（--no-open）"
 else
   if command -v cursor >/dev/null 2>&1; then
-    cursor "$WS_FILE"
+    cursor -n "$WS_FILE"
     OPENED=1
   else
     echo "警告: 未找到 cursor CLI，workspace 已生成: ${WS_FILE}" >&2

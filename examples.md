@@ -3,64 +3,64 @@
 ## 0. 安装侧边栏（推荐）
 
 ```bash
-bash ~/.cursor/skills/req-workspace/extension/install.sh
+bash extension/install.sh
 ```
 
 Reload Window 后用左侧「Code Workspace」面板，不必手写 `--repo`。
 
-## 1. 业务仓 + GitOps 子目录（新建统一分支）
+## 1. 业务仓 + 部署仓子目录（新建统一分支）
 
 ```bash
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh \
+bash extension/scripts/req-workspace.sh \
   --name kafka-canary-v1 \
-  --repo /Users/jason/Documents/bgkj/DIEP/erp-binlog-ms=erp-binlog-ms \
-  --repo /Users/jason/Documents/bgkj/tencent-gitops=gitops:tencent-prod/apps
+  --repo /path/to/order-service=order-service \
+  --repo /path/to/deploy=deploy:apps/prod
 ```
 
 结果：
 
 ```text
-~/Documents/bgkj/requirements/requirements-kafka-canary-v1/
-├── erp-binlog-ms/          # branch req/kafka-canary-v1
-├── gitops/                 # branch req/kafka-canary-v1
-└── requirements-kafka-canary-v1.code-workspace
+~/Documents/code-workspace/cw-kafka-canary-v1/
+├── order-service/          # branch req/kafka-canary-v1
+├── deploy/                 # branch req/kafka-canary-v1
+└── cw-kafka-canary-v1.code-workspace
 ```
 
-Workspace folders：`erp-binlog-ms`、`gitops/tencent-prod/apps`。
+Workspace folders：`order-service`、`deploy/apps/prod`。
 
 ## 2. 指定业务分支名
 
 ```bash
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh \
+bash extension/scripts/req-workspace.sh \
   --name kafka-canary-v1 \
-  --branch tzj_prod_kafka_canary_v1 \
-  --repo /Users/jason/Documents/bgkj/DIEP/erp-binlog-ms=erp-binlog-ms \
-  --repo /Users/jason/Documents/bgkj/tencent-gitops=gitops:tencent-prod/apps
+  --branch feature/canary-v1 \
+  --repo /path/to/order-service=order-service \
+  --repo /path/to/deploy=deploy:apps/prod
 ```
 
-## 3. 收编已有 /nwt worktree
+## 3. 收编已有 worktree
 
 ```bash
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh \
+bash extension/scripts/req-workspace.sh \
   --name kafka-canary-v1 \
-  --repo 'ref:/Users/jason/Documents/bgkj/DIEP/erp-binlog-ms-tzj_prod_kafka_canary_v1=erp-binlog-ms' \
-  --repo /Users/jason/Documents/bgkj/tencent-gitops=gitops:tencent-prod/apps
+  --repo 'ref:/path/to/order-service-canary=order-service' \
+  --repo /path/to/deploy=deploy:apps/prod
 ```
 
-`erp-binlog-ms` 在 workspace 中为绝对路径；`gitops` 仍在需求目录内建 worktree。
+`order-service` 在 workspace 中为绝对路径；`deploy` 仍在需求目录内建 worktree。
 
 ## 4. 只生成不打开
 
 ```bash
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh \
+bash extension/scripts/req-workspace.sh \
   --name dual-conn \
   --no-open \
-  --repo /Users/jason/Documents/bgkj/DIEP/erp-binlog-ms \
-  --repo /Users/jason/Documents/bgkj/DIEP/erp-basedata-ms
+  --repo /path/to/order-service \
+  --repo /path/to/inventory-service
 ```
 
 ## 5. 打开已有切片（不重建）
 
 ```bash
-bash ~/.cursor/skills/req-workspace/scripts/req-workspace.sh open dual-conn --no-open
+bash extension/scripts/req-workspace.sh open dual-conn --no-open
 ```

@@ -2,7 +2,7 @@
   "name": "req-slice",
   "displayName": "Code Workspace",
   "description": "Build a Cursor multi-root workspace from Git repositories: add local or remote repos, set a branch per repo, then launch or update.",
-  "version": "0.1.11",
+  "version": "0.1.26",
   "publisher": "localcoder",
   "engines": {
     "vscode": "^1.80.0"
@@ -60,17 +60,17 @@
         "reqSlice.parentFolder": {
           "type": "string",
           "default": "",
-          "description": "Directory for generated workspaces and repos.yaml. Leave empty to use ~/Documents/bgkj/requirements."
+          "description": "Directory for generated workspaces and repos.yaml. Leave empty to use ~/Documents/code-workspace."
         },
         "reqSlice.cloneFolder": {
           "type": "string",
           "default": "",
-          "description": "Directory for clones created by Add Remote. Leave empty to use ~/Documents/bgkj/repos."
+          "description": "Directory for clones created by Add Remote. Leave empty to use ~/Documents/code-workspace/repos."
         },
         "reqSlice.scriptPath": {
           "type": "string",
           "default": "",
-          "description": "Path to req-workspace.sh. Leave empty to use ~/.cursor/skills/req-workspace/scripts/req-workspace.sh."
+          "description": "Path to req-workspace.sh. Leave empty to use the script bundled with this extension."
         },
         "reqSlice.baseRef": {
           "type": "string",

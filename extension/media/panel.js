@@ -7,7 +7,6 @@ const state = {
   selected: [],
   branches: {},
   slug: "",
-  repoQuery: "",
   launching: false,
   error: "",
   info: "",
@@ -15,13 +14,8 @@ const state = {
 
 let repoListScroll = 0;
 
-function sanitizeSlug(raw) {
-  return String(raw || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^a-z0-9._-]/g, "")
-    .replace(/^[-.]+|[-.]+$/g, "");
+function isValidWorkspaceName(raw) {
+  return /^[A-Za-z0-9_-]+$/.test(String(raw || ""));
 }
 
 function persist() {
@@ -29,29 +23,7 @@ function persist() {
     slug: state.slug,
     selected: state.selected,
     branches: state.branches,
-    repoQuery: state.repoQuery,
   });
-}
-
-function repoSearchHay(repo) {
-  return [
-    repo.alias,
-    repo.path,
-    repo.subpath,
-    repo.branch,
-    repo.currentBranch,
-    state.branches[repo.alias],
-  ]
-    .filter(Boolean)
-    .join("\n")
-    .toLowerCase();
-}
-
-function repoMatchesQuery(repo, query) {
-  const q = (query || "").trim().toLowerCase();
-  if (!q) return true;
-  const hay = repoSearchHay(repo);
-  return q.split(/\s+/).every((part) => hay.includes(part));
 }
 
 function rememberRepoScroll() {
@@ -59,16 +31,7 @@ function rememberRepoScroll() {
   if (scroller) repoListScroll = scroller.scrollTop;
 }
 
-let pendingSearchCaret = null;
-
-function restoreRepoSearchUi() {
-  const search = document.getElementById("repoSearch");
-  if (search && pendingSearchCaret != null) {
-    const pos = Math.min(pendingSearchCaret, search.value.length);
-    search.focus();
-    search.setSelectionRange(pos, pos);
-    pendingSearchCaret = null;
-  }
+function restoreRepoScroll() {
   const scroller = document.getElementById("repoScroll");
   if (scroller) scroller.scrollTop = repoListScroll;
 }
@@ -90,8 +53,9 @@ function render() {
   const root = document.getElementById("app");
   fillDefaultBranches();
   const selected = new Set(state.selected.filter((a) => state.repos.some((r) => r.alias === a)));
-  const slug = sanitizeSlug(state.slug);
-  const isUpdate = state.slices.some((s) => s.slug === slug);
+  const slug = String(state.slug || "");
+  const nameValid = isValidWorkspaceName(slug);
+  const isUpdate = nameValid && state.slices.some((s) => s.slug === slug);
   const launchLabel = state.launching
     ? isUpdate
       ? "Updating…"
@@ -99,25 +63,17 @@ function render() {
     : isUpdate
       ? "Update Workspace"
       : "Launch Workspace";
-  const slugHintText = isUpdate
-    ? `Will update existing workspace ${slug}`
-    : `Will use ${slug || "—"}`;
-  const canLaunch = slug.length > 0 && selected.size > 0 && !state.launching;
+  const canLaunch = nameValid && selected.size > 0 && !state.launching;
 
   const banners = [];
   if (state.error) banners.push(`<div class="banner error">${esc(state.error)}</div>`);
   if (state.info) banners.push(`<div class="banner info">${esc(state.info)}</div>`);
 
-  const visibleRepos = state.repos.filter((repo) => repoMatchesQuery(repo, state.repoQuery));
-
   let repoBlock;
   if (state.repos.length === 0) {
     repoBlock = `<div class="empty">No repositories yet.<br/>Add a local folder or clone a remote URL.</div>`;
   } else {
-    const listHtml =
-      visibleRepos.length === 0
-        ? `<div class="empty">No repositories match "${esc((state.repoQuery || "").trim())}".</div>`
-        : `<div class="row-list">${visibleRepos
+    const listHtml = `<div class="row-list">${state.repos
             .map((repo) => {
               const checked = selected.has(repo.alias);
               const sub = repo.subpath ? ` / ${repo.subpath}` : "";
@@ -139,18 +95,14 @@ function render() {
         </div>`;
             })
             .join("")}</div>`;
-    repoBlock = `<label class="field repo-search">
-        <span>Search</span>
-        <input type="text" id="repoSearch" value="${esc(state.repoQuery || "")}" placeholder="alias, path, or branch" ${state.launching ? "disabled" : ""}/>
-      </label>
-      <div class="repo-scroll" id="repoScroll">${listHtml}</div>`;
+    repoBlock = `<div class="list-scroll" id="repoScroll">${listHtml}</div>`;
   }
 
   let sliceBlock;
   if (state.slices.length === 0) {
     sliceBlock = `<div class="empty">No workspaces yet. They show up here after you launch one.</div>`;
   } else {
-    sliceBlock = `<div class="row-list">${state.slices
+    sliceBlock = `<div class="list-scroll" id="sliceScroll"><div class="row-list">${state.slices
       .map(
         (s) => `<div class="slice">
         <span></span>
@@ -164,7 +116,7 @@ function render() {
         </span>
       </div>`
       )
-      .join("")}</div>`;
+      .join("")}</div></div>`;
   }
 
   root.innerHTML = `
@@ -178,23 +130,16 @@ function render() {
             <button type="button" class="ghost" id="addRemote">Add Remote</button>
           </div>
         </div>
-        <div class="hint">Load or create.</div>
         ${repoBlock}
-        <div class="hint">
-          Selected ${selected.size}${
-            state.repos.length > 0
-              ? ` · showing ${visibleRepos.length}/${state.repos.length}`
-              : ""
-          }
-        </div>
+        <div class="hint">Selected ${selected.size}</div>
       </section>
       <section class="section">
-        <div class="section-head"><h2>This Workspace</h2></div>
+        <div class="section-head"><h2>New Code Workspace</h2></div>
         <label class="field">
-          <span>Requirement name</span>
+          <span>Workspace name</span>
           <input type="text" id="slug" value="${esc(state.slug)}" placeholder="e.g. kafka-canary-v1" ${state.launching ? "disabled" : ""}/>
         </label>
-        <div class="hint" id="slugHint">${esc(slugHintText)}</div>
+        <div class="hint">Letters, digits, _ and - only. No spaces.</div>
         <div class="actions">
           <button type="button" class="primary" id="launch" ${canLaunch ? "" : "disabled"}>
             ${launchLabel}
@@ -203,49 +148,36 @@ function render() {
       </section>
       <section class="section">
         <div class="section-head"><h2>Existing Workspaces</h2></div>
-        <div class="hint">Open leaves folders unchanged. Update Repos loads them so you can check more and update.</div>
         ${sliceBlock}
       </section>
       <div class="footer">
         <span class="hint">Workspaces folder</span>
         <span class="path">${esc(state.parent)}</span>
         <button type="button" class="linkish" id="pickParent">Change folder</button>
-        <button type="button" class="linkish" id="revealParent">Show in Finder</button>
+        <button type="button" class="linkish" id="revealParent">Reveal folder</button>
       </div>
     </div>
   `;
 
   const slugInput = document.getElementById("slug");
   slugInput.addEventListener("input", () => {
+    const cleaned = slugInput.value.replace(/[^A-Za-z0-9_-]/g, "");
+    if (cleaned !== slugInput.value) slugInput.value = cleaned;
     state.slug = slugInput.value;
     persist();
-    const next = sanitizeSlug(state.slug);
-    const hint = document.getElementById("slugHint");
-    if (hint) {
-      const existing = state.slices.some((s) => s.slug === next);
-      hint.textContent = existing ? `Will update existing workspace ${next}` : `Will use ${next || "—"}`;
-    }
+    const next = state.slug;
+    const valid = isValidWorkspaceName(next);
     const launch = document.getElementById("launch");
     if (launch && !state.launching) {
-      launch.disabled = !(next.length > 0 && selected.size > 0);
-      const existing = state.slices.some((s) => s.slug === next);
+      launch.disabled = !(valid && selected.size > 0);
+      const existing = valid && state.slices.some((s) => s.slug === next);
       launch.textContent = existing ? "Update Workspace" : "Launch Workspace";
     }
   });
 
   document.getElementById("addLocal").addEventListener("click", () => post("addLocal"));
   document.getElementById("addRemote").addEventListener("click", () => post("addRemote"));
-  const repoSearch = document.getElementById("repoSearch");
-  if (repoSearch) {
-    repoSearch.addEventListener("input", () => {
-      rememberRepoScroll();
-      state.repoQuery = repoSearch.value;
-      persist();
-      pendingSearchCaret = repoSearch.selectionStart;
-      render();
-    });
-  }
-  restoreRepoSearchUi();
+  restoreRepoScroll();
   document.getElementById("launch").addEventListener("click", () => {
     post("launch", {
       slug,
@@ -303,12 +235,20 @@ window.addEventListener("message", (event) => {
   const prev = vscode.getState() || {};
   const payload = msg.payload || {};
   Object.assign(state, payload);
-  if (!("slug" in payload) && !state.slug && prev.slug) state.slug = prev.slug;
-  if (!("selected" in payload) && (!state.selected || state.selected.length === 0) && prev.selected) {
-    state.selected = prev.selected;
+  if (payload.resetForm) {
+    state.slug = payload.slug || "";
+    state.selected = Array.isArray(payload.selected) ? payload.selected : [];
+    state.branches =
+      payload.branches && typeof payload.branches === "object" ? Object.assign({}, payload.branches) : {};
+    state.focusSlug = !!payload.focusSlug;
+    repoListScroll = 0;
+  } else {
+    if (!("slug" in payload) && !state.slug && prev.slug) state.slug = prev.slug;
+    if (!("selected" in payload) && (!state.selected || state.selected.length === 0) && prev.selected) {
+      state.selected = prev.selected;
+    }
+    state.branches = Object.assign({}, prev.branches || {}, state.branches || {});
   }
-  if (!("repoQuery" in payload) && !state.repoQuery && prev.repoQuery) state.repoQuery = prev.repoQuery;
-  state.branches = Object.assign({}, prev.branches || {}, state.branches || {});
   fillDefaultBranches();
   persist();
   render();
@@ -323,7 +263,6 @@ if (restored) {
   state.slug = restored.slug || "";
   state.selected = restored.selected || [];
   state.branches = restored.branches || {};
-  state.repoQuery = restored.repoQuery || "";
 }
 
 post("ready");

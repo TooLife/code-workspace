@@ -7,12 +7,20 @@ const { spawn, spawnSync } = require("child_process");
 
 const VIEW_TYPE = "reqSlice.panel";
 
+function defaultRoot() {
+  return path.join(os.homedir(), "Documents", "code-workspace");
+}
+
 function defaultParent() {
-  return path.join(os.homedir(), "Documents", "bgkj", "requirements");
+  return defaultRoot();
+}
+
+function defaultCloneFolder() {
+  return path.join(defaultRoot(), "repos");
 }
 
 function defaultScript() {
-  return path.join(os.homedir(), ".cursor", "skills", "req-workspace", "scripts", "req-workspace.sh");
+  return path.join(__dirname, "scripts", "req-workspace.sh");
 }
 
 function cfg() {
@@ -21,8 +29,7 @@ function cfg() {
   const scriptPath = (c.get("scriptPath") || "").trim() || defaultScript();
   const baseRef = (c.get("baseRef") || "origin/production").trim();
   const openInNewWindow = c.get("openInNewWindow") !== false;
-  const cloneFolder =
-    (c.get("cloneFolder") || "").trim() || path.join(os.homedir(), "Documents", "bgkj", "repos");
+  const cloneFolder = (c.get("cloneFolder") || "").trim() || defaultCloneFolder();
   return { parent, scriptPath, baseRef, openInNewWindow, cloneFolder };
 }
 
@@ -109,16 +116,36 @@ function saveCatalog(parent, catalog) {
   fs.writeFileSync(catalogPath(parent), `${lines.join("\n")}\n`);
 }
 
+function resolveWorkspace(parent, slug) {
+  const candidates = [
+    { prefix: "cw-", dir: path.join(parent, `cw-${slug}`) },
+    { prefix: "requirements-", dir: path.join(parent, `requirements-${slug}`) },
+  ];
+  for (const item of candidates) {
+    const workspace = path.join(item.dir, `${item.prefix}${slug}.code-workspace`);
+    if (fs.existsSync(workspace)) return { dir: item.dir, workspace, prefix: item.prefix };
+  }
+  const dir = path.join(parent, `cw-${slug}`);
+  return { dir, workspace: path.join(dir, `cw-${slug}.code-workspace`), prefix: "cw-" };
+}
+
 function listSlices(parent) {
   if (!fs.existsSync(parent)) return [];
   const slices = [];
-  for (const name of fs.readdirSync(parent)) {
-    const match = name.match(/^requirements-(.+)$/);
+  const seen = new Set();
+  const names = fs.readdirSync(parent).sort((a, b) => {
+    const rank = (name) => (name.startsWith("cw-") ? 0 : 1);
+    return rank(a) - rank(b) || a.localeCompare(b);
+  });
+  for (const name of names) {
+    const match = name.match(/^(cw-|requirements-)(.+)$/);
     if (!match) continue;
-    const slug = match[1];
+    const prefix = match[1];
+    const slug = match[2];
+    if (seen.has(slug)) continue;
     const dir = path.join(parent, name);
     if (!fs.statSync(dir).isDirectory()) continue;
-    const workspace = path.join(dir, `requirements-${slug}.code-workspace`);
+    const workspace = path.join(dir, `${prefix}${slug}.code-workspace`);
     if (!fs.existsSync(workspace)) continue;
     let folderCount = 0;
     try {
@@ -127,6 +154,7 @@ function listSlices(parent) {
     } catch {
       folderCount = 0;
     }
+    seen.add(slug);
     slices.push({ slug, folderCount, workspace });
   }
   slices.sort((a, b) => a.slug.localeCompare(b.slug));
@@ -420,9 +448,35 @@ function runScript(scriptPath, args) {
   });
 }
 
+function findCursorCli() {
+  const extraPath = [
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    path.join("/Applications", "Cursor.app", "Contents", "Resources", "app", "bin"),
+  ].join(path.delimiter);
+  const env = Object.assign({}, process.env, {
+    PATH: `${extraPath}${path.delimiter}${process.env.PATH || ""}`,
+  });
+  const found = spawnSync("bash", ["-c", "command -v cursor"], { encoding: "utf8", env });
+  const bin = (found.stdout || "").trim().split("\n")[0];
+  if (bin && fs.existsSync(bin)) return bin;
+  const fallbacks = [
+    "/usr/local/bin/cursor",
+    "/opt/homebrew/bin/cursor",
+    path.join("/Applications", "Cursor.app", "Contents", "Resources", "app", "bin", "cursor"),
+  ];
+  return fallbacks.find((item) => fs.existsSync(item)) || "";
+}
+
 async function openWorkspace(workspaceFile, newWindow) {
   const uri = vscode.Uri.file(workspaceFile);
-  await vscode.commands.executeCommand("vscode.openFolder", uri, newWindow);
+  const options = newWindow === false ? { forceReuseWindow: true } : { forceNewWindow: true };
+  const cli = newWindow === false ? "" : findCursorCli();
+  if (cli) {
+    const launched = spawnSync(cli, ["-n", workspaceFile], { encoding: "utf8", timeout: 15000 });
+    if (!launched.error && launched.status === 0) return;
+  }
+  await vscode.commands.executeCommand("vscode.openFolder", uri, options);
 }
 
 class SliceViewProvider {
@@ -607,11 +661,12 @@ class SliceViewProvider {
     if (!fs.existsSync(scriptPath)) {
       throw new Error(`Launcher script not found: ${scriptPath}`);
     }
-    if (!/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/.test(slug || "")) {
-      throw new Error("Requirement name may only use lowercase letters, digits, and hyphens");
+    if (!/^[A-Za-z0-9_-]+$/.test(slug || "")) {
+      throw new Error("Workspace name may only use letters, digits, _ and -");
     }
     const catalog = loadCatalog(parent);
-    const workspace = path.join(parent, `requirements-${slug}`, `requirements-${slug}.code-workspace`);
+    const resolved = resolveWorkspace(parent, slug);
+    const workspace = resolved.workspace;
     const existed = fs.existsSync(workspace);
     const picks = Array.isArray(repoPicks) ? repoPicks : [];
     const picked = picks
@@ -655,14 +710,20 @@ class SliceViewProvider {
       launching: false,
       error: "",
       info: existed ? `Updated ${slug}` : `Launched ${slug}`,
+      resetForm: true,
+      slug: "",
+      selected: [],
+      branches: {},
+      focusSlug: false,
     });
     await openWorkspace(workspace, openInNewWindow);
   }
 
   async loadSlice(slug) {
     const { parent } = cfg();
-    const reqDir = path.join(parent, `requirements-${slug}`);
-    const workspace = path.join(reqDir, `requirements-${slug}.code-workspace`);
+    const resolved = resolveWorkspace(parent, slug);
+    const reqDir = resolved.dir;
+    const workspace = resolved.workspace;
     if (!fs.existsSync(workspace)) {
       throw new Error(`Workspace not found: ${slug}`);
     }
@@ -717,8 +778,8 @@ class SliceViewProvider {
       slug,
       selected,
       branches,
-      repoQuery: "",
       focusSlug: true,
+      resetForm: true,
       info,
       error: unmatched.length ? `Not in catalog: ${unmatched.join(", ")}` : "",
     });
@@ -726,7 +787,7 @@ class SliceViewProvider {
 
   async openSlice(slug) {
     const { parent, openInNewWindow } = cfg();
-    const workspace = path.join(parent, `requirements-${slug}`, `requirements-${slug}.code-workspace`);
+    const workspace = resolveWorkspace(parent, slug).workspace;
     if (!fs.existsSync(workspace)) {
       throw new Error(`Workspace not found: ${slug}`);
     }

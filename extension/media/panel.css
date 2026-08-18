@@ -113,11 +113,7 @@ body {
   gap: 6px;
 }
 
-.repo-search {
-  margin: 0;
-}
-
-.repo-scroll {
+.list-scroll {
   max-height: min(38vh, 340px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -126,11 +122,11 @@ body {
   border-radius: var(--radius);
 }
 
-.repo-scroll .row-list {
+.list-scroll .row-list {
   padding: 6px;
 }
 
-.repo-scroll .empty {
+.list-scroll .empty {
   margin: 6px;
 }
 

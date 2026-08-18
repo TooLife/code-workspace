@@ -1,29 +1,121 @@
 # Code Workspace
 
-Code Workspace groups selected Git repositories into a Cursor multi-root `.code-workspace`.
+Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Add local clones or remote URLs, choose a branch for each repository, then launch a named workspace. If the branch already exists, it is checked out or an existing worktree is reused; otherwise a worktree is created. Existing workspaces can be opened unchanged, or loaded and updated with additional repositories.
+Current version: **0.1.26**.
 
-The launcher script lives at `../scripts/req-workspace.sh`.
+Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give the workspace a name, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
+
+The launcher `scripts/req-workspace.sh` is bundled in the VSIX. Runtime does not depend on Cursor Skills.
 
 ## Install
 
+Needs Node.js / `npx` (for packaging) and the `cursor` CLI (for install).
+
 ```bash
-bash ~/.cursor/skills/req-workspace/extension/install.sh
+bash ./install.sh
 ```
 
-Then run `Developer: Reload Window`. **Code Workspace** appears in the Activity Bar.
+Then **Developer: Reload Window**. **Code Workspace** appears in the Activity Bar.
 
-Or: Extensions → `Install from VSIX…` → `req-slice-0.1.11.vsix`.
+Or: Extensions → **Install from VSIX…** → `req-slice-0.1.26.vsix`.
 
-## Usage
+## Panel
 
-1. **Add Local** — select an existing Git folder (a subfolder is recorded as `subpath`)
-2. **Add Remote** — enter a Git URL and branch; the repo is cloned or fetched into `reqSlice.cloneFolder` (default `~/Documents/bgkj/repos`)
-3. Search the catalog by alias, path, or branch
-4. Check the repositories to include and set a branch for each
-5. **Launch Workspace** — resolve branches, write the `.code-workspace`, and open it in Cursor
-6. **Existing Workspaces** → **Update Repos** — load current folders, add more, then **Update Workspace**
-7. **Existing Workspaces** → **Open** — open the saved workspace without changing folders
+The side panel has three sections plus a footer.
 
-Generated workspaces default to `~/Documents/bgkj/requirements`. Change the folder at the bottom of the panel.
+### Repositories
+
+Catalog of Git repos used as inputs. Stored in `<workspaces-folder>/repos.yaml`.
+
+| Action | What it does |
+| --- | --- |
+| **Add Local** | Pick an existing Git folder. If you pick a subfolder, it is recorded as `subpath`. |
+| **Add Remote** | Enter an ssh/https URL and a branch. Clone (or fetch + checkout) into `reqSlice.cloneFolder`. |
+| checkbox | Include the repo in the next Launch / Update. |
+| **Branch** | Target branch for that repo. Empty means keep the current checkout. |
+| **×** | Remove from the catalog only. Does not delete clones or existing workspaces. |
+
+There is no catalog search. The list scrolls when it is long.
+
+### New Code Workspace
+
+| Field / button | Rules |
+| --- | --- |
+| **Workspace name** | Letters, digits, `_`, `-` only. No spaces. Invalid characters are stripped as you type. |
+| **Launch Workspace** | Name is new: create `cw-<name>/` and open it. |
+| **Update Workspace** | Same name already exists: refresh worktrees and rewrite the `.code-workspace`. |
+
+Enabled only when the name is valid and at least one repository is checked. After a successful launch or update, the form is cleared (unchecked repos, empty name).
+
+### Existing Workspaces
+
+Lists `cw-*` folders that already contain a matching `.code-workspace`.
+
+| Button | What it does |
+| --- | --- |
+| **Update Repos** | Load that workspace’s folders into the form (name, checkboxes, branches). Add more repos, then **Update Workspace**. |
+| **Open** | Open the saved file as-is. Does not fetch, does not create worktrees, does not rewrite the file. |
+
+### Footer
+
+**Workspaces folder** defaults to `~/Documents/code-workspace`. **Change folder** / **Reveal folder** point at that directory.
+
+## What Launch / Update does
+
+For each checked repo, the bundled script creates (or reuses) a linked worktree **inside this workspace’s directory**. It does not checkout the original clone, and it does not reuse another workspace’s folder.
+
+```text
+~/Documents/code-workspace/
+├── repos.yaml
+├── repos/                                    # Add Remote clones
+└── cw-<name>/
+    ├── <repo-alias>/                         # linked worktree for this name
+    ├── <other-alias>/
+    └── cw-<name>.code-workspace              # relative folder paths
+```
+
+Branch handling:
+
+- Branch exists and is free → `git worktree add <alias-path> <branch>`
+- Branch is already checked out elsewhere → still create this workspace’s directory, on `req/<name>/<alias>`
+- Branch does not exist → `git worktree add -b <branch> <alias-path> <baseRef>` (`reqSlice.baseRef`, default `origin/production`)
+- Branch field empty → current HEAD of the source clone
+
+The generated workspace file sets `window.title` to `<name> — ${rootName}` so two windows are easy to tell apart. Opening uses a **new Cursor window** by default (`cursor -n` / `forceNewWindow`).
+
+Git cannot check out the same branch in two worktrees. Two workspace names that request the same branch will still get two directories; the second one uses `req/<name>/<alias>`.
+
+## Settings
+
+`Settings` → **Code Workspace** (`reqSlice.*`). Empty strings fall back to the defaults below.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `reqSlice.parentFolder` | `~/Documents/code-workspace` | Generated workspaces + `repos.yaml` |
+| `reqSlice.cloneFolder` | `~/Documents/code-workspace/repos` | Destination for **Add Remote** clones |
+| `reqSlice.scriptPath` | bundled `scripts/req-workspace.sh` | Override the launcher |
+| `reqSlice.baseRef` | `origin/production` | Base ref when creating a **new** branch worktree |
+| `reqSlice.openInNewWindow` | `true` | Open launched / updated / existing workspaces in a new window |
+
+## Command Palette
+
+- **Code Workspace: Show Panel**
+- **Code Workspace: Add Repository** (local folder or remote URL)
+- **Code Workspace: Add Remote Repository**
+- **Code Workspace: Open Existing Workspace**
+
+## CLI (optional)
+
+The side panel is the main entry. The extension always passes `--no-open` and then opens the window itself.
+
+```bash
+bash ./scripts/req-workspace.sh --name <name> --repo <SPEC> [--repo <SPEC> ...]
+```
+
+Useful flags: `--parent`, `--base`, `--branch`, `--no-open`. Also: `init`, `list`, `open <name>`.
+
+SPEC: `[worktree:|ref:]SOURCE[=ALIAS][:SUBPATH][@BRANCH]`
+
+- Default `worktree:` — isolated worktree under `cw-<name>/<alias>/`
+- `ref:` — do not switch branches; hang the source path into the workspace as-is
