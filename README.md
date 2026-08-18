@@ -4,7 +4,7 @@
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.27**.
+Current version: **0.1.28**.
 
 Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give the workspace a name, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
@@ -20,7 +20,7 @@ bash ./install.sh
 
 Then **Developer: Reload Window**. **Code Workspace** appears in the Activity Bar.
 
-Or: Extensions → **Install from VSIX…** → `req-slice-0.1.27.vsix`.
+Or: Extensions → **Install from VSIX…** → `req-slice-0.1.28.vsix`.
 
 ## Panel
 

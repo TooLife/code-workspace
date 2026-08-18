@@ -4,7 +4,7 @@
 
 Cursor / VS Code 扩展：从 Git 仓库生成**带名称的多根目录** `.code-workspace`。
 
-当前版本：**0.1.27**。
+当前版本：**0.1.28**。
 
 在 Activity Bar 打开 **Code Workspace** 视图。添加本地或远程仓库，勾选需要的仓、为每个仓填写分支、填写 Workspace name，然后拉起。每个 Workspace name 都有**自己的 worktree 目录**，同一批仓库的不同分支会打开为**不同的 Cursor 窗口**。
 
@@ -20,7 +20,7 @@ bash ./install.sh
 
 然后执行 **Developer: Reload Window**。Activity Bar 中会出现 **Code Workspace**。
 
-或：Extensions → **Install from VSIX…** → `req-slice-0.1.27.vsix`。
+或：Extensions → **Install from VSIX…** → `req-slice-0.1.28.vsix`。
 
 ## 面板
 
