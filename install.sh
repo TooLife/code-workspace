@@ -8,7 +8,7 @@ if ! command -v npx >/dev/null 2>&1; then
   exit 1
 fi
 
-npx --yes @vscode/vsce package --allow-missing-repository --skip-license
+npx --yes @vscode/vsce package --allow-missing-repository --skip-license --baseContentUrl none --baseImagesUrl none
 
 VERSION="$(node -p "require('./package.json').version")"
 VSIX="req-slice-${VERSION}.vsix"
