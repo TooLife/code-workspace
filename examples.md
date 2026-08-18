@@ -1,17 +1,19 @@
-# /req-workspace 示例
+# CLI 示例
 
-## 0. 安装侧边栏（推荐）
+侧边栏是主入口。下面仅在需要直接跑 bundled 脚本时使用。
+
+## 0. 安装
 
 ```bash
-bash extension/install.sh
+bash ./install.sh
 ```
 
 Reload Window 后用左侧「Code Workspace」面板，不必手写 `--repo`。
 
-## 1. 业务仓 + 部署仓子目录（新建统一分支）
+## 1. 业务仓 + 部署仓子目录
 
 ```bash
-bash extension/scripts/req-workspace.sh \
+bash ./scripts/req-workspace.sh \
   --name kafka-canary-v1 \
   --repo /path/to/order-service=order-service \
   --repo /path/to/deploy=deploy:apps/prod
@@ -31,7 +33,7 @@ Workspace folders：`order-service`、`deploy/apps/prod`。
 ## 2. 指定业务分支名
 
 ```bash
-bash extension/scripts/req-workspace.sh \
+bash ./scripts/req-workspace.sh \
   --name kafka-canary-v1 \
   --branch feature/canary-v1 \
   --repo /path/to/order-service=order-service \
@@ -41,7 +43,7 @@ bash extension/scripts/req-workspace.sh \
 ## 3. 收编已有 worktree
 
 ```bash
-bash extension/scripts/req-workspace.sh \
+bash ./scripts/req-workspace.sh \
   --name kafka-canary-v1 \
   --repo 'ref:/path/to/order-service-canary=order-service' \
   --repo /path/to/deploy=deploy:apps/prod
@@ -52,7 +54,7 @@ bash extension/scripts/req-workspace.sh \
 ## 4. 只生成不打开
 
 ```bash
-bash extension/scripts/req-workspace.sh \
+bash ./scripts/req-workspace.sh \
   --name dual-conn \
   --no-open \
   --repo /path/to/order-service \
@@ -62,5 +64,5 @@ bash extension/scripts/req-workspace.sh \
 ## 5. 打开已有切片（不重建）
 
 ```bash
-bash extension/scripts/req-workspace.sh open dual-conn --no-open
+bash ./scripts/req-workspace.sh open dual-conn --no-open
 ```

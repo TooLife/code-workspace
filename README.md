@@ -6,7 +6,7 @@ Current version: **0.1.26**.
 
 Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give the workspace a name, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
-The launcher `scripts/req-workspace.sh` is bundled in the VSIX. Runtime does not depend on Cursor Skills.
+The launcher `scripts/req-workspace.sh` is bundled in the VSIX. This repository is the standalone extension; it is not a Cursor Skill and does not live under `~/.cursor/skills`.
 
 ## Install
 

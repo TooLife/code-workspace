@@ -1,13 +1,11 @@
-# /req-workspace 参考
+# CLI 参考
 
-## 界面
-
-见 [extension/README.md](extension/README.md)。扩展调用本脚本时带 `--no-open`，由扩展打开窗口。
+见 [README.md](README.md)。扩展调用本脚本时带 `--no-open`，由扩展打开窗口。
 
 ## CLI
 
 ```bash
-bash extension/scripts/req-workspace.sh \
+bash ./scripts/req-workspace.sh \
   --name <slug> \
   --repo <SPEC> \
   [--repo <SPEC> ...] \
@@ -16,15 +14,15 @@ bash extension/scripts/req-workspace.sh \
   [--branch <branch>] \
   [--no-open]
 
-bash extension/scripts/req-workspace.sh init
-bash extension/scripts/req-workspace.sh list
-bash extension/scripts/req-workspace.sh open <slug>
+bash ./scripts/req-workspace.sh init
+bash ./scripts/req-workspace.sh list
+bash ./scripts/req-workspace.sh open <slug>
 ```
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
 | `--name` | 创建时是 | workspace name（字母/数字/`_`/`-`，无空格）；目录名 `cw-<slug>` |
-| `--repo` | 创建时是（可重复） | 见 SKILL.md SPEC |
+| `--repo` | 创建时是（可重复） | `SOURCE[=ALIAS][:SUBPATH][@BRANCH]`，可选前缀 `worktree:` / `ref:` |
 | `--parent` | 否 | 默认 `$HOME/Documents/code-workspace` |
 | `--base` | 否 | 默认 `origin/production` |
 | `--branch` | 否 | 默认 `req/<slug>` |
