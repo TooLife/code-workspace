@@ -7,6 +7,8 @@ const state = {
   selected: [],
   branches: {},
   slug: "",
+  desc: "",
+  reposExpanded: true,
   launching: false,
   error: "",
   info: "",
@@ -21,8 +23,10 @@ function isValidWorkspaceName(raw) {
 function persist() {
   vscode.setState({
     slug: state.slug,
+    desc: state.desc,
     selected: state.selected,
     branches: state.branches,
+    reposExpanded: state.reposExpanded !== false,
   });
 }
 
@@ -108,6 +112,7 @@ function render() {
         <span></span>
         <span class="slice-body">
           <span class="alias">${esc(s.slug)}</span>
+          ${s.description ? `<span class="path" title="${esc(s.description)}">${esc(s.description)}</span>` : ""}
           <span class="path">${s.folderCount} repo${s.folderCount === 1 ? "" : "s"}</span>
         </span>
         <span class="slice-actions">
@@ -124,22 +129,29 @@ function render() {
       ${banners.join("")}
       <section class="section">
         <div class="section-head">
-          <h2>Repositories</h2>
+          <button type="button" class="section-toggle" id="toggleRepos" aria-expanded="${state.reposExpanded !== false ? "true" : "false"}">
+            <span class="chevron" aria-hidden="true">${state.reposExpanded !== false ? "▾" : "▸"}</span>
+            <h2>Repositories</h2>
+          </button>
           <div class="head-actions">
             <button type="button" class="ghost" id="addLocal">Add Local</button>
             <button type="button" class="ghost" id="addRemote">Add Remote</button>
           </div>
         </div>
-        ${repoBlock}
+        ${state.reposExpanded !== false ? repoBlock : ""}
         <div class="hint">Selected ${selected.size}</div>
       </section>
       <section class="section">
         <div class="section-head"><h2>New Code Workspace</h2></div>
-        <label class="field">
-          <span>Workspace name</span>
+        <label class="field form-row">
+          <span>Name</span>
           <input type="text" id="slug" value="${esc(state.slug)}" placeholder="e.g. kafka-canary-v1" ${state.launching ? "disabled" : ""}/>
         </label>
-        <div class="hint">Letters, digits, _ and - only. No spaces.</div>
+        <label class="field form-row">
+          <span>Desc</span>
+          <input type="text" id="desc" value="${esc(state.desc)}" placeholder="optional description" ${state.launching ? "disabled" : ""}/>
+        </label>
+        <div class="hint">Name: letters, digits, _ and - only. No spaces.</div>
         <div class="actions">
           <button type="button" class="primary" id="launch" ${canLaunch ? "" : "disabled"}>
             ${launchLabel}
@@ -160,6 +172,7 @@ function render() {
   `;
 
   const slugInput = document.getElementById("slug");
+  const descInput = document.getElementById("desc");
   slugInput.addEventListener("input", () => {
     const cleaned = slugInput.value.replace(/[^A-Za-z0-9_-]/g, "");
     if (cleaned !== slugInput.value) slugInput.value = cleaned;
@@ -174,13 +187,26 @@ function render() {
       launch.textContent = existing ? "Update Workspace" : "Launch Workspace";
     }
   });
+  descInput.addEventListener("input", () => {
+    state.desc = descInput.value;
+    persist();
+  });
 
+  document.getElementById("toggleRepos").addEventListener("click", () => {
+    state.reposExpanded = state.reposExpanded === false;
+    persist();
+    rememberRepoScroll();
+    render();
+  });
   document.getElementById("addLocal").addEventListener("click", () => post("addLocal"));
   document.getElementById("addRemote").addEventListener("click", () => post("addRemote"));
-  restoreRepoScroll();
+  if (state.reposExpanded !== false) restoreRepoScroll();
   document.getElementById("launch").addEventListener("click", () => {
+    const liveSlug = String((slugInput && slugInput.value) || state.slug || "");
+    const liveDesc = String((descInput && descInput.value) || state.desc || "");
     post("launch", {
-      slug,
+      slug: liveSlug,
+      desc: liveDesc,
       repos: [...selected].map((alias) => ({
         alias,
         branch: (state.branches[alias] || "").trim(),
@@ -237,6 +263,7 @@ window.addEventListener("message", (event) => {
   Object.assign(state, payload);
   if (payload.resetForm) {
     state.slug = payload.slug || "";
+    state.desc = payload.desc || "";
     state.selected = Array.isArray(payload.selected) ? payload.selected : [];
     state.branches =
       payload.branches && typeof payload.branches === "object" ? Object.assign({}, payload.branches) : {};
@@ -244,6 +271,7 @@ window.addEventListener("message", (event) => {
     repoListScroll = 0;
   } else {
     if (!("slug" in payload) && !state.slug && prev.slug) state.slug = prev.slug;
+    if (!("desc" in payload) && !state.desc && prev.desc) state.desc = prev.desc;
     if (!("selected" in payload) && (!state.selected || state.selected.length === 0) && prev.selected) {
       state.selected = prev.selected;
     }
@@ -261,8 +289,10 @@ window.addEventListener("message", (event) => {
 const restored = vscode.getState();
 if (restored) {
   state.slug = restored.slug || "";
+  state.desc = restored.desc || "";
   state.selected = restored.selected || [];
   state.branches = restored.branches || {};
+  if ("reposExpanded" in restored) state.reposExpanded = restored.reposExpanded !== false;
 }
 
 post("ready");

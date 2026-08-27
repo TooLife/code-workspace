@@ -23,8 +23,8 @@ bash ./scripts/code-workspace.sh \
 
 ```text
 ~/Documents/code-workspace/cw-kafka-canary-v1/
-├── order-service/          # branch req/kafka-canary-v1
-├── deploy/                 # branch req/kafka-canary-v1
+├── order-service/          # same branch as source HEAD (must not already be locked elsewhere)
+├── deploy/                 # same branch as source HEAD
 └── cw-kafka-canary-v1.code-workspace
 ```
 

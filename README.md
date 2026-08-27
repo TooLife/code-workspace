@@ -4,9 +4,9 @@
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.28**.
+Current version: **0.1.31**.
 
-Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give the workspace a name, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
+Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give it a Name and optional Desc, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
 The launcher `scripts/code-workspace.sh` is bundled in the VSIX. This repository is the standalone extension; it is not a Cursor Skill and does not live under `~/.cursor/skills`.
 
@@ -20,7 +20,7 @@ bash ./install.sh
 
 Then **Developer: Reload Window**. **Code Workspace** appears in the Activity Bar.
 
-Or: Extensions → **Install from VSIX…** → `req-slice-0.1.28.vsix`.
+Or: Extensions → **Install from VSIX…** → `req-slice-0.1.31.vsix`.
 
 ## Panel
 
@@ -44,11 +44,12 @@ There is no catalog search. The list scrolls when it is long.
 
 | Field / button | Rules |
 | --- | --- |
-| **Workspace name** | Letters, digits, `_`, `-` only. No spaces. Invalid characters are stripped as you type. |
+| **Name** | Letters, digits, `_`, `-` only. No spaces. Invalid characters are stripped as you type. |
+| **Desc** | Optional description, stored in the `.code-workspace` and shown in Existing Workspaces. |
 | **Launch Workspace** | Name is new: create `cw-<name>/` and open it. |
 | **Update Workspace** | Same name already exists: refresh worktrees and rewrite the `.code-workspace`. |
 
-Enabled only when the name is valid and at least one repository is checked. After a successful launch or update, the form is cleared (unchecked repos, empty name).
+Enabled only when the name is valid and at least one repository is checked. After a successful launch or update, the form is cleared (unchecked repos, empty name and description).
 
 ### Existing Workspaces
 
@@ -56,7 +57,7 @@ Lists `cw-*` folders that already contain a matching `.code-workspace`.
 
 | Button | What it does |
 | --- | --- |
-| **Update Repos** | Load that workspace’s folders into the form (name, checkboxes, branches). Add more repos, then **Update Workspace**. |
+| **Update Repos** | Load that workspace’s folders into the form (Name, Desc, checkboxes, branches). Add more repos, then **Update Workspace**. |
 | **Open** | Open the saved file as-is. Does not fetch, does not create worktrees, does not rewrite the file. |
 
 ### Footer
@@ -80,13 +81,13 @@ For each checked repo, the bundled script creates (or reuses) a linked worktree 
 Branch handling:
 
 - Branch exists and is free → `git worktree add <alias-path> <branch>`
-- Branch is already checked out elsewhere → still create this workspace’s directory, on `req/<name>/<alias>`
+- Branch is already checked out elsewhere → Launch **fails** and reports the occupying worktree path
 - Branch does not exist → `git worktree add -b <branch> <alias-path> <baseRef>` (`reqSlice.baseRef`, default `origin/production`)
 - Branch field empty → current HEAD of the source clone
 
 The generated workspace file sets `window.title` to `<name> — ${rootName}` so two windows are easy to tell apart. Opening uses a **new Cursor window** by default (`cursor -n` / `forceNewWindow`).
 
-Git cannot check out the same branch in two worktrees. Two workspace names that request the same branch will still get two directories; the second one uses `req/<name>/<alias>`.
+Git cannot check out the same branch in two worktrees. If the Branch you typed is already checked out in the source clone or another workspace, Launch stops with an error naming that path—switch that checkout away, or pick a free branch name, then retry.
 
 ## Settings
 

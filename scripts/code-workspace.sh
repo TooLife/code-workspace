@@ -3,10 +3,11 @@
 # Usage:
 #   code-workspace.sh --name <slug> --repo <SPEC> [--repo <SPEC> ...]
 #   code-workspace.sh init|list|open <slug>
-#   [--parent DIR] [--base REF] [--branch BRANCH] [--no-open]
+#   [--parent DIR] [--base REF] [--branch BRANCH] [--desc TEXT] [--no-open]
 set -euo pipefail
 
 SLUG=""
+DESC=""
 PARENT="${HOME}/Documents/code-workspace"
 BASE_REF="origin/production"
 BRANCH=""
@@ -21,7 +22,7 @@ usage() {
   code-workspace.sh init
   code-workspace.sh list
   code-workspace.sh open <slug>
-  [--parent DIR] [--base REF] [--branch BRANCH] [--no-open]
+  [--parent DIR] [--base REF] [--branch BRANCH] [--desc TEXT] [--no-open]
 
 SPEC: [worktree:|ref:]SOURCE[=ALIAS][:SUBPATH][@BRANCH]
 每个仓可带 @分支：已有则 checkout 或打开 worktree，没有才创建。
@@ -119,6 +120,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --name) SLUG="${2:-}"; shift 2 ;;
+    --desc) DESC="${2:-}"; shift 2 ;;
     --parent) PARENT="${2:-}"; shift 2 ;;
     --base) BASE_REF="${2:-}"; shift 2 ;;
     --branch) BRANCH="${2:-}"; shift 2 ;;
@@ -282,11 +284,11 @@ add_new_branch_worktree() {
   git -C "$main_root" worktree add -b "$branch" "$dest" "$base"
 }
 
-add_isolated_worktree() {
+add_worktree_for_branch() {
   local main_root="$1"
   local dest="$2"
   local branch="$3"
-  local isolated="req/${SLUG}/${ALIAS}"
+  local occupied=""
 
   if git -C "$main_root" show-ref --verify --quiet "refs/heads/${branch}"; then
     if git -C "$main_root" worktree add "$dest" "$branch" >/dev/null 2>&1; then
@@ -297,16 +299,14 @@ add_isolated_worktree() {
     if git -C "$main_root" worktree add -b "$branch" "$dest" "origin/${branch}" >/dev/null 2>&1; then
       return 0
     fi
-    if git -C "$main_root" worktree add -b "$isolated" "$dest" "origin/${branch}"; then
-      echo "分支 ${branch} 已在其他 worktree 检出，改用 ${isolated}"
-      return 0
-    fi
   fi
-  if git -C "$main_root" show-ref --verify --quiet "refs/heads/${branch}"; then
-    if git -C "$main_root" worktree add -b "$isolated" "$dest" "$branch"; then
-      echo "分支 ${branch} 已在其他 worktree 检出，改用 ${isolated}"
-      return 0
-    fi
+
+  occupied="$(find_worktree_for_branch "$main_root" "$branch" || true)"
+  if [[ -n "$occupied" ]]; then
+    echo "错误: 分支 ${branch} 已在其他 worktree 检出: ${occupied}" >&2
+    echo "请先在该目录切换走该分支，或换一个未被占用的 Branch 后再 Launch。" >&2
+  else
+    echo "错误: 无法为 ${ALIAS:-repo} 创建 worktree ${branch}" >&2
   fi
   return 1
 }
@@ -337,6 +337,9 @@ json_escape() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
   printf '%s' "$s"
 }
 
@@ -521,8 +524,7 @@ process_repo() {
   fi
 
   if branch_exists "$main_root" "$want_branch"; then
-    if ! add_isolated_worktree "$main_root" "$dest" "$want_branch"; then
-      echo "错误: 无法为 ${ALIAS} 创建 worktree ${want_branch}" >&2
+    if ! add_worktree_for_branch "$main_root" "$dest" "$want_branch"; then
       exit 2
     fi
     branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
@@ -560,6 +562,7 @@ done
   printf '\n  ],\n'
   printf '  "settings": {\n'
   printf '    "window.title": "%s — ${rootName}",\n' "$(json_escape "$SLUG")"
+  printf '    "reqSlice.description": "%s",\n' "$(json_escape "$DESC")"
   cat <<'EOF'
     "files.exclude": {
       "**/target": true,

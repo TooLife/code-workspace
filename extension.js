@@ -148,22 +148,19 @@ function listSlices(parent) {
     const workspace = path.join(dir, `${prefix}${slug}.code-workspace`);
     if (!fs.existsSync(workspace)) continue;
     let folderCount = 0;
+    let description = "";
     try {
       const json = JSON.parse(fs.readFileSync(workspace, "utf8"));
       folderCount = Array.isArray(json.folders) ? json.folders.length : 0;
+      description = String((json.settings && json.settings["reqSlice.description"]) || "").trim();
     } catch {
       folderCount = 0;
     }
     seen.add(slug);
-    slices.push({ slug, folderCount, workspace });
+    slices.push({ slug, folderCount, description, workspace });
   }
   slices.sort((a, b) => a.slug.localeCompare(b.slug));
   return slices;
-}
-
-function readWorkspaceFolders(workspaceFile) {
-  const json = JSON.parse(fs.readFileSync(workspaceFile, "utf8"));
-  return Array.isArray(json.folders) ? json.folders.filter((f) => f && (f.path || f.name)) : [];
 }
 
 function resolveWorkspaceFolderPath(reqDir, folderPath) {
@@ -551,7 +548,7 @@ class SliceViewProvider {
       else if (msg.type === "addLocal") await this.addLocalRepo();
       else if (msg.type === "addRemote") await this.addRemoteRepo();
       else if (msg.type === "removeRepo") await this.removeRepo(msg.alias);
-      else if (msg.type === "launch") await this.launch(msg.slug, msg.repos || []);
+      else if (msg.type === "launch") await this.launch(msg.slug, msg.repos || [], msg.desc);
       else if (msg.type === "openSlice") await this.openSlice(msg.slug);
       else if (msg.type === "loadSlice") await this.loadSlice(msg.slug);
       else if (msg.type === "pickParent") await this.pickParent();
@@ -656,7 +653,7 @@ class SliceViewProvider {
     this.pushState({ info: `Removed ${alias}`, error: "" });
   }
 
-  async launch(slug, repoPicks) {
+  async launch(slug, repoPicks, desc) {
     const { parent, scriptPath, baseRef, openInNewWindow } = cfg();
     if (!fs.existsSync(scriptPath)) {
       throw new Error(`Launcher script not found: ${scriptPath}`);
@@ -664,6 +661,7 @@ class SliceViewProvider {
     if (!/^[A-Za-z0-9_-]+$/.test(slug || "")) {
       throw new Error("Workspace name may only use letters, digits, _ and -");
     }
+    const description = String(desc || "").trim();
     const catalog = loadCatalog(parent);
     const resolved = resolveWorkspace(parent, slug);
     const workspace = resolved.workspace;
@@ -678,7 +676,7 @@ class SliceViewProvider {
       .filter(Boolean);
     if (picked.length === 0) throw new Error("Select at least one repository");
 
-    const args = ["--name", slug, "--parent", parent, "--base", baseRef, "--no-open"];
+    const args = ["--name", slug, "--parent", parent, "--base", baseRef, "--desc", description, "--no-open"];
     for (const repo of picked) {
       let spec = `${repo.path}=${repo.alias}`;
       if (repo.subpath) spec += `:${repo.subpath}`;
@@ -712,6 +710,7 @@ class SliceViewProvider {
       info: existed ? `Updated ${slug}` : `Launched ${slug}`,
       resetForm: true,
       slug: "",
+      desc: "",
       selected: [],
       branches: {},
       focusSlug: false,
@@ -728,8 +727,11 @@ class SliceViewProvider {
       throw new Error(`Workspace not found: ${slug}`);
     }
     let folders;
+    let description = "";
     try {
-      folders = readWorkspaceFolders(workspace);
+      const json = JSON.parse(fs.readFileSync(workspace, "utf8"));
+      folders = Array.isArray(json.folders) ? json.folders.filter((f) => f && (f.path || f.name)) : [];
+      description = String((json.settings && json.settings["reqSlice.description"]) || "").trim();
     } catch {
       throw new Error(`Could not read workspace: ${slug}`);
     }
@@ -776,6 +778,7 @@ class SliceViewProvider {
     const info = `Loaded ${slug} (${selected.length} repo${selected.length === 1 ? "" : "s"}). Check additional repos, then Update Workspace.`;
     this.pushState({
       slug,
+      desc: description,
       selected,
       branches,
       focusSlug: true,
@@ -842,7 +845,8 @@ async function openSliceCommand(provider) {
     const picked = await vscode.window.showQuickPick(
       slices.map((s) => ({
         label: s.slug,
-        description: `${s.folderCount} repo${s.folderCount === 1 ? "" : "s"}`,
+        description: s.description || `${s.folderCount} repo${s.folderCount === 1 ? "" : "s"}`,
+        detail: s.description ? `${s.folderCount} repo${s.folderCount === 1 ? "" : "s"}` : undefined,
         slug: s.slug,
       })),
       { title: "Open existing workspace", placeHolder: "Select a workspace" }

@@ -3,4 +3,5 @@
 **/*.map
 README.md
 *.vsix
+test/**
 

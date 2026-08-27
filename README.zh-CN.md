@@ -4,9 +4,9 @@
 
 Cursor / VS Code 扩展：从 Git 仓库生成**带名称的多根目录** `.code-workspace`。
 
-当前版本：**0.1.28**。
+当前版本：**0.1.31**。
 
-在 Activity Bar 打开 **Code Workspace** 视图。添加本地或远程仓库，勾选需要的仓、为每个仓填写分支、填写 Workspace name，然后拉起。每个 Workspace name 都有**自己的 worktree 目录**，同一批仓库的不同分支会打开为**不同的 Cursor 窗口**。
+在 Activity Bar 打开 **Code Workspace** 视图。添加本地或远程仓库，勾选需要的仓、为每个仓填写分支、填写 Name / Desc，然后拉起。每个 Name 都有**自己的 worktree 目录**，同一批仓库的不同分支会打开为**不同的 Cursor 窗口**。
 
 启动脚本 `scripts/code-workspace.sh` 打包在 VSIX 内。本仓库是独立插件，不是 Cursor Skill，也不在 `~/.cursor/skills` 下。
 
@@ -20,7 +20,7 @@ bash ./install.sh
 
 然后执行 **Developer: Reload Window**。Activity Bar 中会出现 **Code Workspace**。
 
-或：Extensions → **Install from VSIX…** → `req-slice-0.1.28.vsix`。
+或：Extensions → **Install from VSIX…** → `req-slice-0.1.31.vsix`。
 
 ## 面板
 
@@ -44,11 +44,12 @@ bash ./install.sh
 
 | 字段 / 按钮 | 规则 |
 | --- | --- |
-| **Workspace name** | 只允许字母、数字、`_`、`-`，不允许空格。非法字符会在输入时被去掉。 |
+| **Name** | 只允许字母、数字、`_`、`-`，不允许空格。非法字符会在输入时被去掉。 |
+| **Desc** | 可选描述，写入 `.code-workspace`，并显示在 Existing Workspaces 列表。 |
 | **Launch Workspace** | 名称尚未存在：创建 `cw-<name>/` 并打开。 |
 | **Update Workspace** | 同名已存在：刷新 worktree 并重写 `.code-workspace`。 |
 
-名称合法且至少勾选一个仓库时按钮才可点。Launch / Update 成功后表单会清空（取消勾选、清空名称）。
+名称合法且至少勾选一个仓库时按钮才可点。Launch / Update 成功后表单会清空（取消勾选、清空名称和描述）。
 
 ### Existing Workspaces
 
@@ -56,7 +57,7 @@ bash ./install.sh
 
 | 按钮 | 作用 |
 | --- | --- |
-| **Update Repos** | 把该 workspace 的 folders 载入表单（名称、勾选、分支）。可再勾选仓库，然后 **Update Workspace**。 |
+| **Update Repos** | 把该 workspace 的 folders 载入表单（Name、Desc、勾选、分支）。可再勾选仓库，然后 **Update Workspace**。 |
 | **Open** | 按已保存文件打开。不 fetch、不创建 worktree、不改写文件。 |
 
 ### 页脚
@@ -80,13 +81,13 @@ bash ./install.sh
 分支处理：
 
 - 分支存在且未被占用 → `git worktree add <alias路径> <branch>`
-- 分支已在其他 worktree 检出 → 仍在本 workspace 目录创建，分支名为 `req/<name>/<alias>`
+- 分支已在其他 worktree 检出 → Launch **失败**，并提示占用路径
 - 分支不存在 → `git worktree add -b <branch> <alias路径> <baseRef>`（`reqSlice.baseRef`，默认 `origin/production`）
 - Branch 留空 → 使用源仓当前 HEAD
 
 生成的 workspace 文件会设置 `window.title` 为 `<name> — ${rootName}`，方便区分窗口。默认在**新 Cursor 窗口**打开（`cursor -n` / `forceNewWindow`）。
 
-Git 不允许同一分支同时在两个 worktree 中检出。两个 Workspace name 指定同一分支时，目录仍然分开；第二个会使用 `req/<name>/<alias>`。
+Git 不允许同一分支同时在两个 worktree 中检出。若填写的 Branch 已在源仓或其他 workspace 检出，Launch 会报错并写出占用路径——先在该目录切走该分支，或换一个未被占用的分支名后再试。
 
 ## 设置
 
