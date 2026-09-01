@@ -4,7 +4,7 @@
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.32**.
+Current version: **0.1.33**.
 
 Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give it a Name and optional Desc, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
@@ -12,15 +12,15 @@ The launcher `scripts/code-workspace.sh` is bundled in the VSIX. This repository
 
 ## Install
 
-Needs Node.js / `npx` (for packaging) and the `cursor` CLI (for install).
+Needs Node.js / `npx` (for packaging). Install detects **Cursor** and **VS Code** CLIs (PATH or common macOS app paths).
 
 ```bash
 bash ./install.sh
 ```
 
-Then **Developer: Reload Window**. **Code Workspace** appears in the Activity Bar.
+Then **Developer: Reload Window** in each app where it was installed. **Code Workspace** appears in the Activity Bar.
 
-Or: Extensions → **Install from VSIX…** → `req-slice-0.1.32.vsix`.
+Or: Extensions → **Install from VSIX…** → `req-slice-0.1.33.vsix`.
 
 ## Panel
 
