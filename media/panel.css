@@ -1,11 +1,11 @@
 :root {
   --pad: 12px;
   --radius: 6px;
-  /* Create repos list: show ~5 rows (pad + rows + gaps between them) */
-  --repo-list-pad-y: 12px;
-  --repo-row-gap: 6px;
-  --repo-row-height: 86px;
-  --repo-list-visible: 5;
+  /* Repos list fills remaining height; keep at least ~2 rows visible */
+  --repo-list-pad-y: 0px;
+  --repo-row-gap: 0px;
+  --repo-row-height: 58px;
+  --repo-list-min-visible: 2;
 }
 
 * {
@@ -38,18 +38,31 @@ body {
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
+  overflow: hidden;
 }
 
 .pane {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  flex: 1 1 auto;
   min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .pane-fill {
-  flex: 1 1 auto;
+  /* Recent tab: keep fill + scroll on pane */
   min-height: 0;
+}
+
+.pane-create {
+  overflow: hidden;
+}
+
+.section-form {
+  flex: 0 0 auto;
 }
 
 .section-fill {
@@ -60,6 +73,19 @@ body {
   gap: 8px;
 }
 
+.tabs-bar {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.tabs-bar .tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .tabs {
   display: flex;
   gap: 2px;
@@ -68,6 +94,55 @@ body {
   border-radius: var(--radius);
   background: var(--vscode-editor-background);
   flex-shrink: 0;
+}
+
+button.gear {
+  flex: 0 0 auto;
+  width: 30px;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+}
+
+button.gear:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+button.gear.on {
+  color: var(--vscode-textLink-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.settings-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: var(--radius);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.settings-popover .path {
+  white-space: normal;
+  word-break: break-all;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--vscode-foreground);
 }
 
 button.tab {
@@ -135,6 +210,19 @@ button.tab.on {
   border-color: var(--vscode-inputValidation-infoBorder, var(--vscode-widget-border));
 }
 
+.banner.editing {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--vscode-foreground);
+  background: var(--vscode-inputValidation-warningBackground, rgba(210, 153, 34, 0.12));
+  border-color: var(--vscode-inputValidation-warningBorder, rgba(210, 153, 34, 0.45));
+}
+
+.banner.editing strong {
+  font-weight: 650;
+}
+
 .section {
   display: flex;
   flex-direction: column;
@@ -196,9 +284,100 @@ button.section-toggle .chevron {
   white-space: nowrap;
 }
 
-.hint {
+.hint.name-taken {
+  color: var(--vscode-errorForeground);
+  margin: -2px 0 2px;
+  padding-left: calc(2.75em + 8px);
+}
+
+.selected-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0 4px;
+  min-height: 28px;
+  align-items: stretch;
+}
+
+.selected-empty {
   font-size: 11px;
   color: var(--vscode-descriptionForeground);
+  padding: 4px 0;
+}
+
+.selected-tag {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0 4px 0 0;
+  border-radius: var(--radius);
+  background: var(--vscode-editor-background);
+  border: 1px solid var(--vscode-widget-border);
+  font-size: 11px;
+  overflow: hidden;
+}
+
+.selected-tag .alias {
+  flex: 0 1 auto;
+  max-width: 38%;
+  min-width: 0;
+  margin: -1px 0 -1px -1px;
+  padding: 4px 8px;
+  font-weight: 600;
+  font-size: 11px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--vscode-button-secondaryBackground, #3a3d41);
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  border-radius: var(--radius) 0 0 var(--radius);
+  align-self: stretch;
+  display: inline-flex;
+  align-items: center;
+}
+
+.selected-tag .branch {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 6px;
+  color: var(--vscode-descriptionForeground);
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  align-self: center;
+}
+
+.selected-tag .tag-x {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.75;
+  align-self: center;
+}
+
+.selected-tag .tag-x:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--vscode-foreground);
+}
+
+.selected-tag .tag-x:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .row-list {
@@ -217,10 +396,12 @@ button.section-toggle .chevron {
 }
 
 .list-scroll-repos {
-  max-height: calc(
-    var(--repo-list-pad-y) + (var(--repo-list-visible) * var(--repo-row-height)) +
-      ((var(--repo-list-visible) - 1) * var(--repo-row-gap))
+  flex: 1 1 auto;
+  min-height: calc(
+    var(--repo-list-pad-y) + (var(--repo-list-min-visible) * var(--repo-row-height)) +
+      ((var(--repo-list-min-visible) - 1) * var(--repo-row-gap))
   );
+  max-height: none;
 }
 
 .list-scroll-fill {
@@ -251,11 +432,16 @@ label.field.search-field input[type="search"]:focus {
   padding: 6px;
 }
 
+.list-scroll-repos .row-list {
+  gap: 0;
+  padding: 0;
+}
+
 .list-scroll .empty {
   margin: 6px;
 }
 
-.repo, .slice {
+.slice {
   display: grid;
   grid-template-columns: auto 1fr auto;
   gap: 8px;
@@ -266,21 +452,60 @@ label.field.search-field input[type="search"]:focus {
   background: var(--vscode-editor-background);
 }
 
+/* Repo rows (design E): flat separators, no card chrome; keep Branch label + input */
+.repo {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 8px;
+  align-items: start;
+  padding: 8px;
+  border: none;
+  border-bottom: 1px solid var(--vscode-widget-border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.list-scroll-repos .repo:last-child {
+  border-bottom: none;
+}
+
+.repo.is-checked {
+  background: color-mix(
+    in srgb,
+    var(--vscode-focusBorder, var(--vscode-textLink-foreground, #0078d4)) 10%,
+    transparent
+  );
+}
+
 .slice-actions {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  width: 5.75em;
+  flex-shrink: 0;
 }
 
 .slice-actions .ghost {
+  width: 100%;
+  box-sizing: border-box;
   padding: 4px 8px;
   font-size: 11px;
   white-space: nowrap;
+  text-align: center;
 }
 
 .slice-actions .ghost.current {
-  border-color: var(--vscode-charts-green, #3fb950);
+  border-color: transparent;
   color: var(--vscode-charts-green, #3fb950);
+  background: color-mix(in srgb, var(--vscode-charts-green, #3fb950) 14%, transparent);
+  opacity: 1;
+  cursor: default;
+}
+
+.slice-actions .ghost.editing {
+  border-color: transparent;
+  color: var(--vscode-charts-orange, #d29922);
+  background: color-mix(in srgb, var(--vscode-charts-orange, #d29922) 16%, transparent);
   opacity: 1;
   cursor: default;
 }
@@ -329,15 +554,20 @@ label.field span {
   color: var(--vscode-descriptionForeground);
 }
 
-label.field.form-row {
+label.field.form-row,
+.field.form-row {
+  display: flex;
   flex-direction: row;
   align-items: center;
   gap: 8px;
+  font-size: 12px;
 }
 
-label.field.form-row > span {
+label.field.form-row > span,
+.field.form-row > span:first-child {
   flex: 0 0 2.75em;
   white-space: nowrap;
+  color: var(--vscode-descriptionForeground);
 }
 
 label.field.form-row input {
@@ -346,11 +576,22 @@ label.field.form-row input {
   min-width: 0;
 }
 
+.field.form-row.name-readonly .name-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--vscode-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 label.field.branch-field {
   flex-direction: row;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 label.field.branch-field span {
@@ -363,6 +604,22 @@ label.field.branch-field input {
   width: auto;
   min-width: 0;
   font-size: 12px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
+}
+
+label.field.branch-field input:hover:not(:disabled) {
+  border-color: var(--vscode-input-border, var(--vscode-widget-border));
+  background: var(--vscode-input-background);
+}
+
+.repo.is-checked label.field.branch-field input {
+  border-color: color-mix(
+    in srgb,
+    var(--vscode-focusBorder, var(--vscode-textLink-foreground, #0078d4)) 45%,
+    var(--vscode-input-border, var(--vscode-widget-border))
+  );
+  background: var(--vscode-input-background);
 }
 
 input[type="text"] {
@@ -387,7 +644,16 @@ input[type="checkbox"] {
 .actions {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.actions .primary {
+  align-self: stretch;
+}
+
+.actions .start-new {
+  font-size: 13px;
 }
 
 button {
@@ -418,7 +684,11 @@ button.primary:disabled {
 button.ghost {
   background: transparent;
   color: var(--vscode-foreground);
-  border-color: var(--vscode-widget-border);
+  border-color: transparent;
+}
+
+button.ghost:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
 }
 
 button.icon {
@@ -439,20 +709,6 @@ details.advanced {
 details.advanced summary {
   cursor: pointer;
   color: var(--vscode-descriptionForeground);
-}
-
-.footer {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--vscode-widget-border);
-  flex-shrink: 0;
-}
-
-.footer .path {
-  white-space: normal;
-  word-break: break-all;
 }
 
 .linkish {

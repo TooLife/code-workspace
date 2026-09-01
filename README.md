@@ -4,7 +4,7 @@
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.38**.
+Current version: **0.1.63**.
 
 Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give it a Name and optional Desc, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
@@ -20,15 +20,15 @@ bash ./install.sh
 
 Then **Developer: Reload Window** in each app where it was installed. **Code Workspace** appears in the Activity Bar.
 
-Or: Extensions → **Install from VSIX…** → `req-slice-0.1.38.vsix`.
+Or: Extensions → **Install from VSIX…** → `req-slice-0.1.63.vsix`.
 
 ## Panel
 
-Top tabs **Create** / **Existing**, plus a footer.
+Top tabs **New** / **Recent** (New becomes **Editing** while updating), plus a **⚙ Settings** control next to the tabs.
 
-### Create
+### New / Editing
 
-Contains **Repositories** (collapsible) and the **New Code Workspace** form.
+Contains the workspace form first (Name / Desc / tags / Launch), then collapsible **Repositories** (same order in New and Editing). No section title above the form.
 
 #### Repositories
 
@@ -36,39 +36,43 @@ Catalog of Git repos used as inputs. Stored in `<workspaces-folder>/repos.yaml`.
 
 | Action | What it does |
 | --- | --- |
+| **Search** | Filter the catalog by repo **alias** or **branch** (typed / current). |
 | **Add Local** | Pick an existing Git folder. If you pick a subfolder, it is recorded as `subpath`. |
 | **Add Remote** | Enter an ssh/https URL and a branch. Clone (or fetch + checkout) into `reqSlice.cloneFolder`. |
 | checkbox | Include the repo in the next Launch / Update. |
 | **Branch** | Target branch for that repo. Empty means keep the current checkout. |
 | **×** | Remove from the catalog only. Does not delete clones or existing workspaces. |
 
-There is no catalog search. The list scrolls when it is long.
+The list fills the remaining height under the form (New and Editing) and scrolls when it is long. At least about 2 rows stay visible.
 
-#### New Code Workspace
+#### Workspace form
 
 | Field / button | Rules |
 | --- | --- |
-| **Name** | Letters, digits, `_`, `-` only. No spaces. Invalid characters are stripped as you type. |
-| **Desc** | Optional description, stored in the `.code-workspace` and shown in Existing Workspaces. |
-| **Launch Workspace** | Name is new: create `cw-<name>/` and open it. |
-| **Update Workspace** | Same name already exists: refresh worktrees and rewrite the `.code-workspace`. |
+| **Name** | Letters, digits, `_`, `-` only. No spaces. Invalid characters are stripped as you type. If the name already exists while on **New**, Create is blocked with a hint to use **Recent → Edit**. In **Editing**, Name is plain text (not an input). |
+| **Desc** | Optional description, stored in the `.code-workspace` and shown in Recent. |
+| **Selected tags** | Below Desc: checked repos as `alias` + branch chips; **×** unchecks that repo. |
+| **Create Workspace** | **New** only: create `cw-<name>/` and open it. |
+| **Update Workspace** | **Editing** only (via Recent → Edit): refresh worktrees and rewrite the `.code-workspace`. |
 
-Enabled only when the name is valid and at least one repository is checked. After a successful launch or update, the form is cleared (unchecked repos, empty name and description).
+Enabled only when the name is valid, not a duplicate on **New**, and at least one repository is checked. After a successful create or update, the form is cleared (unchecked repos, empty name and description).
 
-### Existing
+**Edit** from Recent enters **editing mode**: tab shows **Editing**, a banner shows which workspace is being edited, **Name** is plain text, and the primary button is **Update Workspace**. Use **← Start new workspace** (below the button) to clear the form and return to **New**.
+
+### Recent
 
 Lists `cw-*` folders that already contain a matching `.code-workspace`. The tab label shows the count. There is a search box (no section title) that filters by **Name** or **Desc**.
 
 | Control | What it does |
 | --- | --- |
 | **Search** | Filter the list by Name or Desc (case-insensitive substring). |
-| **Update Repos** | Load that workspace’s folders into the Create form (Name, Desc, checkboxes, branches) and switch to **Create**. Add more repos, then **Update Workspace**. |
+| **Edit** | Load that workspace’s folders into the New/Editing form and switch to **Editing**. While that workspace is being edited, the button shows disabled orange **Editing** (same shape as **Current**, orange instead of green). |
 | **Open** | Open the saved file as-is. Does not fetch, does not create worktrees, does not rewrite the file. |
 | **Current** | Replaces **Open** when this workspace is already open **in the current window** (disabled). |
 
-### Footer
+### Settings (⚙)
 
-**Workspaces folder** defaults to `~/Documents/code-workspace`. **Change folder** / **Reveal folder** point at that directory.
+Opens a popover (shared by New / Recent) for the **Workspaces folder** (default `~/Documents/code-workspace`). **Change folder** / **Reveal folder** update or show that directory. Click outside the popover to close it.
 
 ## What Launch / Update does
 

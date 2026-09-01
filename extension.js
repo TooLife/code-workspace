@@ -534,7 +534,9 @@ class SliceViewProvider {
       else if (msg.type === "addLocal") await this.addLocalRepo();
       else if (msg.type === "addRemote") await this.addRemoteRepo();
       else if (msg.type === "removeRepo") await this.removeRepo(msg.alias);
-      else if (msg.type === "launch") await this.launch(msg.slug, msg.repos || [], msg.desc);
+      else if (msg.type === "launch") {
+        await this.launch(msg.slug, msg.repos || [], msg.desc, !!msg.update);
+      }
       else if (msg.type === "openSlice") await this.openSlice(msg.slug);
       else if (msg.type === "loadSlice") await this.loadSlice(msg.slug);
       else if (msg.type === "pickParent") await this.pickParent();
@@ -639,7 +641,7 @@ class SliceViewProvider {
     this.pushState({ info: `Removed ${alias}`, error: "" });
   }
 
-  async launch(slug, repoPicks, desc) {
+  async launch(slug, repoPicks, desc, isUpdate) {
     const { parent, scriptPath, baseRef, openInNewWindow } = cfg();
     if (!fs.existsSync(scriptPath)) {
       throw new Error(`Launcher script not found: ${scriptPath}`);
@@ -652,6 +654,9 @@ class SliceViewProvider {
     const resolved = resolveWorkspace(parent, slug);
     const workspace = resolved.workspace;
     const existed = fs.existsSync(workspace);
+    if (existed && !isUpdate) {
+      throw new Error(`Workspace "${slug}" already exists. Use Recent → Edit.`);
+    }
     const picks = Array.isArray(repoPicks) ? repoPicks : [];
     const picked = picks
       .map((item) => {
@@ -674,7 +679,7 @@ class SliceViewProvider {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `${existed ? "Updating" : "Launching"} workspace ${slug}`,
+        title: `${existed ? "Updating" : "Creating"} workspace ${slug}`,
         cancellable: false,
       },
       async () => runScript(scriptPath, args)
@@ -693,7 +698,7 @@ class SliceViewProvider {
     this.pushState({
       launching: false,
       error: "",
-      info: existed ? `Updated ${slug}` : `Launched ${slug}`,
+      info: existed ? `Updated ${slug}` : `Created ${slug}`,
       resetForm: true,
       slug: "",
       desc: "",
@@ -761,7 +766,6 @@ class SliceViewProvider {
       throw new Error(`No catalog repositories matched workspace ${slug}`);
     }
 
-    const info = `Loaded ${slug} (${selected.length} repo${selected.length === 1 ? "" : "s"}). Check additional repos, then Update Workspace.`;
     this.pushState({
       slug,
       desc: description,
@@ -769,7 +773,7 @@ class SliceViewProvider {
       branches,
       focusSlug: true,
       resetForm: true,
-      info,
+      info: "",
       error: unmatched.length ? `Not in catalog: ${unmatched.join(", ")}` : "",
     });
   }

@@ -4,7 +4,7 @@
 
 Cursor / VS Code 扩展：从 Git 仓库生成**带名称的多根目录** `.code-workspace`。
 
-当前版本：**0.1.38**。
+当前版本：**0.1.63**。
 
 在 Activity Bar 打开 **Code Workspace** 视图。添加本地或远程仓库，勾选需要的仓、为每个仓填写分支、填写 Name / Desc，然后拉起。每个 Name 都有**自己的 worktree 目录**，同一批仓库的不同分支会打开为**不同的 Cursor 窗口**。
 
@@ -20,15 +20,15 @@ bash ./install.sh
 
 在已安装的应用里分别执行 **Developer: Reload Window**。Activity Bar 中会出现 **Code Workspace**。
 
-或：Extensions → **Install from VSIX…** → `req-slice-0.1.38.vsix`。
+或：Extensions → **Install from VSIX…** → `req-slice-0.1.63.vsix`。
 
 ## 面板
 
-顶部 Tabs：**Create** / **Existing**，底部有页脚。
+顶部 Tabs：**New** / **Recent**（更新时 New 变为 **Editing**），旁有 **⚙ Settings**。
 
-### Create
+### New / Editing
 
-包含 **Repositories**（可折叠）与 **New Code Workspace** 表单。
+包含 workspace 表单在上（Name / Desc / 标签 / Launch），可折叠 **Repositories** 在下（New / Editing 同序）。表单上方无区块标题。
 
 #### Repositories
 
@@ -36,39 +36,43 @@ bash ./install.sh
 
 | 操作 | 作用 |
 | --- | --- |
+| **Search** | 按仓库 **alias** 或 **分支**（已填 / 当前）过滤。 |
 | **Add Local** | 选择已有 Git 目录。若选的是子目录，会记为 `subpath`。 |
 | **Add Remote** | 输入 ssh/https URL 和分支。Clone（或 fetch + checkout）到 `reqSlice.cloneFolder`。 |
 | 复选框 | 把该仓纳入下一次 Launch / Update。 |
 | **Branch** | 该仓目标分支。留空表示保持当前检出。 |
 | **×** | 仅从目录中移除。不删除本地 clone，也不删除已有 workspace。 |
 
-没有仓库搜索。列表过长时可滚动。
+列表在表单下方吃满剩余高度（New / Editing 相同），过长时可滚动；至少约保留 2 行可见高度。
 
-#### New Code Workspace
+#### Workspace 表单
 
 | 字段 / 按钮 | 规则 |
 | --- | --- |
-| **Name** | 只允许字母、数字、`_`、`-`，不允许空格。非法字符会在输入时被去掉。 |
-| **Desc** | 可选描述，写入 `.code-workspace`，并显示在 Existing Workspaces 列表。 |
-| **Launch Workspace** | 名称尚未存在：创建 `cw-<name>/` 并打开。 |
-| **Update Workspace** | 同名已存在：刷新 worktree 并重写 `.code-workspace`。 |
+| **Name** | 只允许字母、数字、`_`、`-`，不允许空格。非法字符会在输入时被去掉。在 **New** 下若名称已存在，禁止 Create，并提示走 **Recent → Edit**。**Editing** 下 Name 为纯文本（非输入框）。 |
+| **Desc** | 可选描述，写入 `.code-workspace`，并显示在 Recent 列表。 |
+| **已选标签** | 在 Desc 下方：已勾选仓库以 `alias` + 分支标签展示；点 **×** 取消勾选。 |
+| **Create Workspace** | 仅 **New**：创建 `cw-<name>/` 并打开。 |
+| **Update Workspace** | 仅 **Editing**（经 Recent → Edit）：刷新 worktree 并重写 `.code-workspace`。 |
 
-名称合法且至少勾选一个仓库时按钮才可点。Launch / Update 成功后表单会清空（取消勾选、清空名称和描述）。
+名称合法、非 New 下的重名、且至少勾选一个仓库时按钮才可点。Create / Update 成功后表单会清空（取消勾选、清空名称和描述）。
 
-### Existing
+从 Recent 点 **Edit** 会进入**编辑态**：Tab 显示 **Editing**，横幅显示正在编辑的 workspace，**Name** 为纯文本，主按钮为 **Update Workspace**。点主按钮下方的 **← Start new workspace** 可清空表单，回到 **New**。
+
+### Recent
 
 列出已包含对应 `.code-workspace` 的 `cw-*` 目录。Tab 上会显示数量。无区块标题，顶部为搜索框，可按 **Name** 或 **Desc** 过滤。
 
 | 控件 | 作用 |
 | --- | --- |
 | **Search** | 按 Name 或 Desc 过滤（不区分大小写，子串匹配）。 |
-| **Update Repos** | 把该 workspace 的 folders 载入 Create 表单（Name、Desc、勾选、分支）并切到 **Create**。可再勾选仓库，然后 **Update Workspace**。 |
+| **Edit** | 载入 New/Editing 表单并切到 **Editing**。正在编辑该项时按钮变为禁用橙色 **Editing**（形态同 **Current**，橙色而非绿色）。 |
 | **Open** | 按已保存文件打开。不 fetch、不创建 worktree、不改写文件。 |
 | **Current** | 当该 workspace **已在当前窗口**打开时替换 **Open**（禁用）。 |
 
-### 页脚
+### Settings（⚙）
 
-**Workspaces folder** 默认为 `~/Documents/code-workspace`。**Change folder** / **Reveal folder** 指向该目录。
+弹出层（New / Recent 共用）配置 **Workspaces folder**（默认 `~/Documents/code-workspace`）。**Change folder** / **Reveal folder** 用于更换或在系统中显示该目录。点击浮层外关闭。
 
 ## Launch / Update 会做什么
 
