@@ -117,7 +117,11 @@ function render() {
         </span>
         <span class="slice-actions">
           <button type="button" class="ghost" data-load="${esc(s.slug)}">Update Repos</button>
-          <button type="button" class="ghost" data-open="${esc(s.slug)}">Open</button>
+          ${
+            s.active
+              ? `<button type="button" class="ghost current" disabled title="Open in this window">Current</button>`
+              : `<button type="button" class="ghost" data-open="${esc(s.slug)}">Open</button>`
+          }
         </span>
       </div>`
       )

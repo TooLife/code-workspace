@@ -163,6 +163,16 @@ function listSlices(parent) {
   return slices;
 }
 
+function markActiveSlices(slices) {
+  const ws = vscode.workspace.workspaceFile;
+  const currentPath = ws && ws.scheme === "file" ? ws.fsPath : "";
+  return (slices || []).map((s) =>
+    Object.assign({}, s, {
+      active: !!(currentPath && s.workspace && samePath(s.workspace, currentPath)),
+    })
+  );
+}
+
 function resolveWorkspaceFolderPath(reqDir, folderPath) {
   const raw = String(folderPath || "").trim();
   if (!raw) return "";
@@ -501,7 +511,7 @@ class SliceViewProvider {
         repos: catalog.repos.map((repo) =>
           Object.assign({}, repo, { currentBranch: currentBranch(repo.path) })
         ),
-        slices: listSlices(parent),
+        slices: markActiveSlices(listSlices(parent)),
         launching: false,
         error: "",
         info: "",
@@ -847,7 +857,8 @@ function activate(context) {
     ),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("reqSlice")) provider.pushState();
-    })
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => provider.pushState())
   );
 }
 

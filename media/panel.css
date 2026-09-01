@@ -179,6 +179,13 @@ button.section-toggle .chevron {
   white-space: nowrap;
 }
 
+.slice-actions .ghost.current {
+  border-color: var(--vscode-charts-green, #3fb950);
+  color: var(--vscode-charts-green, #3fb950);
+  opacity: 1;
+  cursor: default;
+}
+
 .repo-body, .slice-body {
   min-width: 0;
   display: flex;
