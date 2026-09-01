@@ -1,26 +1,36 @@
-# Code Workspace
+# Code Workspace Manager
 
 [English](README.md) | [中文](README.zh-CN.md)
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.63**.
+Current version: **0.1.65**.
 
-Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give it a Name and optional Desc, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
+Open the **Code Workspace Manager** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give it a Name and optional Desc, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
 The launcher `scripts/code-workspace.sh` is bundled in the VSIX. This repository is the standalone extension; it is not a Cursor Skill and does not live under `~/.cursor/skills`.
 
 ## Install
 
-Needs Node.js / `npx` (for packaging). Install detects **Cursor** and **VS Code** CLIs (PATH or common macOS app paths).
+Needs Node.js / `npx` (for packaging). One-shot install works on **macOS**, **Linux**, and **Windows**:
 
 ```bash
+# macOS / Linux / Windows Git Bash or WSL
 bash ./install.sh
+# or
+node ./install.js
 ```
 
-Then **Developer: Reload Window** in each app where it was installed. **Code Workspace** appears in the Activity Bar.
+```powershell
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
 
-Or: Extensions → **Install from VSIX…** → `req-slice-0.1.63.vsix`.
+The installer packages the VSIX, then installs into Cursor and/or VS Code CLIs found on `PATH` or common install locations for the current OS.
+
+Then **Developer: Reload Window** in each app where it was installed. **Code Workspace Manager** appears in the Activity Bar.
+
+Or: Extensions → **Install from VSIX…** → `code-workspace-manager-0.1.65.vsix`.
 
 ## Panel
 
@@ -38,7 +48,7 @@ Catalog of Git repos used as inputs. Stored in `<workspaces-folder>/repos.yaml`.
 | --- | --- |
 | **Search** | Filter the catalog by repo **alias** or **branch** (typed / current). |
 | **Add Local** | Pick an existing Git folder. If you pick a subfolder, it is recorded as `subpath`. |
-| **Add Remote** | Enter an ssh/https URL and a branch. Clone (or fetch + checkout) into `reqSlice.cloneFolder`. |
+| **Add Remote** | Enter an ssh/https URL and a branch. Clone (or fetch + checkout) into `codeWorkspace.cloneFolder`. |
 | checkbox | Include the repo in the next Launch / Update. |
 | **Branch** | Target branch for that repo. Empty means keep the current checkout. |
 | **×** | Remove from the catalog only. Does not delete clones or existing workspaces. |
@@ -92,7 +102,7 @@ Branch handling:
 
 - Branch exists and is free → `git worktree add <alias-path> <branch>`
 - Branch is already checked out elsewhere → Launch **fails** and reports the occupying worktree path
-- Branch does not exist → `git worktree add -b <branch> <alias-path> <baseRef>` (`reqSlice.baseRef`, default `origin/production`)
+- Branch does not exist → `git worktree add -b <branch> <alias-path> <baseRef>` (`codeWorkspace.baseRef`, default `origin/production`)
 - Branch field empty → current HEAD of the source clone
 
 The generated workspace file sets `window.title` to `<name> — ${rootName}` so two windows are easy to tell apart. Opening uses a **new window in the current app** by default (`vscode.openFolder` / `forceNewWindow`)—VS Code stays in VS Code, Cursor stays in Cursor.
@@ -101,22 +111,22 @@ Git cannot check out the same branch in two worktrees. If the Branch you typed i
 
 ## Settings
 
-`Settings` → **Code Workspace** (`reqSlice.*`). Empty strings fall back to the defaults below.
+`Settings` → **Code Workspace Manager** (`codeWorkspace.*`). Empty strings fall back to the defaults below. Older `reqSlice.*` string settings in `settings.json` are still read as a fallback until you rename them.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `reqSlice.parentFolder` | `~/Documents/code-workspace` | Generated workspaces + `repos.yaml` |
-| `reqSlice.cloneFolder` | `~/Documents/code-workspace/repos` | Destination for **Add Remote** clones |
-| `reqSlice.scriptPath` | bundled `scripts/code-workspace.sh` | Override the launcher |
-| `reqSlice.baseRef` | `origin/production` | Base ref when creating a **new** branch worktree |
-| `reqSlice.openInNewWindow` | `true` | Open launched / updated / existing workspaces in a new window |
+| `codeWorkspace.parentFolder` | `~/Documents/code-workspace` | Generated workspaces + `repos.yaml` |
+| `codeWorkspace.cloneFolder` | `~/Documents/code-workspace/repos` | Destination for **Add Remote** clones |
+| `codeWorkspace.scriptPath` | bundled `scripts/code-workspace.sh` | Override the launcher |
+| `codeWorkspace.baseRef` | `origin/production` | Base ref when creating a **new** branch worktree |
+| `codeWorkspace.openInNewWindow` | `true` | Open launched / updated / existing workspaces in a new window |
 
 ## Command Palette
 
-- **Code Workspace: Show Panel**
-- **Code Workspace: Add Repository** (local folder or remote URL)
-- **Code Workspace: Add Remote Repository**
-- **Code Workspace: Open Existing Workspace**
+- **Code Workspace Manager: Show Panel**
+- **Code Workspace Manager: Add Repository** (local folder or remote URL)
+- **Code Workspace Manager: Add Remote Repository**
+- **Code Workspace Manager: Open Existing Workspace**
 
 ## CLI (optional)
 

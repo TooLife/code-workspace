@@ -5,4 +5,7 @@ README.md
 *.vsix
 test/**
 media/ui-preview*.html
+install.js
+install.sh
+install.ps1
 

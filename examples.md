@@ -8,7 +8,7 @@
 bash ./install.sh
 ```
 
-Reload Window 后用左侧「Code Workspace」面板，不必手写 `--repo`。
+Reload Window 后用左侧「Code Workspace Manager」面板，不必手写 `--repo`。
 
 ## 1. 业务仓 + 部署仓子目录
 

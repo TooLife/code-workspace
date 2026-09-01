@@ -27,7 +27,7 @@ bash ./scripts/code-workspace.sh open <slug>
 | `--parent` | 否 | 默认 `$HOME/Documents/code-workspace` |
 | `--base` | 否 | 默认 `origin/production` |
 | `--branch` | 否 | 默认 `req/<slug>` |
-| `--desc` | 否 | 写入 `.code-workspace` 的 `reqSlice.description` |
+| `--desc` | 否 | 写入 `.code-workspace` 的 `codeWorkspace.description` |
 | `--no-open` | 否 | 只生成，不调用 `cursor` |
 
 `open` 不 fetch、不 worktree add、不改 `.code-workspace`。

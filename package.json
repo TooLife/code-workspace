@@ -1,8 +1,8 @@
 {
-  "name": "req-slice",
-  "displayName": "Code Workspace",
+  "name": "code-workspace-manager",
+  "displayName": "Code Workspace Manager",
   "description": "Build a Cursor multi-root workspace from Git repositories: add local or remote repos, set a branch per repo, then launch or update.",
-  "version": "0.1.63",
+  "version": "0.1.65",
   "publisher": "localcoder",
   "icon": "media/icon.png",
   "engines": {
@@ -10,75 +10,75 @@
   },
   "categories": ["Other"],
   "activationEvents": [
-    "onView:reqSlice.panel",
-    "onCommand:reqSlice.addRepo",
-    "onCommand:reqSlice.addRemoteRepo",
-    "onCommand:reqSlice.openSlice",
-    "onCommand:reqSlice.focus"
+    "onView:codeWorkspace.panel",
+    "onCommand:codeWorkspace.addRepo",
+    "onCommand:codeWorkspace.addRemoteRepo",
+    "onCommand:codeWorkspace.openSlice",
+    "onCommand:codeWorkspace.focus"
   ],
   "main": "./extension.js",
   "contributes": {
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "reqSlice",
-          "title": "Code Workspace",
+          "id": "codeWorkspace",
+          "title": "Code Workspace Manager",
           "icon": "media/icon.svg"
         }
       ]
     },
     "views": {
-      "reqSlice": [
+      "codeWorkspace": [
         {
           "type": "webview",
-          "id": "reqSlice.panel",
-          "name": "Code Workspace"
+          "id": "codeWorkspace.panel",
+          "name": "Code Workspace Manager"
         }
       ]
     },
     "commands": [
       {
-        "command": "reqSlice.addRepo",
-        "title": "Code Workspace: Add Repository",
+        "command": "codeWorkspace.addRepo",
+        "title": "Code Workspace Manager: Add Repository",
         "icon": "$(add)"
       },
       {
-        "command": "reqSlice.addRemoteRepo",
-        "title": "Code Workspace: Add Remote Repository"
+        "command": "codeWorkspace.addRemoteRepo",
+        "title": "Code Workspace Manager: Add Remote Repository"
       },
       {
-        "command": "reqSlice.openSlice",
-        "title": "Code Workspace: Open Existing Workspace"
+        "command": "codeWorkspace.openSlice",
+        "title": "Code Workspace Manager: Open Existing Workspace"
       },
       {
-        "command": "reqSlice.focus",
-        "title": "Code Workspace: Show Panel"
+        "command": "codeWorkspace.focus",
+        "title": "Code Workspace Manager: Show Panel"
       }
     ],
     "configuration": {
-      "title": "Code Workspace",
+      "title": "Code Workspace Manager",
       "properties": {
-        "reqSlice.parentFolder": {
+        "codeWorkspace.parentFolder": {
           "type": "string",
           "default": "",
           "description": "Directory for generated workspaces and repos.yaml. Leave empty to use ~/Documents/code-workspace."
         },
-        "reqSlice.cloneFolder": {
+        "codeWorkspace.cloneFolder": {
           "type": "string",
           "default": "",
           "description": "Directory for clones created by Add Remote. Leave empty to use ~/Documents/code-workspace/repos."
         },
-        "reqSlice.scriptPath": {
+        "codeWorkspace.scriptPath": {
           "type": "string",
           "default": "",
           "description": "Path to code-workspace.sh. Leave empty to use the script bundled with this extension."
         },
-        "reqSlice.baseRef": {
+        "codeWorkspace.baseRef": {
           "type": "string",
           "default": "origin/production",
           "description": "Baseline Git ref used when creating a new branch worktree."
         },
-        "reqSlice.openInNewWindow": {
+        "codeWorkspace.openInNewWindow": {
           "type": "boolean",
           "default": true,
           "description": "Open launched or updated workspaces in a new Cursor window."

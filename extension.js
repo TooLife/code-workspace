@@ -5,7 +5,7 @@ const os = require("os");
 const crypto = require("crypto");
 const { spawn, spawnSync } = require("child_process");
 
-const VIEW_TYPE = "reqSlice.panel";
+const VIEW_TYPE = "codeWorkspace.panel";
 
 function defaultRoot() {
   return path.join(os.homedir(), "Documents", "code-workspace");
@@ -24,12 +24,14 @@ function defaultScript() {
 }
 
 function cfg() {
-  const c = vscode.workspace.getConfiguration("reqSlice");
-  const parent = (c.get("parentFolder") || "").trim() || defaultParent();
-  const scriptPath = (c.get("scriptPath") || "").trim() || defaultScript();
-  const baseRef = (c.get("baseRef") || "origin/production").trim();
+  const c = vscode.workspace.getConfiguration("codeWorkspace");
+  const legacy = vscode.workspace.getConfiguration("reqSlice");
+  const str = (key) => String(c.get(key) || legacy.get(key) || "").trim();
+  const parent = str("parentFolder") || defaultParent();
+  const scriptPath = str("scriptPath") || defaultScript();
+  const baseRef = str("baseRef") || "origin/production";
+  const cloneFolder = str("cloneFolder") || defaultCloneFolder();
   const openInNewWindow = c.get("openInNewWindow") !== false;
-  const cloneFolder = (c.get("cloneFolder") || "").trim() || defaultCloneFolder();
   return { parent, scriptPath, baseRef, openInNewWindow, cloneFolder };
 }
 
@@ -152,7 +154,8 @@ function listSlices(parent) {
     try {
       const json = JSON.parse(fs.readFileSync(workspace, "utf8"));
       folderCount = Array.isArray(json.folders) ? json.folders.length : 0;
-      description = String((json.settings && json.settings["reqSlice.description"]) || "").trim();
+      const settings = (json.settings && typeof json.settings === "object") ? json.settings : {};
+      description = String(settings["codeWorkspace.description"] || settings["reqSlice.description"] || "").trim();
     } catch {
       folderCount = 0;
     }
@@ -493,7 +496,7 @@ class SliceViewProvider {
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <link rel="stylesheet" href="${css}"/>
-  <title>Code Workspace</title>
+  <title>Code Workspace Manager</title>
 </head>
 <body>
   <div id="app"></div>
@@ -543,7 +546,7 @@ class SliceViewProvider {
       else if (msg.type === "revealParent") await this.revealParent();
     } catch (err) {
       const message = shortError(err && err.message ? err.message : String(err));
-      vscode.window.showErrorMessage(`Code Workspace: ${message}`);
+      vscode.window.showErrorMessage(`Code Workspace Manager: ${message}`);
       this.pushState({ error: message, launching: false });
     }
   }
@@ -722,7 +725,8 @@ class SliceViewProvider {
     try {
       const json = JSON.parse(fs.readFileSync(workspace, "utf8"));
       folders = Array.isArray(json.folders) ? json.folders.filter((f) => f && (f.path || f.name)) : [];
-      description = String((json.settings && json.settings["reqSlice.description"]) || "").trim();
+      const settings = (json.settings && typeof json.settings === "object") ? json.settings : {};
+      description = String(settings["codeWorkspace.description"] || settings["reqSlice.description"] || "").trim();
     } catch {
       throw new Error(`Could not read workspace: ${slug}`);
     }
@@ -793,11 +797,11 @@ class SliceViewProvider {
       canSelectFolders: true,
       canSelectMany: false,
       openLabel: "Use as workspaces folder",
-      title: "Select Code Workspace root folder",
+      title: "Select Code Workspace Manager root folder",
     });
     if (!picked || picked.length === 0) return;
     await vscode.workspace
-      .getConfiguration("reqSlice")
+      .getConfiguration("codeWorkspace")
       .update("parentFolder", picked[0].fsPath, vscode.ConfigurationTarget.Global);
     fs.mkdirSync(picked[0].fsPath, { recursive: true });
     this.pushState({ info: "Workspaces folder updated", error: "" });
@@ -815,7 +819,7 @@ async function runProviderAction(provider, fn) {
     await fn();
   } catch (err) {
     const message = shortError(err && err.message ? err.message : String(err));
-    vscode.window.showErrorMessage(`Code Workspace: ${message}`);
+    vscode.window.showErrorMessage(`Code Workspace Manager: ${message}`);
     provider.pushState({ error: message, launching: false });
   }
 }
@@ -851,16 +855,16 @@ function activate(context) {
     vscode.window.registerWebviewViewProvider(VIEW_TYPE, provider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    vscode.commands.registerCommand("reqSlice.addRepo", () => addRepoCommand(provider)),
-    vscode.commands.registerCommand("reqSlice.addRemoteRepo", () =>
+    vscode.commands.registerCommand("codeWorkspace.addRepo", () => addRepoCommand(provider)),
+    vscode.commands.registerCommand("codeWorkspace.addRemoteRepo", () =>
       runProviderAction(provider, () => provider.addRemoteRepo())
     ),
-    vscode.commands.registerCommand("reqSlice.openSlice", () => openSliceCommand(provider)),
-    vscode.commands.registerCommand("reqSlice.focus", () =>
-      vscode.commands.executeCommand("reqSlice.panel.focus")
+    vscode.commands.registerCommand("codeWorkspace.openSlice", () => openSliceCommand(provider)),
+    vscode.commands.registerCommand("codeWorkspace.focus", () =>
+      vscode.commands.executeCommand("codeWorkspace.panel.focus")
     ),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("reqSlice")) provider.pushState();
+      if (e.affectsConfiguration("codeWorkspace")) provider.pushState();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => provider.pushState())
   );

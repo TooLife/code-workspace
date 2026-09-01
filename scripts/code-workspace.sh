@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Code Workspace launcher: cw-<slug>/ + .code-workspace
+# Code Workspace Manager launcher: cw-<slug>/ + .code-workspace
 # Usage:
 #   code-workspace.sh --name <slug> --repo <SPEC> [--repo <SPEC> ...]
 #   code-workspace.sh init|list|open <slug>
@@ -562,7 +562,7 @@ done
   printf '\n  ],\n'
   printf '  "settings": {\n'
   printf '    "window.title": "%s — ${rootName}",\n' "$(json_escape "$SLUG")"
-  printf '    "reqSlice.description": "%s",\n' "$(json_escape "$DESC")"
+  printf '    "codeWorkspace.description": "%s",\n' "$(json_escape "$DESC")"
   cat <<'EOF'
     "files.exclude": {
       "**/target": true,
