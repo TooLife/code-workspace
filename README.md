@@ -4,7 +4,7 @@
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.31**.
+Current version: **0.1.32**.
 
 Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give it a Name and optional Desc, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
@@ -20,7 +20,7 @@ bash ./install.sh
 
 Then **Developer: Reload Window**. **Code Workspace** appears in the Activity Bar.
 
-Or: Extensions → **Install from VSIX…** → `req-slice-0.1.31.vsix`.
+Or: Extensions → **Install from VSIX…** → `req-slice-0.1.32.vsix`.
 
 ## Panel
 
@@ -85,7 +85,7 @@ Branch handling:
 - Branch does not exist → `git worktree add -b <branch> <alias-path> <baseRef>` (`reqSlice.baseRef`, default `origin/production`)
 - Branch field empty → current HEAD of the source clone
 
-The generated workspace file sets `window.title` to `<name> — ${rootName}` so two windows are easy to tell apart. Opening uses a **new Cursor window** by default (`cursor -n` / `forceNewWindow`).
+The generated workspace file sets `window.title` to `<name> — ${rootName}` so two windows are easy to tell apart. Opening uses a **new window in the current app** by default (`vscode.openFolder` / `forceNewWindow`)—VS Code stays in VS Code, Cursor stays in Cursor.
 
 Git cannot check out the same branch in two worktrees. If the Branch you typed is already checked out in the source clone or another workspace, Launch stops with an error naming that path—switch that checkout away, or pick a free branch name, then retry.
 

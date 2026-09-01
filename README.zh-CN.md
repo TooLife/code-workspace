@@ -4,7 +4,7 @@
 
 Cursor / VS Code 扩展：从 Git 仓库生成**带名称的多根目录** `.code-workspace`。
 
-当前版本：**0.1.31**。
+当前版本：**0.1.32**。
 
 在 Activity Bar 打开 **Code Workspace** 视图。添加本地或远程仓库，勾选需要的仓、为每个仓填写分支、填写 Name / Desc，然后拉起。每个 Name 都有**自己的 worktree 目录**，同一批仓库的不同分支会打开为**不同的 Cursor 窗口**。
 
@@ -20,7 +20,7 @@ bash ./install.sh
 
 然后执行 **Developer: Reload Window**。Activity Bar 中会出现 **Code Workspace**。
 
-或：Extensions → **Install from VSIX…** → `req-slice-0.1.31.vsix`。
+或：Extensions → **Install from VSIX…** → `req-slice-0.1.32.vsix`。
 
 ## 面板
 
@@ -85,7 +85,7 @@ bash ./install.sh
 - 分支不存在 → `git worktree add -b <branch> <alias路径> <baseRef>`（`reqSlice.baseRef`，默认 `origin/production`）
 - Branch 留空 → 使用源仓当前 HEAD
 
-生成的 workspace 文件会设置 `window.title` 为 `<name> — ${rootName}`，方便区分窗口。默认在**新 Cursor 窗口**打开（`cursor -n` / `forceNewWindow`）。
+生成的 workspace 文件会设置 `window.title` 为 `<name> — ${rootName}`，方便区分窗口。默认在**当前应用的新窗口**打开（`vscode.openFolder` / `forceNewWindow`）——在 VS Code 里点 Open 就开 VS Code，在 Cursor 里点就开 Cursor。
 
 Git 不允许同一分支同时在两个 worktree 中检出。若填写的 Branch 已在源仓或其他 workspace 检出，Launch 会报错并写出占用路径——先在该目录切走该分支，或换一个未被占用的分支名后再试。
 

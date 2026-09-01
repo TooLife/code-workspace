@@ -445,34 +445,10 @@ function runScript(scriptPath, args) {
   });
 }
 
-function findCursorCli() {
-  const extraPath = [
-    "/usr/local/bin",
-    "/opt/homebrew/bin",
-    path.join("/Applications", "Cursor.app", "Contents", "Resources", "app", "bin"),
-  ].join(path.delimiter);
-  const env = Object.assign({}, process.env, {
-    PATH: `${extraPath}${path.delimiter}${process.env.PATH || ""}`,
-  });
-  const found = spawnSync("bash", ["-c", "command -v cursor"], { encoding: "utf8", env });
-  const bin = (found.stdout || "").trim().split("\n")[0];
-  if (bin && fs.existsSync(bin)) return bin;
-  const fallbacks = [
-    "/usr/local/bin/cursor",
-    "/opt/homebrew/bin/cursor",
-    path.join("/Applications", "Cursor.app", "Contents", "Resources", "app", "bin", "cursor"),
-  ];
-  return fallbacks.find((item) => fs.existsSync(item)) || "";
-}
-
 async function openWorkspace(workspaceFile, newWindow) {
+  // Always open in the current host (VS Code / Cursor / etc.), never force Cursor CLI.
   const uri = vscode.Uri.file(workspaceFile);
   const options = newWindow === false ? { forceReuseWindow: true } : { forceNewWindow: true };
-  const cli = newWindow === false ? "" : findCursorCli();
-  if (cli) {
-    const launched = spawnSync(cli, ["-n", workspaceFile], { encoding: "utf8", timeout: 15000 });
-    if (!launched.error && launched.status === 0) return;
-  }
   await vscode.commands.executeCommand("vscode.openFolder", uri, options);
 }
 
