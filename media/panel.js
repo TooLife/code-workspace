@@ -9,6 +9,8 @@ const state = {
   slug: "",
   desc: "",
   reposExpanded: true,
+  panelTab: "create",
+  sliceQuery: "",
   launching: false,
   error: "",
   info: "",
@@ -20,6 +22,10 @@ function isValidWorkspaceName(raw) {
   return /^[A-Za-z0-9_-]+$/.test(String(raw || ""));
 }
 
+function activeTab() {
+  return state.panelTab === "existing" ? "existing" : "create";
+}
+
 function persist() {
   vscode.setState({
     slug: state.slug,
@@ -27,6 +33,8 @@ function persist() {
     selected: state.selected,
     branches: state.branches,
     reposExpanded: state.reposExpanded !== false,
+    panelTab: activeTab(),
+    sliceQuery: String(state.sliceQuery || ""),
   });
 }
 
@@ -53,6 +61,18 @@ function fillDefaultBranches() {
   }
 }
 
+function filterSlices(slices, query) {
+  const q = String(query || "")
+    .trim()
+    .toLowerCase();
+  if (!q) return slices || [];
+  return (slices || []).filter((s) => {
+    const name = String(s.slug || "").toLowerCase();
+    const desc = String(s.description || "").toLowerCase();
+    return name.includes(q) || desc.includes(q);
+  });
+}
+
 function render() {
   const root = document.getElementById("app");
   fillDefaultBranches();
@@ -68,6 +88,8 @@ function render() {
       ? "Update Workspace"
       : "Launch Workspace";
   const canLaunch = nameValid && selected.size > 0 && !state.launching;
+  const tab = activeTab();
+  const existingCount = state.slices.length;
 
   const banners = [];
   if (state.error) banners.push(`<div class="banner error">${esc(state.error)}</div>`);
@@ -78,14 +100,14 @@ function render() {
     repoBlock = `<div class="empty">No repositories yet.<br/>Add a local folder or clone a remote URL.</div>`;
   } else {
     const listHtml = `<div class="row-list">${state.repos
-            .map((repo) => {
-              const checked = selected.has(repo.alias);
-              const sub = repo.subpath ? ` / ${repo.subpath}` : "";
-              const branchVal = state.branches[repo.alias] || "";
-              const placeholder = repo.currentBranch
-                ? `current: ${repo.currentBranch}`
-                : "empty = keep current branch";
-              return `<div class="repo">
+      .map((repo) => {
+        const checked = selected.has(repo.alias);
+        const sub = repo.subpath ? ` / ${repo.subpath}` : "";
+        const branchVal = state.branches[repo.alias] || "";
+        const placeholder = repo.currentBranch
+          ? `current: ${repo.currentBranch}`
+          : "empty = keep current branch";
+        return `<div class="repo">
           <input type="checkbox" data-alias="${esc(repo.alias)}" ${checked ? "checked" : ""}/>
           <div class="repo-body">
             <span class="alias">${esc(repo.alias)}</span>
@@ -97,16 +119,19 @@ function render() {
           </div>
           <button type="button" class="icon" data-remove="${esc(repo.alias)}" title="Remove from catalog">×</button>
         </div>`;
-            })
-            .join("")}</div>`;
-    repoBlock = `<div class="list-scroll" id="repoScroll">${listHtml}</div>`;
+      })
+      .join("")}</div>`;
+    repoBlock = `<div class="list-scroll list-scroll-repos" id="repoScroll">${listHtml}</div>`;
   }
 
   let sliceBlock;
+  const visibleSlices = filterSlices(state.slices, state.sliceQuery);
   if (state.slices.length === 0) {
-    sliceBlock = `<div class="empty">No workspaces yet. They show up here after you launch one.</div>`;
+    sliceBlock = `<div class="list-scroll list-scroll-fill" id="sliceScroll"><div class="empty">No workspaces yet. They show up here after you launch one.</div></div>`;
+  } else if (visibleSlices.length === 0) {
+    sliceBlock = `<div class="list-scroll list-scroll-fill" id="sliceScroll"><div class="empty">No workspaces match “${esc(String(state.sliceQuery || "").trim())}”.</div></div>`;
   } else {
-    sliceBlock = `<div class="list-scroll" id="sliceScroll"><div class="row-list">${state.slices
+    sliceBlock = `<div class="list-scroll list-scroll-fill" id="sliceScroll"><div class="row-list">${visibleSlices
       .map(
         (s) => `<div class="slice">
         <span></span>
@@ -128,9 +153,7 @@ function render() {
       .join("")}</div></div>`;
   }
 
-  root.innerHTML = `
-    <div class="wrap">
-      ${banners.join("")}
+  const createPane = `
       <section class="section">
         <div class="section-head">
           <button type="button" class="section-toggle" id="toggleRepos" aria-expanded="${state.reposExpanded !== false ? "true" : "false"}">
@@ -161,11 +184,26 @@ function render() {
             ${launchLabel}
           </button>
         </div>
-      </section>
-      <section class="section">
-        <div class="section-head"><h2>Existing Workspaces</h2></div>
+      </section>`;
+
+  const existingPane = `
+      <section class="section section-fill">
+        <label class="field search-field">
+          <input type="search" id="sliceQuery" value="${esc(state.sliceQuery)}" placeholder="Search Name or Desc" ${state.launching ? "disabled" : ""}/>
+        </label>
         ${sliceBlock}
-      </section>
+      </section>`;
+
+  root.innerHTML = `
+    <div class="wrap">
+      ${banners.join("")}
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab ${tab === "create" ? "on" : ""}" data-tab="create" role="tab" aria-selected="${tab === "create"}">Create</button>
+        <button type="button" class="tab ${tab === "existing" ? "on" : ""}" data-tab="existing" role="tab" aria-selected="${tab === "existing"}">Existing${existingCount ? ` (${existingCount})` : ""}</button>
+      </div>
+      <div class="pane ${tab === "existing" ? "pane-fill" : ""}">
+      ${tab === "create" ? createPane : existingPane}
+      </div>
       <div class="footer">
         <span class="hint">Workspaces folder</span>
         <span class="path">${esc(state.parent)}</span>
@@ -175,80 +213,113 @@ function render() {
     </div>
   `;
 
-  const slugInput = document.getElementById("slug");
-  const descInput = document.getElementById("desc");
-  slugInput.addEventListener("input", () => {
-    const cleaned = slugInput.value.replace(/[^A-Za-z0-9_-]/g, "");
-    if (cleaned !== slugInput.value) slugInput.value = cleaned;
-    state.slug = slugInput.value;
-    persist();
-    const next = state.slug;
-    const valid = isValidWorkspaceName(next);
-    const launch = document.getElementById("launch");
-    if (launch && !state.launching) {
-      launch.disabled = !(valid && selected.size > 0);
-      const existing = valid && state.slices.some((s) => s.slug === next);
-      launch.textContent = existing ? "Update Workspace" : "Launch Workspace";
-    }
-  });
-  descInput.addEventListener("input", () => {
-    state.desc = descInput.value;
-    persist();
-  });
-
-  document.getElementById("toggleRepos").addEventListener("click", () => {
-    state.reposExpanded = state.reposExpanded === false;
-    persist();
-    rememberRepoScroll();
-    render();
-  });
-  document.getElementById("addLocal").addEventListener("click", () => post("addLocal"));
-  document.getElementById("addRemote").addEventListener("click", () => post("addRemote"));
-  if (state.reposExpanded !== false) restoreRepoScroll();
-  document.getElementById("launch").addEventListener("click", () => {
-    const liveSlug = String((slugInput && slugInput.value) || state.slug || "");
-    const liveDesc = String((descInput && descInput.value) || state.desc || "");
-    post("launch", {
-      slug: liveSlug,
-      desc: liveDesc,
-      repos: [...selected].map((alias) => ({
-        alias,
-        branch: (state.branches[alias] || "").trim(),
-      })),
+  root.querySelectorAll("[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.getAttribute("data-tab") === "existing" ? "existing" : "create";
+      if (next === activeTab()) return;
+      if (activeTab() === "create") rememberRepoScroll();
+      state.panelTab = next;
+      persist();
+      render();
     });
   });
+
   document.getElementById("pickParent").addEventListener("click", () => post("pickParent"));
   document.getElementById("revealParent").addEventListener("click", () => post("revealParent"));
 
-  root.querySelectorAll("input[type=checkbox][data-alias]").forEach((box) => {
-    box.addEventListener("change", () => {
-      const alias = box.getAttribute("data-alias");
-      if (box.checked) selected.add(alias);
-      else selected.delete(alias);
-      state.selected = [...selected];
+  if (tab === "create") {
+    const slugInput = document.getElementById("slug");
+    const descInput = document.getElementById("desc");
+    slugInput.addEventListener("input", () => {
+      const cleaned = slugInput.value.replace(/[^A-Za-z0-9_-]/g, "");
+      if (cleaned !== slugInput.value) slugInput.value = cleaned;
+      state.slug = slugInput.value;
+      persist();
+      const next = state.slug;
+      const valid = isValidWorkspaceName(next);
+      const launch = document.getElementById("launch");
+      if (launch && !state.launching) {
+        launch.disabled = !(valid && selected.size > 0);
+        const existing = valid && state.slices.some((s) => s.slug === next);
+        launch.textContent = existing ? "Update Workspace" : "Launch Workspace";
+      }
+    });
+    descInput.addEventListener("input", () => {
+      state.desc = descInput.value;
+      persist();
+    });
+
+    document.getElementById("toggleRepos").addEventListener("click", () => {
+      state.reposExpanded = state.reposExpanded === false;
       persist();
       rememberRepoScroll();
       render();
     });
-  });
-  root.querySelectorAll("input[data-branch-alias]").forEach((input) => {
-    input.addEventListener("input", () => {
-      state.branches[input.getAttribute("data-branch-alias")] = input.value;
-      persist();
+    document.getElementById("addLocal").addEventListener("click", () => post("addLocal"));
+    document.getElementById("addRemote").addEventListener("click", () => post("addRemote"));
+    if (state.reposExpanded !== false) restoreRepoScroll();
+    document.getElementById("launch").addEventListener("click", () => {
+      const liveSlug = String((slugInput && slugInput.value) || state.slug || "");
+      const liveDesc = String((descInput && descInput.value) || state.desc || "");
+      post("launch", {
+        slug: liveSlug,
+        desc: liveDesc,
+        repos: [...selected].map((alias) => ({
+          alias,
+          branch: (state.branches[alias] || "").trim(),
+        })),
+      });
     });
-  });
-  root.querySelectorAll("[data-remove]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      post("removeRepo", { alias: btn.getAttribute("data-remove") });
+
+    root.querySelectorAll("input[type=checkbox][data-alias]").forEach((box) => {
+      box.addEventListener("change", () => {
+        const alias = box.getAttribute("data-alias");
+        if (box.checked) selected.add(alias);
+        else selected.delete(alias);
+        state.selected = [...selected];
+        persist();
+        rememberRepoScroll();
+        render();
+      });
     });
-  });
-  root.querySelectorAll("[data-open]").forEach((btn) => {
-    btn.addEventListener("click", () => post("openSlice", { slug: btn.getAttribute("data-open") }));
-  });
-  root.querySelectorAll("[data-load]").forEach((btn) => {
-    btn.addEventListener("click", () => post("loadSlice", { slug: btn.getAttribute("data-load") }));
-  });
+    root.querySelectorAll("input[data-branch-alias]").forEach((input) => {
+      input.addEventListener("input", () => {
+        state.branches[input.getAttribute("data-branch-alias")] = input.value;
+        persist();
+      });
+    });
+    root.querySelectorAll("[data-remove]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        post("removeRepo", { alias: btn.getAttribute("data-remove") });
+      });
+    });
+  } else {
+    const sliceQueryInput = document.getElementById("sliceQuery");
+    if (sliceQueryInput) {
+      sliceQueryInput.addEventListener("input", () => {
+        state.sliceQuery = sliceQueryInput.value;
+        persist();
+        render();
+        const el = document.getElementById("sliceQuery");
+        if (el) {
+          el.focus();
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        }
+      });
+    }
+    root.querySelectorAll("[data-open]").forEach((btn) => {
+      btn.addEventListener("click", () => post("openSlice", { slug: btn.getAttribute("data-open") }));
+    });
+    root.querySelectorAll("[data-load]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.panelTab = "create";
+        persist();
+        post("loadSlice", { slug: btn.getAttribute("data-load") });
+      });
+    });
+  }
 }
 
 function esc(value) {
@@ -276,10 +347,15 @@ window.addEventListener("message", (event) => {
   } else {
     if (!("slug" in payload) && !state.slug && prev.slug) state.slug = prev.slug;
     if (!("desc" in payload) && !state.desc && prev.desc) state.desc = prev.desc;
+    if (!("sliceQuery" in payload) && prev.sliceQuery && !state.sliceQuery) state.sliceQuery = prev.sliceQuery;
     if (!("selected" in payload) && (!state.selected || state.selected.length === 0) && prev.selected) {
       state.selected = prev.selected;
     }
     state.branches = Object.assign({}, prev.branches || {}, state.branches || {});
+  }
+  if (payload.focusSlug) state.panelTab = "create";
+  if (!("panelTab" in payload) && prev.panelTab && !payload.focusSlug) {
+    state.panelTab = prev.panelTab === "existing" ? "existing" : state.panelTab || "create";
   }
   fillDefaultBranches();
   persist();
@@ -297,6 +373,8 @@ if (restored) {
   state.selected = restored.selected || [];
   state.branches = restored.branches || {};
   if ("reposExpanded" in restored) state.reposExpanded = restored.reposExpanded !== false;
+  if (restored.panelTab === "existing") state.panelTab = "existing";
+  if (typeof restored.sliceQuery === "string") state.sliceQuery = restored.sliceQuery;
 }
 
 post("ready");

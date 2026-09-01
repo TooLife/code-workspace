@@ -4,7 +4,7 @@
 
 Cursor / VS Code 扩展：从 Git 仓库生成**带名称的多根目录** `.code-workspace`。
 
-当前版本：**0.1.34**。
+当前版本：**0.1.38**。
 
 在 Activity Bar 打开 **Code Workspace** 视图。添加本地或远程仓库，勾选需要的仓、为每个仓填写分支、填写 Name / Desc，然后拉起。每个 Name 都有**自己的 worktree 目录**，同一批仓库的不同分支会打开为**不同的 Cursor 窗口**。
 
@@ -20,13 +20,17 @@ bash ./install.sh
 
 在已安装的应用里分别执行 **Developer: Reload Window**。Activity Bar 中会出现 **Code Workspace**。
 
-或：Extensions → **Install from VSIX…** → `req-slice-0.1.34.vsix`。
+或：Extensions → **Install from VSIX…** → `req-slice-0.1.38.vsix`。
 
 ## 面板
 
-侧边栏分三块，底部有页脚。
+顶部 Tabs：**Create** / **Existing**，底部有页脚。
 
-### Repositories
+### Create
+
+包含 **Repositories**（可折叠）与 **New Code Workspace** 表单。
+
+#### Repositories
 
 作为输入的 Git 仓库目录，保存在 `<workspaces-folder>/repos.yaml`。
 
@@ -40,7 +44,7 @@ bash ./install.sh
 
 没有仓库搜索。列表过长时可滚动。
 
-### New Code Workspace
+#### New Code Workspace
 
 | 字段 / 按钮 | 规则 |
 | --- | --- |
@@ -51,13 +55,14 @@ bash ./install.sh
 
 名称合法且至少勾选一个仓库时按钮才可点。Launch / Update 成功后表单会清空（取消勾选、清空名称和描述）。
 
-### Existing Workspaces
+### Existing
 
-列出已包含对应 `.code-workspace` 的 `cw-*` 目录。
+列出已包含对应 `.code-workspace` 的 `cw-*` 目录。Tab 上会显示数量。无区块标题，顶部为搜索框，可按 **Name** 或 **Desc** 过滤。
 
-| 按钮 | 作用 |
+| 控件 | 作用 |
 | --- | --- |
-| **Update Repos** | 把该 workspace 的 folders 载入表单（Name、Desc、勾选、分支）。可再勾选仓库，然后 **Update Workspace**。 |
+| **Search** | 按 Name 或 Desc 过滤（不区分大小写，子串匹配）。 |
+| **Update Repos** | 把该 workspace 的 folders 载入 Create 表单（Name、Desc、勾选、分支）并切到 **Create**。可再勾选仓库，然后 **Update Workspace**。 |
 | **Open** | 按已保存文件打开。不 fetch、不创建 worktree、不改写文件。 |
 | **Current** | 当该 workspace **已在当前窗口**打开时替换 **Open**（禁用）。 |
 

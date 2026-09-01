@@ -4,7 +4,7 @@
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.34**.
+Current version: **0.1.38**.
 
 Open the **Code Workspace** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give it a Name and optional Desc, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
@@ -20,13 +20,17 @@ bash ./install.sh
 
 Then **Developer: Reload Window** in each app where it was installed. **Code Workspace** appears in the Activity Bar.
 
-Or: Extensions → **Install from VSIX…** → `req-slice-0.1.34.vsix`.
+Or: Extensions → **Install from VSIX…** → `req-slice-0.1.38.vsix`.
 
 ## Panel
 
-The side panel has three sections plus a footer.
+Top tabs **Create** / **Existing**, plus a footer.
 
-### Repositories
+### Create
+
+Contains **Repositories** (collapsible) and the **New Code Workspace** form.
+
+#### Repositories
 
 Catalog of Git repos used as inputs. Stored in `<workspaces-folder>/repos.yaml`.
 
@@ -40,7 +44,7 @@ Catalog of Git repos used as inputs. Stored in `<workspaces-folder>/repos.yaml`.
 
 There is no catalog search. The list scrolls when it is long.
 
-### New Code Workspace
+#### New Code Workspace
 
 | Field / button | Rules |
 | --- | --- |
@@ -51,13 +55,14 @@ There is no catalog search. The list scrolls when it is long.
 
 Enabled only when the name is valid and at least one repository is checked. After a successful launch or update, the form is cleared (unchecked repos, empty name and description).
 
-### Existing Workspaces
+### Existing
 
-Lists `cw-*` folders that already contain a matching `.code-workspace`.
+Lists `cw-*` folders that already contain a matching `.code-workspace`. The tab label shows the count. There is a search box (no section title) that filters by **Name** or **Desc**.
 
-| Button | What it does |
+| Control | What it does |
 | --- | --- |
-| **Update Repos** | Load that workspace’s folders into the form (Name, Desc, checkboxes, branches). Add more repos, then **Update Workspace**. |
+| **Search** | Filter the list by Name or Desc (case-insensitive substring). |
+| **Update Repos** | Load that workspace’s folders into the Create form (Name, Desc, checkboxes, branches) and switch to **Create**. Add more repos, then **Update Workspace**. |
 | **Open** | Open the saved file as-is. Does not fetch, does not create worktrees, does not rewrite the file. |
 | **Current** | Replaces **Open** when this workspace is already open **in the current window** (disabled). |
 

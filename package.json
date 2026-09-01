@@ -2,7 +2,7 @@
   "name": "req-slice",
   "displayName": "Code Workspace",
   "description": "Build a Cursor multi-root workspace from Git repositories: add local or remote repos, set a branch per repo, then launch or update.",
-  "version": "0.1.34",
+  "version": "0.1.38",
   "publisher": "localcoder",
   "icon": "media/icon.png",
   "engines": {

@@ -7,7 +7,7 @@ const panelSrc = fs.readFileSync(path.join(__dirname, "..", "media", "panel.js")
 
 function launchClickBody() {
   const match = panelSrc.match(
-    /getElementById\("launch"\)\.addEventListener\("click", \(\) => \{([\s\S]*?)\n  \}\);/
+    /getElementById\("launch"\)\.addEventListener\("click", \(\) => \{([\s\S]*?)^\s*\}\);/m
   );
   assert.ok(match, "Launch click handler should exist");
   return match[1];

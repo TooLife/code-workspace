@@ -1,6 +1,11 @@
 :root {
   --pad: 12px;
   --radius: 6px;
+  /* Create repos list: show ~5 rows (pad + rows + gaps between them) */
+  --repo-list-pad-y: 12px;
+  --repo-row-gap: 6px;
+  --repo-row-height: 86px;
+  --repo-list-visible: 5;
 }
 
 * {
@@ -20,11 +25,73 @@ body {
   background: var(--vscode-sideBar-background);
 }
 
+#app {
+  height: 100%;
+  min-height: 0;
+}
+
 .wrap {
   padding: var(--pad);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.pane-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.section-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: var(--radius);
+  background: var(--vscode-editor-background);
+  flex-shrink: 0;
+}
+
+button.tab {
+  flex: 1 1 0;
+  margin: 0;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+}
+
+button.tab:hover {
+  color: var(--vscode-foreground);
+}
+
+button.tab.on {
+  background: var(--vscode-list-activeSelectionBackground, #37373d);
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  font-weight: 650;
 }
 
 .brand {
@@ -53,6 +120,7 @@ body {
   font-size: 12px;
   line-height: 1.4;
   border: 1px solid transparent;
+  flex-shrink: 0;
 }
 
 .banner.error {
@@ -140,12 +208,43 @@ button.section-toggle .chevron {
 }
 
 .list-scroll {
-  max-height: min(38vh, 340px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 2px;
   border: 1px solid var(--vscode-widget-border);
   border-radius: var(--radius);
+  min-height: 0;
+}
+
+.list-scroll-repos {
+  max-height: calc(
+    var(--repo-list-pad-y) + (var(--repo-list-visible) * var(--repo-row-height)) +
+      ((var(--repo-list-visible) - 1) * var(--repo-row-gap))
+  );
+}
+
+.list-scroll-fill {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+label.field.search-field {
+  flex-shrink: 0;
+}
+
+label.field.search-field input[type="search"] {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font: inherit;
+}
+
+label.field.search-field input[type="search"]:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
 }
 
 .list-scroll .row-list {
@@ -348,6 +447,7 @@ details.advanced summary {
   gap: 4px;
   padding-top: 4px;
   border-top: 1px solid var(--vscode-widget-border);
+  flex-shrink: 0;
 }
 
 .footer .path {

@@ -4,4 +4,5 @@
 README.md
 *.vsix
 test/**
+media/ui-preview*.html
 
