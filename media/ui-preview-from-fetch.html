@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>From picker — fetch remote</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,680&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:opsz,ital,wght@6..72,0,400;6..72,0,500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --paper: #14110e; --ink: #f0e6d8; --muted: #9a8d7e; --rule: #3a322c; --card: #1c1814;
+      --accent: #e07048; --ok: #74c69d;
+      --bg: #1e1e1e; --fg: #cccccc; --dim: #858585; --panel: #252526; --input: #3c3c3c;
+      --border: #3c3c3c; --blue: #3794ff; --wash: color-mix(in srgb, #3794ff 14%, transparent);
+      --hover: rgba(255,255,255,.06); --soft: rgba(255,255,255,.08);
+      --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    body.light {
+      --paper: #e8e0d4; --ink: #1a1410; --muted: #6a5e52; --rule: #c9bfb2; --card: #f4efe6;
+      --accent: #b5441c; --ok: #2d6a4f;
+      --bg: #f3f3f3; --fg: #1e1e1e; --dim: #6e6e6e; --panel: #f8f8f8; --input: #fff;
+      --border: #e0e0e0; --blue: #0078d4; --wash: color-mix(in srgb, #0078d4 10%, transparent);
+      --hover: rgba(0,0,0,.05); --soft: color-mix(in srgb, #000 6%, transparent);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      color: var(--ink);
+      background: radial-gradient(1000px 480px at 12% -12%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 55%), var(--paper);
+      font: 16px/1.5 Newsreader, Georgia, serif;
+    }
+    .page { max-width: 1120px; margin: 0 auto; padding: 36px 28px 80px; }
+    .kicker { font: 11px/1 "IBM Plex Mono", var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--accent); margin: 0 0 8px; }
+    h1 { font-family: Fraunces, serif; font-size: clamp(28px, 5vw, 44px); font-weight: 680; letter-spacing: -.03em; line-height: .95; margin: 0; }
+    .lede { max-width: 42em; color: var(--muted); margin: 10px 0 0; }
+    .mast { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: end; border-bottom: 1px solid var(--rule); padding-bottom: 20px; margin-bottom: 18px; }
+    .tools button {
+      font: 12px/1 "IBM Plex Mono", var(--mono); padding: 8px 12px; border-radius: 999px; cursor: pointer;
+      border: 1px solid var(--rule); background: transparent; color: var(--ink);
+    }
+    .tools button.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+    .cause {
+      max-width: 46em; margin: 0 0 22px; padding: 12px 14px;
+      background: var(--card); border: 1px solid var(--rule);
+    }
+    .cause strong { color: var(--ink); font-weight: 500; }
+    .cause code { font: 12px/1.4 "IBM Plex Mono", var(--mono); color: var(--ink); }
+    .cause ol { margin: 8px 0 0; padding-left: 1.2em; color: var(--muted); }
+    .cause li { margin: 4px 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; align-items: start; }
+    .spec { background: var(--card); border: 1px solid var(--rule); }
+    .spec-head { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: baseline; padding: 14px 16px 10px; border-bottom: 1px solid var(--rule); }
+    .num { font-family: Fraunces, serif; font-size: 26px; font-weight: 680; color: var(--accent); line-height: 1; }
+    .spec-head h2 { margin: 0; font-family: Fraunces, serif; font-size: 20px; font-weight: 680; }
+    .meta { font: 10px/1.4 "IBM Plex Mono", var(--mono); color: var(--muted); margin-top: 4px; }
+    .tag { font: 10px/1 "IBM Plex Mono", var(--mono); letter-spacing: .08em; text-transform: uppercase; padding: 3px 8px; border: 1px solid var(--rule); color: var(--muted); }
+    .tag.now { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); }
+    .tag.pick { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--rule)); }
+    .blurb { margin: 0; padding: 10px 16px 0; font-size: 15px; color: var(--muted); }
+    .stage { padding: 12px 16px 20px; }
+    .hint { font: 11px/1.4 "IBM Plex Mono", var(--mono); color: var(--dim); padding: 0 2px 8px; min-height: 2.6em; }
+    .sidebar {
+      width: 340px; max-width: 100%; margin: 0 auto;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 6px; padding: 8px; font-family: var(--ui); color: var(--fg);
+    }
+    .list { border: 1px solid var(--border); border-radius: 4px; background: var(--bg); overflow: visible; }
+    .row {
+      display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: start;
+      padding: 8px; border-bottom: 1px solid var(--border); position: relative;
+    }
+    .row:last-child { border-bottom: none; }
+    .row.is-on { background: var(--wash); }
+    input[type="checkbox"] { margin: 3px 0 0; accent-color: var(--blue); }
+    .x { border: none; background: transparent; color: var(--dim); font: 13px/1 var(--ui); cursor: pointer; }
+    .body { min-width: 0; display: flex; flex-direction: column; gap: 4px; position: relative; }
+    .head { display: flex; align-items: center; gap: 8px; min-width: 0; position: relative; }
+    .alias { flex: 1 1 auto; min-width: 0; font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chip {
+      flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+      margin-left: auto; max-width: 55%; padding: 2px 7px; border-radius: 999px;
+      border: 1px solid var(--border); background: transparent; color: var(--fg);
+      font: 10px/1.3 var(--mono); cursor: pointer;
+    }
+    .solo { border-radius: 4px; background: var(--soft); border: 1px solid color-mix(in srgb, var(--blue) 45%, var(--border)); }
+    .solo input {
+      width: 100%; border: none; background: transparent; color: var(--fg);
+      font: 11px/1.3 var(--mono); padding: 4px 8px; outline: none;
+    }
+    .menu {
+      display: flex; flex-direction: column; position: absolute; z-index: 9;
+      left: 0; right: 0; top: calc(100% + 4px);
+      background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+      box-shadow: 0 12px 32px rgba(0,0,0,.32); overflow: hidden; max-height: 220px;
+    }
+    .find {
+      display: flex; align-items: center; gap: 6px;
+      padding: 6px 8px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+    }
+    .find input {
+      flex: 1 1 auto; min-width: 0; border: none; background: transparent;
+      color: var(--fg); font: 11px/1.3 var(--ui); outline: none; padding: 2px 0;
+    }
+    .fetch {
+      flex: 0 0 auto; border: 1px solid var(--border); background: transparent; color: var(--fg);
+      font: 10px/1 var(--ui); padding: 4px 7px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+    }
+    .fetch:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
+    .fetch:disabled { opacity: .6; cursor: default; }
+    .fetch.busy { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 50%, var(--border)); }
+    .opts { max-height: 148px; overflow: auto; }
+    .grp { font-size: 10px; color: var(--dim); padding: 6px 8px 2px; text-transform: uppercase; letter-spacing: .06em; }
+    .opt {
+      display: block; width: 100%; text-align: left; border: none; background: transparent;
+      padding: 5px 10px; font: 11px var(--mono); color: var(--fg); cursor: pointer;
+    }
+    .opt:hover, .opt.on { background: var(--hover); }
+    .opt.new { color: var(--ok); }
+    .empty { padding: 10px; font-size: 11px; color: var(--dim); }
+    .act {
+      display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+      border: none; background: color-mix(in srgb, var(--blue) 10%, transparent);
+      padding: 8px 10px; font: 11px/1.35 var(--ui); color: var(--fg); cursor: pointer;
+      border-top: 1px solid var(--border);
+    }
+    .act:hover { background: color-mix(in srgb, var(--blue) 18%, transparent); }
+    .act b { font-family: var(--mono); font-weight: 500; color: var(--blue); }
+    .act span { color: var(--dim); }
+    .legend { margin: 24px 0 0; color: var(--muted); font-size: 15px; }
+    .legend code { font-family: "IBM Plex Mono", var(--mono); font-size: 12px; color: var(--ink); }
+    @media (max-width: 720px) { .mast { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="mast">
+      <div>
+        <p class="kicker">Code Workspace Manager · From fetch</p>
+        <h1>From 里手动拉远程分支</h1>
+        <p class="lede">现在打开 Select branch 只读本地已有 refs，同事新推的远程分支不会出现。下面三套都在当前搜索菜单上加「拉取」，点 Fetch 可看列表变出来。</p>
+      </div>
+      <div class="tools">
+        <button type="button" id="themeDark" class="on">Dark</button>
+        <button type="button" id="themeLight">Light</button>
+      </div>
+    </header>
+
+    <div class="cause">
+      <strong>原因</strong>：<code>listBranches</code> 只扫 <code>refs/heads</code> 和已缓存的 <code>refs/remotes</code>，打开下拉<strong>不 fetch</strong>。
+      <ol>
+        <li><strong>S</strong> 搜索栏右侧 Fetch：<code>git fetch origin --prune</code>，刷新整表。适合「远程刚多了几条」。</li>
+        <li><strong>T</strong> 搜不到时出现 Fetch <code>origin/&lt;输入&gt;</code>：只拉这一条。适合已经知道分支名。</li>
+        <li><strong>U</strong> 两者都要（推荐）。菜单保持打开，按钮显示 Fetching…，新远程用绿色标出。</li>
+      </ol>
+    </div>
+
+    <div class="grid">
+      <section class="spec">
+        <div class="spec-head">
+          <span class="num">0</span>
+          <div><h2>现状</h2><div class="meta">只能搜本地缓存</div></div>
+          <span class="tag now">current</span>
+        </div>
+        <p class="blurb">试搜 <code>hotfix</code>：没有匹配，也没有拉取入口。</p>
+        <div class="stage" id="s0"></div>
+      </section>
+
+      <section class="spec">
+        <div class="spec-head">
+          <span class="num">S</span>
+          <div><h2>Fetch 全量</h2><div class="meta">git fetch origin --prune</div></div>
+          <span class="tag">simple</span>
+        </div>
+        <p class="blurb">搜索栏右侧 Fetch。点一下拉 origin，新分支进 Remote。</p>
+        <div class="stage" id="sS"></div>
+      </section>
+
+      <section class="spec">
+        <div class="spec-head">
+          <span class="num">T</span>
+          <div><h2>按名拉取</h2><div class="meta">git fetch origin &lt;name&gt;</div></div>
+          <span class="tag">typed</span>
+        </div>
+        <p class="blurb">输入 <code>hotfix/pay</code>，底部出现 Fetch 这条。拉完直接选中。</p>
+        <div class="stage" id="sT"></div>
+      </section>
+
+      <section class="spec">
+        <div class="spec-head">
+          <span class="num">U</span>
+          <div><h2>Fetch + 按名</h2><div class="meta">全量刷新 · 也可指定</div></div>
+          <span class="tag pick">推荐</span>
+        </div>
+        <p class="blurb">右边随时 Fetch；搜不到时再给按名入口。覆盖两种用法，改动仍只在 From 菜单。</p>
+        <div class="stage" id="sU"></div>
+      </section>
+    </div>
+
+    <p class="legend">
+      试：S/U 点 <code>Fetch</code>；T/U 搜 <code>hotfix/pay</code>。回我 <code>S</code> / <code>T</code> / <code>U</code> 再改面板。
+      文件：<code>media/ui-preview-from-fetch.html</code>
+    </p>
+  </div>
+
+  <script>
+    const LOCAL0 = ["production", "main", "tzj_prod_dkh_realtime_ticket"];
+    const REMOTE0 = ["dev", "req/b2b-uniapp-v1/apps"];
+    const REMOTE_AFTER = ["dev", "req/b2b-uniapp-v1/apps", "hotfix/pay", "req/new-from-origin"];
+
+    function esc(s) {
+      return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    }
+    function hit(arr, q) {
+      const n = String(q || "").trim().toLowerCase();
+      return n ? arr.filter((x) => x.toLowerCase().includes(n)) : arr.slice();
+    }
+    function known(local, remote, name) {
+      const n = String(name || "").trim().toLowerCase();
+      if (!n) return false;
+      return local.some((x) => x.toLowerCase() === n) || remote.some((x) => x.toLowerCase() === n);
+    }
+
+    function mount(id, kind) {
+      const root = document.getElementById(id);
+      let from = "production";
+      let q = kind === "0" || kind === "T" ? (kind === "T" ? "hotfix/pay" : "hotfix") : "";
+      let local = LOCAL0.slice();
+      let remote = REMOTE0.slice();
+      let busy = "";
+      let fresh = new Set();
+      let note = "未 fetch。Remote 只有本地已经看到的。";
+
+      function paint() {
+        const loc = hit(local, q);
+        const rem = hit(remote, q);
+        const query = String(q || "").trim();
+        const missing = query && !known(local, remote, query);
+        const canTyped = (kind === "T" || kind === "U") && missing;
+        const canAll = kind === "S" || kind === "U";
+
+        const block = (title, names) => {
+          if (!names.length) return "";
+          const items = names.map((name) => {
+            const on = name === from ? " on" : "";
+            const neu = fresh.has(name) ? " new" : "";
+            return `<button type="button" class="opt${on}${neu}" data-name="${esc(name)}">${esc(name)}</button>`;
+          }).join("");
+          return `<div class="grp">${title}</div>${items}`;
+        };
+        let inner = block("Local", loc) + block("Remote", rem);
+        if (!inner && !canTyped) inner = `<div class="empty">No branches match “${esc(query)}”</div>`;
+
+        let fetchBtn = "";
+        if (canAll) {
+          const label = busy === "all" ? "Fetching…" : "Fetch";
+          fetchBtn = `<button type="button" class="fetch${busy === "all" ? " busy" : ""}" data-all ${busy ? "disabled" : ""}>${label}</button>`;
+        }
+        const typed = canTyped
+          ? `<button type="button" class="act" data-one ${busy ? "disabled" : ""}>
+              ${busy === "one" ? "<span>Fetching…</span>" : `<span>Fetch remote</span><b>origin/${esc(query)}</b>`}
+            </button>`
+          : "";
+
+        root.innerHTML = `<p class="hint">${esc(note)}</p>
+          <div class="sidebar"><div class="list">
+            <div class="row is-on">
+              <input type="checkbox" checked />
+              <div class="body">
+                <div class="head">
+                  <span class="alias">ms-dayhandle</span>
+                  <button type="button" class="chip"><span>From:</span><span>${esc(from)}</span><span>▾</span></button>
+                </div>
+                <div class="solo"><input value="tzj_prod_dkh_realtime_ticket" /></div>
+                <div class="menu">
+                  <div class="find">
+                    <input data-q type="search" placeholder="Search branches" value="${esc(q)}" />
+                    ${fetchBtn}
+                  </div>
+                  <div class="opts">${inner}</div>
+                  ${typed}
+                </div>
+              </div>
+              <button class="x" type="button">×</button>
+            </div>
+          </div></div>`;
+
+        const qi = root.querySelector("[data-q]");
+        qi.addEventListener("input", () => { q = qi.value; paint(); });
+        requestAnimationFrame(() => { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); });
+
+        const all = root.querySelector("[data-all]");
+        if (all) all.onclick = (e) => {
+          e.stopPropagation();
+          busy = "all";
+          note = "git fetch origin --prune …";
+          paint();
+          setTimeout(() => {
+            REMOTE_AFTER.forEach((n) => { if (!remote.includes(n)) fresh.add(n); });
+            remote = REMOTE_AFTER.slice();
+            busy = "";
+            note = "已 prune 并刷新。绿色是新看到的远程。";
+            paint();
+          }, 700);
+        };
+
+        const one = root.querySelector("[data-one]");
+        if (one) one.onclick = (e) => {
+          e.stopPropagation();
+          const name = String(q || "").trim();
+          busy = "one";
+          note = `git fetch origin ${name} …`;
+          paint();
+          setTimeout(() => {
+            if (!remote.includes(name) && !local.includes(name)) {
+              remote = remote.concat([name]);
+              fresh.add(name);
+            }
+            from = name;
+            busy = "";
+            note = `已拉取 origin/${name}，并选为 From。`;
+            q = "";
+            paint();
+          }, 700);
+        };
+
+        root.querySelectorAll("[data-name]").forEach((btn) => {
+          btn.onclick = (e) => {
+            e.stopPropagation();
+            from = btn.getAttribute("data-name");
+            note = `已选 From: ${from}`;
+            paint();
+          };
+        });
+      }
+      paint();
+    }
+
+    mount("s0", "0");
+    mount("sS", "S");
+    mount("sT", "T");
+    mount("sU", "U");
+
+    const dark = document.getElementById("themeDark");
+    const light = document.getElementById("themeLight");
+    dark.onclick = () => { document.body.classList.remove("light"); dark.classList.add("on"); light.classList.remove("on"); };
+    light.onclick = () => { document.body.classList.add("light"); light.classList.add("on"); dark.classList.remove("on"); };
+  </script>
+</body>
+</html>

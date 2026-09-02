@@ -22,8 +22,8 @@ bash ./scripts/code-workspace.sh open <slug>
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
-| `--name` | 创建时是 | workspace name（字母/数字/`_`/`-`，无空格）；目录名 `cw-<slug>` |
-| `--repo` | 创建时是（可重复） | `SOURCE[=ALIAS][:SUBPATH][@BRANCH]`，可选前缀 `worktree:` / `ref:` |
+| `--name` | 创建时是 | workspace name（字母/数字/`_`/`-`/`.`，无空格）；目录名 `cw-<slug>` |
+| `--repo` | 创建时是（可重复） | `SOURCE[=ALIAS][:SUBPATH][@BRANCH[%FROM]]`，可选前缀 `worktree:` / `ref:` |
 | `--parent` | 否 | 默认 `$HOME/Documents/code-workspace` |
 | `--base` | 否 | 默认 `origin/production` |
 | `--branch` | 否 | 默认 `req/<slug>` |

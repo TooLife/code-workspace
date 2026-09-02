@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>repos.yaml — last_form_branch</title>
+  <style>
+    :root {
+      --bg: #f0f0f0; --fg: #1e1e1e; --muted: #6e6e6e; --panel: #f8f8f8; --card: #fff;
+      --border: #e0e0e0; --accent: #0078d4; --ok: #1a7f37;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    body.dark {
+      --bg: #1e1e1e; --fg: #cccccc; --muted: #858585; --panel: #252526; --card: #1e1e1e;
+      --border: #3c3c3c; --accent: #3794ff; --ok: #3fb950;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 28px 56px; font: 13px/1.45 var(--font); color: var(--fg); background: var(--bg); }
+    h1 { margin: 0 0 6px; font-size: 18px; font-weight: 650; }
+    .lede { color: var(--muted); max-width: 72em; margin: 0 0 14px; }
+    .toolbar { display: flex; gap: 8px; margin-bottom: 14px; }
+    .toolbar button {
+      font: inherit; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--card); color: var(--fg);
+    }
+    .toolbar button.on { border-color: var(--accent); color: var(--accent); }
+    .verdict {
+      max-width: 72em; margin: 0 0 16px; padding: 12px 14px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .verdict strong { font-weight: 650; }
+    .verdict ul { margin: 8px 0 0; padding-left: 1.2em; color: var(--muted); }
+    table {
+      width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px;
+    }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    code { font-family: var(--mono); font-size: 11px; }
+    .grid { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(360px, 1.2fr); gap: 16px; align-items: start; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .col { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .col-head {
+      padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--panel);
+      display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+    }
+    .col-head h2 { margin: 0; font-size: 13px; }
+    .tag { font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--ok); }
+    pre {
+      margin: 0; padding: 14px 16px; overflow: auto; font: 11px/1.5 var(--mono);
+      background: var(--panel); color: var(--fg);
+    }
+    .key { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <h1>repos.yaml 全字段预览</h1>
+  <p class="lede">数据来自本机 <code>/Users/jason/Documents/code-workspace/repos.yaml</code>。目录键 <code>branch</code> 已改为 <code>last_form_branch</code>；Launch 表单上的 Branch / From 不写进这个文件。</p>
+  <div class="toolbar">
+    <button type="button" id="light" class="on">Light</button>
+    <button type="button" id="dark">Dark</button>
+  </div>
+  <div class="verdict">
+    <strong>当前写出的字段</strong>
+    <table>
+      <thead>
+        <tr><th>位置</th><th>字段</th><th>本机示例</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>根</td><td><code>parent</code></td><td><code>/Users/jason/Documents/code-workspace</code></td></tr>
+        <tr><td>根</td><td><code>base</code></td><td><code>origin/production</code></td></tr>
+        <tr><td>根</td><td><code>repos</code></td><td>9 个 alias</td></tr>
+        <tr><td>仓</td><td><code>path</code></td><td>Git 根路径</td></tr>
+        <tr><td>仓</td><td><code>subpath</code></td><td>本机这份都没有（选子目录才写）</td></tr>
+        <tr><td>仓</td><td><code>last_form_branch</code></td><td>上次表单里填的目标分支</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="col">
+      <div class="col-head"><h2>按仓展开</h2><span class="tag">9 repos</span></div>
+      <table>
+        <thead><tr><th>alias</th><th>last_form_branch</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="col">
+      <div class="col-head"><h2>写出后的 YAML</h2><span class="tag">saveCatalog</span></div>
+      <pre id="yaml"></pre>
+    </div>
+  </div>
+  <script>
+    const catalog = {
+      parent: "/Users/jason/Documents/code-workspace",
+      base: "origin/production",
+      repos: [
+        { alias: "ms-dayhandle", path: "/Users/jason/Documents/bgkj/DIEP/ms-dayhandle", last_form_branch: "tzj_prod_dkh_realtime_ticket" },
+        { alias: "ms-price", path: "/Users/jason/Documents/bgkj/DIEP/ms-price", last_form_branch: "tzj_prod_price_tag_00" },
+        { alias: "apps", path: "/Users/jason/Documents/bgkj/tencent-gitops/tencent-prod/apps", last_form_branch: "req/b2b-uniapp-v1/apps" },
+        { alias: "supply-goods-ms", path: "/Users/jason/Documents/bgkj/DIEP/supply-goods-ms", last_form_branch: "tzj_prod_goods_standard_notify_v1" },
+        { alias: "order-integration-ms", path: "/Users/jason/Documents/bgkj/DIEP/order-integration-ms", last_form_branch: "tzj_prod_req_2" },
+        { alias: "erp-open-platform-ms", path: "/Users/jason/Documents/bgkj/DIEP/erp-open-platform-ms", last_form_branch: "req/b2b-uniapp-v1/erp-open-platform-ms" },
+        { alias: "erp-binlog-ms", path: "/Users/jason/Documents/bgkj/DIEP/erp-binlog-ms", last_form_branch: "tzj_prod_fix_kafkalog" },
+        { alias: "terraform-request", path: "/Users/jason/Documents/bgkj/tencent-gitops/terraform-request", last_form_branch: "feature-diep-erp-common" },
+        { alias: "spring-boot-starter-es", path: "/Users/jason/Documents/bgkj/DIEP/spring-boot-starter-es", last_form_branch: "1.0.1-SNAPSHOT" }
+      ]
+    };
+    function q(v) { return `"${String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`; }
+    function yamlText() {
+      const lines = [`parent: ${q(catalog.parent)}`, `base: ${catalog.base}`, "repos:"];
+      for (const repo of catalog.repos) {
+        lines.push(`  ${repo.alias}:`);
+        lines.push(`    path: ${q(repo.path)}`);
+        if (repo.subpath) lines.push(`    subpath: ${q(repo.subpath)}`);
+        if (repo.last_form_branch) lines.push(`    last_form_branch: ${q(repo.last_form_branch)}`);
+      }
+      return lines.join("\n") + "\n";
+    }
+    document.getElementById("rows").innerHTML = catalog.repos.map((r) =>
+      `<tr><td><code>${r.alias}</code></td><td><code>${r.last_form_branch}</code></td></tr>`
+    ).join("");
+    document.getElementById("yaml").textContent = yamlText();
+    document.getElementById("light").onclick = () => {
+      document.body.classList.remove("dark");
+      document.getElementById("light").classList.add("on");
+      document.getElementById("dark").classList.remove("on");
+    };
+    document.getElementById("dark").onclick = () => {
+      document.body.classList.add("dark");
+      document.getElementById("dark").classList.add("on");
+      document.getElementById("light").classList.remove("on");
+    };
+  </script>
+</body>
+</html>

@@ -2,7 +2,7 @@
   "name": "code-workspace-manager",
   "displayName": "Code Workspace Manager",
   "description": "Build a Cursor multi-root workspace from Git repositories: add local or remote repos, set a branch per repo, then launch or update.",
-  "version": "0.1.65",
+  "version": "0.1.91",
   "publisher": "localcoder",
   "icon": "media/icon.png",
   "engines": {
@@ -66,7 +66,7 @@
         "codeWorkspace.cloneFolder": {
           "type": "string",
           "default": "",
-          "description": "Directory for clones created by Add Remote. Leave empty to use ~/Documents/code-workspace/repos."
+          "description": "Directory for clones created by From URL. Leave empty to use ~/Documents/code-workspace/repos."
         },
         "codeWorkspace.scriptPath": {
           "type": "string",

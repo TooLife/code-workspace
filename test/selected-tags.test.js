@@ -11,7 +11,7 @@ test("Desc below shows selected repo tags with branch and unselect", () => {
   assert.match(panelSrc, /selected-tags/);
   assert.match(panelSrc, /data-unselect/);
   assert.match(panelSrc, /selectedTagsHtml/);
-  assert.match(panelSrc, /branchShown/);
+  assert.match(panelSrc, /class="branch" title=/);
   assert.match(cssSrc, /\.selected-tag/);
   assert.match(cssSrc, /\.tag-x/);
   assert.match(cssSrc, /max-width:\s*38%/);

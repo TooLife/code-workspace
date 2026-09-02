@@ -24,9 +24,9 @@ test("Repositories support search by alias or branch", () => {
     `${panelSrc.match(/function filterRepos\([\s\S]*?\n\}/)[0]}; return filterRepos;`
   )();
   const repos = [
-    { alias: "ms-dayhandle", currentBranch: "tzj_prod_ticket", branch: "main" },
-    { alias: "ms-price", currentBranch: "main", branch: "main" },
-    { alias: "apps", currentBranch: "feature/uniapp", branch: "" },
+    { alias: "ms-dayhandle", currentBranch: "tzj_prod_ticket", last_form_branch: "main" },
+    { alias: "ms-price", currentBranch: "main", last_form_branch: "main" },
+    { alias: "apps", currentBranch: "feature/uniapp", last_form_branch: "" },
   ];
   const branches = { "ms-dayhandle": "req/b2b-v1", "ms-price": "", apps: "" };
   assert.equal(filterRepos(repos, branches, "").length, 3);

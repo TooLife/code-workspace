@@ -76,7 +76,7 @@ function loadCatalog(parent) {
     if (/^repos:\s*(\{\})?$/.test(raw.trim())) continue;
     const aliasMatch = raw.match(/^  ([A-Za-z0-9._-]+):\s*$/);
     if (aliasMatch) {
-      current = { alias: aliasMatch[1], path: "", subpath: "", branch: "" };
+      current = { alias: aliasMatch[1], path: "", subpath: "", last_form_branch: "" };
       repos.push(current);
       continue;
     }
@@ -90,9 +90,14 @@ function loadCatalog(parent) {
       current.subpath = unquote(subMatch[1]);
       continue;
     }
+    const lastFormMatch = raw.match(/^    last_form_branch:\s*(.*)$/);
+    if (lastFormMatch && current) {
+      current.last_form_branch = unquote(lastFormMatch[1]);
+      continue;
+    }
     const branchMatch = raw.match(/^    branch:\s*(.*)$/);
-    if (branchMatch && current) {
-      current.branch = unquote(branchMatch[1]);
+    if (branchMatch && current && !current.last_form_branch) {
+      current.last_form_branch = unquote(branchMatch[1]);
     }
   }
   return { parent: fileParent || parent, base, repos: repos.filter((r) => r.path) };
@@ -112,7 +117,9 @@ function saveCatalog(parent, catalog) {
       lines.push(`  ${repo.alias}:`);
       lines.push(`    path: ${yamlQuote(repo.path)}`);
       if (repo.subpath) lines.push(`    subpath: ${yamlQuote(repo.subpath)}`);
-      if (repo.branch) lines.push(`    branch: ${yamlQuote(repo.branch)}`);
+      if (repo.last_form_branch) {
+        lines.push(`    last_form_branch: ${yamlQuote(repo.last_form_branch)}`);
+      }
     }
   }
   fs.writeFileSync(catalogPath(parent), `${lines.join("\n")}\n`);
@@ -129,6 +136,23 @@ function resolveWorkspace(parent, slug) {
   }
   const dir = path.join(parent, `cw-${slug}`);
   return { dir, workspace: path.join(dir, `cw-${slug}.code-workspace`), prefix: "cw-" };
+}
+
+function workspaceFolderNames(folders) {
+  if (!Array.isArray(folders)) return [];
+  const names = [];
+  for (const folder of folders) {
+    if (!folder || typeof folder !== "object") continue;
+    const named = String(folder.name || "").trim();
+    if (named) {
+      names.push(named);
+      continue;
+    }
+    const folderPath = String(folder.path || "").trim().replace(/[\\/]+$/, "");
+    if (!folderPath) continue;
+    names.push(path.basename(folderPath) || folderPath);
+  }
+  return names;
 }
 
 function listSlices(parent) {
@@ -150,17 +174,20 @@ function listSlices(parent) {
     const workspace = path.join(dir, `${prefix}${slug}.code-workspace`);
     if (!fs.existsSync(workspace)) continue;
     let folderCount = 0;
+    let folderNames = [];
     let description = "";
     try {
       const json = JSON.parse(fs.readFileSync(workspace, "utf8"));
-      folderCount = Array.isArray(json.folders) ? json.folders.length : 0;
+      folderNames = workspaceFolderNames(json.folders);
+      folderCount = Array.isArray(json.folders) ? json.folders.length : folderNames.length;
       const settings = (json.settings && typeof json.settings === "object") ? json.settings : {};
       description = String(settings["codeWorkspace.description"] || settings["reqSlice.description"] || "").trim();
     } catch {
       folderCount = 0;
+      folderNames = [];
     }
     seen.add(slug);
-    slices.push({ slug, folderCount, description, workspace });
+    slices.push({ slug, folderCount, folderNames, description, workspace });
   }
   slices.sort((a, b) => a.slug.localeCompare(b.slug));
   return slices;
@@ -246,7 +273,7 @@ function entryFromResolved(resolved, preferredAlias) {
     alias: aliasBase,
     path: top.stdout,
     subpath,
-    branch: currentBranch(resolved) || currentBranch(top.stdout),
+    last_form_branch: currentBranch(resolved) || currentBranch(top.stdout),
   };
 }
 
@@ -254,6 +281,92 @@ function currentBranch(repoPath) {
   const r = gitText(["rev-parse", "--abbrev-ref", "HEAD"], repoPath);
   if (r.status === 0 && r.stdout && r.stdout !== "HEAD") return r.stdout;
   return "";
+}
+
+function refShortNames(repoPath, prefix) {
+  const r = gitText(["for-each-ref", "--format=%(refname:short)", prefix], repoPath);
+  if (r.status !== 0 || !r.stdout) return [];
+  return r.stdout.split(/\n/).map((s) => s.trim()).filter(Boolean);
+}
+
+function listRepoBranches(repoPath) {
+  const local = refShortNames(repoPath, "refs/heads");
+  const seen = new Set(local);
+  const remote = [];
+  for (const raw of refShortNames(repoPath, "refs/remotes")) {
+    const name = raw.replace(/^origin\//, "");
+    if (!name || name === "HEAD" || seen.has(name)) continue;
+    seen.add(name);
+    remote.push(name);
+  }
+  return { local, remote };
+}
+
+function branchFetchName(raw) {
+  const name = String(raw || "")
+    .trim()
+    .replace(/^origin\//, "");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(name)) return "";
+  return name;
+}
+
+function hasOriginRemote(repoPath) {
+  const r = gitText(["remote", "get-url", "origin"], repoPath);
+  return r.status === 0 && !!r.stdout;
+}
+
+async function gitFetchOrigin(repoPath, branch) {
+  if (!hasOriginRemote(repoPath)) {
+    throw new Error("No origin remote.");
+  }
+  if (branch) {
+    const spec = `refs/heads/${branch}:refs/remotes/origin/${branch}`;
+    await runGitAsync(["fetch", "origin", spec], repoPath);
+    return;
+  }
+  await runGitAsync(["fetch", "origin", "--prune"], repoPath);
+}
+
+function explainFetchError(raw, branch) {
+  const text = String(raw || "").trim();
+  const lower = text.toLowerCase();
+  if (lower.includes("does not appear to be a git repository") || lower.includes("no origin remote")) {
+    return "No origin remote.";
+  }
+  if (lower.includes("could not read from remote repository") || lower.includes("permission denied")) {
+    return "Cannot access origin. Check remote URL and login.";
+  }
+  if (lower.includes("couldn't find remote ref")) {
+    const name = String(branch || "").trim();
+    return name ? `origin has no branch “${name}”.` : "Remote branch not found.";
+  }
+  const line = text
+    .split(/\n/)
+    .map((item) => item.trim())
+    .find((item) => item && !/^please make sure/i.test(item));
+  if (!line) return "Fetch failed.";
+  return line.replace(/^fatal:\s*/i, "");
+}
+
+function workspaceRepoBranch(reqDir, repo, folderResolved) {
+  const dest = repo && repo.alias ? path.join(reqDir, repo.alias) : "";
+  return currentBranch(dest) || currentBranch(folderResolved) || "";
+}
+
+function workspaceRepoRecords(settings) {
+  const raw = settings && settings["codeWorkspace.repos"];
+  const map = {};
+  if (!Array.isArray(raw)) return map;
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const alias = String(item.alias || "").trim();
+    if (!alias) continue;
+    map[alias] = {
+      branch: String(item.branch || "").trim(),
+      from_branch: String(item.from_branch || item.from || "").trim(),
+    };
+  }
+  return map;
 }
 
 function shortError(message) {
@@ -403,7 +516,7 @@ async function ensureRemoteClone(url, branch) {
     alias: path.basename(top.stdout).replace(/[^A-Za-z0-9._-]/g, "-") || "repo",
     path: top.stdout,
     subpath: "",
-    branch,
+    last_form_branch: branch,
   };
 }
 
@@ -432,8 +545,8 @@ async function pickGitRepo() {
     path.basename(repoRoot).replace(/[^A-Za-z0-9._-]/g, "-") || "repo",
     []
   );
-  const branch = currentBranch(repoRoot);
-  return { alias, path: repoRoot, subpath, branch };
+  const last_form_branch = currentBranch(repoRoot);
+  return { alias, path: repoRoot, subpath, last_form_branch };
 }
 
 function runScript(scriptPath, args) {
@@ -542,6 +655,8 @@ class SliceViewProvider {
       }
       else if (msg.type === "openSlice") await this.openSlice(msg.slug);
       else if (msg.type === "loadSlice") await this.loadSlice(msg.slug);
+      else if (msg.type === "listBranches") await this.listBranches(msg.alias);
+      else if (msg.type === "fetchBranches") await this.fetchBranches(msg.alias, msg.name);
       else if (msg.type === "pickParent") await this.pickParent();
       else if (msg.type === "revealParent") await this.revealParent();
     } catch (err) {
@@ -557,10 +672,9 @@ class SliceViewProvider {
     const catalog = loadCatalog(parent);
     const existing = catalog.repos.find((r) => r.path === picked.path && r.subpath === picked.subpath);
     if (existing) {
-      if (picked.branch) existing.branch = picked.branch;
+      if (picked.last_form_branch) existing.last_form_branch = picked.last_form_branch;
       saveCatalog(parent, catalog);
-      const branchNote = picked.branch ? `; on ${picked.branch}` : "";
-      this.pushState({ info: `${existing.alias} is already in the catalog${branchNote}`, error: "" });
+      this.pushState({ error: "" });
       return;
     }
     picked.alias = uniqueAlias(
@@ -569,7 +683,7 @@ class SliceViewProvider {
     );
     catalog.repos.push(picked);
     saveCatalog(parent, catalog);
-    this.pushState({ info: `Added ${picked.alias}`, error: "" });
+    this.pushState({ error: "" });
   }
 
   async addRepo() {
@@ -641,7 +755,53 @@ class SliceViewProvider {
     if (ok !== "Remove") return;
     catalog.repos = next;
     saveCatalog(parent, catalog);
-    this.pushState({ info: `Removed ${alias}`, error: "" });
+    this.pushState({ error: "" });
+  }
+
+  async listBranches(alias) {
+    const { parent } = cfg();
+    const catalog = loadCatalog(parent);
+    const repo = catalog.repos.find((r) => r.alias === alias);
+    const lists = repo ? listRepoBranches(repo.path) : { local: [], remote: [] };
+    this.postBranchList(alias, lists, { hasOrigin: !!(repo && hasOriginRemote(repo.path)) });
+  }
+
+  async fetchBranches(alias, name) {
+    const { parent } = cfg();
+    const catalog = loadCatalog(parent);
+    const repo = catalog.repos.find((r) => r.alias === alias);
+    if (!repo) {
+      this.postBranchList(alias, { local: [], remote: [] }, { error: `Unknown repository: ${alias}`, hasOrigin: false });
+      return;
+    }
+    const spec = branchFetchName(name);
+    const origin = hasOriginRemote(repo.path);
+    if (name && !spec) {
+      this.postBranchList(alias, listRepoBranches(repo.path), { error: "Invalid branch name", hasOrigin: origin });
+      return;
+    }
+    try {
+      await gitFetchOrigin(repo.path, spec);
+      this.postBranchList(alias, listRepoBranches(repo.path), spec ? { fetched: spec, hasOrigin: true } : { hasOrigin: true });
+    } catch (err) {
+      const message = explainFetchError(err && err.message ? err.message : String(err), spec);
+      this.postBranchList(alias, listRepoBranches(repo.path), { error: message, hasOrigin: origin });
+    }
+  }
+
+  postBranchList(alias, lists, extra) {
+    if (!this.view) return;
+    this.view.webview.postMessage(
+      Object.assign(
+        {
+          type: "branchList",
+          alias,
+          local: lists.local || [],
+          remote: lists.remote || [],
+        },
+        extra || {}
+      )
+    );
   }
 
   async launch(slug, repoPicks, desc, isUpdate) {
@@ -649,8 +809,8 @@ class SliceViewProvider {
     if (!fs.existsSync(scriptPath)) {
       throw new Error(`Launcher script not found: ${scriptPath}`);
     }
-    if (!/^[A-Za-z0-9_-]+$/.test(slug || "")) {
-      throw new Error("Workspace name may only use letters, digits, _ and -");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug || "")) {
+      throw new Error("Workspace name may only use letters, digits, _, - and .");
     }
     const description = String(desc || "").trim();
     const catalog = loadCatalog(parent);
@@ -665,7 +825,10 @@ class SliceViewProvider {
       .map((item) => {
         const repo = catalog.repos.find((r) => r.alias === item.alias);
         if (!repo) return null;
-        return Object.assign({}, repo, { branch: (item.branch || "").trim() });
+        return Object.assign({}, repo, {
+          branch: (item.branch || "").trim(),
+          from: (item.from || "").trim() || "production",
+        });
       })
       .filter(Boolean);
     if (picked.length === 0) throw new Error("Select at least one repository");
@@ -674,11 +837,14 @@ class SliceViewProvider {
     for (const repo of picked) {
       let spec = `${repo.path}=${repo.alias}`;
       if (repo.subpath) spec += `:${repo.subpath}`;
-      if (repo.branch) spec += `@${repo.branch}`;
+      if (repo.branch) {
+        spec += `@${repo.branch}`;
+        if (repo.from) spec += `%${repo.from}`;
+      }
       args.push("--repo", spec);
     }
 
-    this.pushState({ launching: true, error: "", info: "Resolving branches…" });
+    this.pushState({ launching: true, error: "" });
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -690,7 +856,9 @@ class SliceViewProvider {
 
     catalog.repos = catalog.repos.map((repo) => {
       const hit = picked.find((p) => p.alias === repo.alias);
-      if (hit && hit.branch) return Object.assign({}, repo, { branch: hit.branch });
+      if (hit && hit.from) {
+        return Object.assign({}, repo, { last_form_branch: hit.from });
+      }
       return repo;
     });
     saveCatalog(parent, catalog);
@@ -701,12 +869,12 @@ class SliceViewProvider {
     this.pushState({
       launching: false,
       error: "",
-      info: existed ? `Updated ${slug}` : `Created ${slug}`,
       resetForm: true,
       slug: "",
       desc: "",
       selected: [],
       branches: {},
+      bases: {},
       focusSlug: false,
     });
     await openWorkspace(workspace, openInNewWindow);
@@ -722,17 +890,20 @@ class SliceViewProvider {
     }
     let folders;
     let description = "";
+    let settings = {};
     try {
       const json = JSON.parse(fs.readFileSync(workspace, "utf8"));
       folders = Array.isArray(json.folders) ? json.folders.filter((f) => f && (f.path || f.name)) : [];
-      const settings = (json.settings && typeof json.settings === "object") ? json.settings : {};
+      settings = (json.settings && typeof json.settings === "object") ? json.settings : {};
       description = String(settings["codeWorkspace.description"] || settings["reqSlice.description"] || "").trim();
     } catch {
       throw new Error(`Could not read workspace: ${slug}`);
     }
     const catalog = loadCatalog(parent);
+    const records = workspaceRepoRecords(settings);
     const selected = [];
     const branches = {};
+    const bases = {};
     const unmatched = [];
     let catalogChanged = false;
 
@@ -761,8 +932,9 @@ class SliceViewProvider {
         continue;
       }
       if (!selected.includes(repo.alias)) selected.push(repo.alias);
-      const br = currentBranch(resolved) || currentBranch(repo.path) || repo.branch || "";
-      if (br) branches[repo.alias] = br;
+      const rec = records[repo.alias] || {};
+      branches[repo.alias] = rec.branch || workspaceRepoBranch(reqDir, repo, resolved);
+      bases[repo.alias] = rec.from_branch;
     }
 
     if (catalogChanged) saveCatalog(parent, catalog);
@@ -775,6 +947,7 @@ class SliceViewProvider {
       desc: description,
       selected,
       branches,
+      bases,
       focusSlug: true,
       resetForm: true,
       info: "",
@@ -804,7 +977,7 @@ class SliceViewProvider {
       .getConfiguration("codeWorkspace")
       .update("parentFolder", picked[0].fsPath, vscode.ConfigurationTarget.Global);
     fs.mkdirSync(picked[0].fsPath, { recursive: true });
-    this.pushState({ info: "Workspaces folder updated", error: "" });
+    this.pushState({ error: "" });
   }
 
   async revealParent() {

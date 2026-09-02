@@ -4,7 +4,7 @@
 
 Cursor / VS Code 扩展：从 Git 仓库生成**带名称的多根目录** `.code-workspace`。
 
-当前版本：**0.1.65**。
+当前版本：**0.1.91**。
 
 在 Activity Bar 打开 **Code Workspace Manager** 视图。添加本地或远程仓库，勾选需要的仓、为每个仓填写分支、填写 Name / Desc，然后拉起。每个 Name 都有**自己的 worktree 目录**，同一批仓库的不同分支会打开为**不同的 Cursor 窗口**。
 
@@ -30,7 +30,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 在已安装的应用里分别执行 **Developer: Reload Window**。Activity Bar 中会出现 **Code Workspace Manager**。
 
-或：Extensions → **Install from VSIX…** → `code-workspace-manager-0.1.65.vsix`。
+或：Extensions → **Install from VSIX…** → `code-workspace-manager-0.1.91.vsix`。
 
 ## 面板
 
@@ -42,15 +42,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 #### Repositories
 
-作为输入的 Git 仓库目录，保存在 `<workspaces-folder>/repos.yaml`。
+作为输入的 Git 仓库目录，保存在 `<workspaces-folder>/repos.yaml`。根字段为 `parent`、`base`、`repos`；每个仓有 `path`，可选 `subpath` 与 `last_form_branch`（上次在 **From** 下拉选中的基线分支）。仍可读旧键 `branch`。
 
 | 操作 | 作用 |
 | --- | --- |
 | **Search** | 按仓库 **alias** 或 **分支**（已填 / 当前）过滤。 |
-| **Add Local** | 选择已有 Git 目录。若选的是子目录，会记为 `subpath`。 |
-| **Add Remote** | 输入 ssh/https URL 和分支。Clone（或 fetch + checkout）到 `codeWorkspace.cloneFolder`。 |
+| **Browse** | 选择已有 Git 目录。若选的是子目录，会记为 `subpath`。 |
+| **From URL** | 输入 ssh/https URL 和分支。Clone（或 fetch + checkout）到 `codeWorkspace.cloneFolder`。 |
 | 复选框 | 把该仓纳入下一次 Launch / Update。 |
-| **Branch** | 该仓目标分支。留空表示保持当前检出。 |
+| **Branch** | 标题行：仓名在左，**From:** 胶囊与下方输入框右对齐。**New** 的 From 从 `repos.yaml` 的 `last_form_branch` 回显，Branch 仍为空（`New branch`）。**Editing** 读该 `cw-<name>.code-workspace`：勾选 `folders`，From 用 `codeWorkspace.repos[].from_branch`（没有则空）。From 菜单可 **Fetch**（`git fetch origin --prune`），搜不到时按名拉 `origin/<输入>`。未勾选在 Editing 下不回显。目标留空表示保持当前检出。 |
 | **×** | 仅从目录中移除。不删除本地 clone，也不删除已有 workspace。 |
 
 列表在表单下方吃满剩余高度（New / Editing 相同），过长时可滚动；至少约保留 2 行可见高度。
@@ -59,7 +59,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 | 字段 / 按钮 | 规则 |
 | --- | --- |
-| **Name** | 只允许字母、数字、`_`、`-`，不允许空格。非法字符会在输入时被去掉。在 **New** 下若名称已存在，禁止 Create，并提示走 **Recent → Edit**。**Editing** 下 Name 为纯文本（非输入框）。 |
+| **Name** | 只允许字母、数字、`_`、`-`、`.`，不允许空格。非法字符会在输入时被去掉。在 **New** 下若名称已存在，禁止 Create，并提示走 **Recent → Edit**。**Editing** 下 Name 为纯文本（非输入框）。 |
 | **Desc** | 可选描述，写入 `.code-workspace`，并显示在 Recent 列表。 |
 | **已选标签** | 在 Desc 下方：已勾选仓库以 `alias` + 分支标签展示；点 **×** 取消勾选。 |
 | **Create Workspace** | 仅 **New**：创建 `cw-<name>/` 并打开。 |
@@ -67,11 +67,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 名称合法、非 New 下的重名、且至少勾选一个仓库时按钮才可点。Create / Update 成功后表单会清空（取消勾选、清空名称和描述）。
 
-从 Recent 点 **Edit** 会进入**编辑态**：Tab 显示 **Editing**，横幅显示正在编辑的 workspace，**Name** 为纯文本，主按钮为 **Update Workspace**。点主按钮下方的 **← Start new workspace** 可清空表单，回到 **New**。
+从 Recent 点 **Edit** 会进入**编辑态**：Tab 显示 **Editing**，**Name** 为纯文本，主按钮为 **Update Workspace**。点主按钮下方的 **← Start new workspace** 可清空表单，回到 **New**。
 
 ### Recent
 
-列出已包含对应 `.code-workspace` 的 `cw-*` 目录。Tab 上会显示数量。无区块标题，顶部为搜索框，可按 **Name** 或 **Desc** 过滤。
+列出已包含对应 `.code-workspace` 的 `cw-*` 目录。Tab 上会显示数量。无区块标题，顶部为搜索框，可按 **Name** 或 **Desc** 过滤。每项显示 **N repos · alias, alias…**（来自 `folders[].name`）；过长省略，悬停可看全部。
 
 | 控件 | 作用 |
 | --- | --- |
@@ -91,7 +91,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```text
 ~/Documents/code-workspace/
 ├── repos.yaml
-├── repos/                                    # Add Remote 的 clone 目录
+├── repos/                                    # From URL 的 clone 目录
 └── cw-<name>/
     ├── <repo-alias>/                         # 该 name 的 linked worktree
     ├── <other-alias>/
@@ -102,8 +102,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 - 分支存在且未被占用 → `git worktree add <alias路径> <branch>`
 - 分支已在其他 worktree 检出 → Launch **失败**，并提示占用路径
-- 分支不存在 → `git worktree add -b <branch> <alias路径> <baseRef>`（`codeWorkspace.baseRef`，默认 `origin/production`）
-- Branch 留空 → 使用源仓当前 HEAD
+- 分支不存在 → `git worktree add -b <branch> <alias路径> <from>`（`from` 为每仓选择器；未选则先 `production`，再退回全局 `codeWorkspace.baseRef`）
+- Branch 留空 → 使用源仓当前 HEAD。**New** 不预填目标分支；From 回显 `repos.yaml` 的 `last_form_branch`。**Editing** 回显对应 `.code-workspace` 里记录的分支（没有记录则用该 workspace 的 worktree HEAD）
 
 生成的 workspace 文件会设置 `window.title` 为 `<name> — ${rootName}`，方便区分窗口。默认在**当前应用的新窗口**打开（`vscode.openFolder` / `forceNewWindow`）——在 VS Code 里点 Open 就开 VS Code，在 Cursor 里点就开 Cursor。
 
@@ -116,7 +116,7 @@ Git 不允许同一分支同时在两个 worktree 中检出。若填写的 Branc
 | 设置项 | 默认值 | 含义 |
 | --- | --- | --- |
 | `codeWorkspace.parentFolder` | `~/Documents/code-workspace` | 生成的 workspace 与 `repos.yaml` |
-| `codeWorkspace.cloneFolder` | `~/Documents/code-workspace/repos` | **Add Remote** 的 clone 目录 |
+| `codeWorkspace.cloneFolder` | `~/Documents/code-workspace/repos` | **From URL** 的 clone 目录 |
 | `codeWorkspace.scriptPath` | 内置 `scripts/code-workspace.sh` | 覆盖启动脚本 |
 | `codeWorkspace.baseRef` | `origin/production` | 创建**新**分支 worktree 时的基线 |
 | `codeWorkspace.openInNewWindow` | `true` | Launch / Update / Open 时使用新窗口 |

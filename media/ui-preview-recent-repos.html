@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Recent item — repo names</title>
+  <style>
+    :root {
+      --bg: #f0f0f0;
+      --fg: #1e1e1e;
+      --muted: #6e6e6e;
+      --panel: #f8f8f8;
+      --card: #fff;
+      --border: #e0e0e0;
+      --accent: #0078d4;
+      --green: #1a7f37;
+      --orange: #9a6700;
+      --hover: rgba(0, 0, 0, 0.05);
+      --radius: 4px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    body.dark {
+      --bg: #1e1e1e;
+      --fg: #cccccc;
+      --muted: #858585;
+      --panel: #252526;
+      --card: #1e1e1e;
+      --border: #3c3c3c;
+      --accent: #3794ff;
+      --green: #3fb950;
+      --orange: #d29922;
+      --hover: rgba(255, 255, 255, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px 28px 56px;
+      font: 13px/1.45 var(--font); color: var(--fg); background: var(--bg);
+    }
+    h1 { margin: 0 0 6px; font-size: 18px; font-weight: 650; }
+    .lede { color: var(--muted); max-width: 68em; margin: 0 0 14px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .toolbar button {
+      font: inherit; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--card); color: var(--fg);
+    }
+    .toolbar button.on { border-color: var(--accent); color: var(--accent); }
+    .verdict {
+      max-width: 68em; margin: 0 0 18px; padding: 12px 14px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .verdict strong { font-weight: 650; }
+    .verdict ul { margin: 8px 0 0; padding-left: 1.2em; color: var(--muted); }
+    .verdict li { margin: 4px 0; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px; align-items: start;
+    }
+    .col {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; overflow: hidden;
+    }
+    .col-head {
+      padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--panel);
+      display: flex; gap: 8px; align-items: baseline; justify-content: space-between;
+    }
+    .col-head h2 { margin: 0; font-size: 13px; }
+    .tag {
+      font-size: 10px; padding: 2px 7px; border-radius: 999px;
+      border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+    }
+    .tag.rec { color: #8a5a00; border-color: #e6c98a; background: #fff8e8; }
+    body.dark .tag.rec { color: #e6c98a; border-color: #6b5420; background: #2a2418; }
+    .note { font-size: 11px; color: var(--muted); padding: 8px 12px 0; line-height: 1.4; }
+    .panel {
+      width: 100%; max-width: 360px; margin: 10px auto 14px;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px;
+    }
+    .list-frame {
+      border: 1px solid var(--border); border-radius: var(--radius);
+      overflow: hidden; background: var(--panel);
+    }
+    .row-list { display: flex; flex-direction: column; gap: 6px; padding: 6px; }
+    .slice {
+      display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start;
+      padding: 8px; border: 1px solid var(--border); border-radius: var(--radius);
+      background: var(--card);
+    }
+    .body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .name { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .meta { font-size: 11px; color: var(--muted); }
+    .btns { display: flex; flex-direction: column; gap: 4px; width: 5.75em; }
+    .ghost {
+      width: 100%; box-sizing: border-box; padding: 4px 8px;
+      font: inherit; font-size: 11px; text-align: center; cursor: default;
+      border: 1px solid transparent; border-radius: var(--radius);
+      background: transparent; color: var(--fg);
+    }
+    .ghost.current { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+    .ghost.editing { color: var(--orange); background: color-mix(in srgb, var(--orange) 16%, transparent); }
+
+    .inline { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .inline .names { color: var(--fg); }
+    .sep { opacity: 0.45; padding: 0 5px; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 1px; }
+    .chip {
+      font-size: 10px; font-family: var(--mono); padding: 1px 6px;
+      border-radius: 999px; background: var(--hover); color: var(--fg);
+      max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .chip.more { color: var(--muted); }
+
+    .stack .names {
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-family: var(--mono); font-size: 10px; color: var(--muted);
+    }
+
+    .footer { margin-top: 18px; font-size: 12px; color: var(--muted); max-width: 68em; }
+  </style>
+</head>
+<body>
+  <h1>Recent 列表：仓库名展示对比</h1>
+  <p class="lede">
+    现状只有 <code>2 repos</code>。仓库名来自 <code>.code-workspace</code> 的 <code>folders[].name</code>（即 alias）。
+    窄侧栏要避免撑高行、截断后仍能悬停看全。
+  </p>
+
+  <div class="toolbar">
+    <button type="button" id="themeLight" class="on">Light</button>
+    <button type="button" id="themeDark">Dark</button>
+  </div>
+
+  <div class="verdict">
+    <strong>建议选 B（同行内联）或 D（数量 + 下一行别名）。</strong>
+    <ul>
+      <li><b>A</b> 现状：看不出装了哪些仓。</li>
+      <li><b>B</b> 同行：<code>2 repos · apps, erp-open-platform-ms</code>，不增行高；过长省略，title 给全名。</li>
+      <li><b>C</b> 胶囊：辨识强，但 3+ 仓会换行把卡片撑高。</li>
+      <li><b>D</b> 两行：数量一行、别名等宽小字一行，扫描更清楚，多占约 14px。</li>
+    </ul>
+  </div>
+
+  <div class="grid">
+    <section class="col">
+      <div class="col-head"><h2>A · 现状</h2><span class="tag">current</span></div>
+      <p class="note">只显示数量，无法区分两个都叫「2 repos」的 workspace。</p>
+      <div class="panel"><div class="list-frame"><div class="row-list">
+        <div class="slice">
+          <div class="body">
+            <div class="name">b2b-uniapp-v1</div>
+            <div class="desc">小程序联调</div>
+            <div class="meta">2 repos</div>
+          </div>
+          <div class="btns"><button class="ghost" type="button">Edit</button><button class="ghost" type="button">Open</button></div>
+        </div>
+        <div class="slice">
+          <div class="body">
+            <div class="name">erp-open</div>
+            <div class="meta">2 repos</div>
+          </div>
+          <div class="btns"><button class="ghost" type="button">Edit</button><button class="ghost current" type="button" disabled>Current</button></div>
+        </div>
+        <div class="slice">
+          <div class="body">
+            <div class="name">kafka-canary-v1</div>
+            <div class="desc">canary rollout</div>
+            <div class="meta">5 repos</div>
+          </div>
+          <div class="btns"><button class="ghost editing" type="button" disabled>Editing</button><button class="ghost" type="button">Open</button></div>
+        </div>
+      </div></div></div>
+    </section>
+
+    <section class="col">
+      <div class="col-head"><h2>B · 同行内联</h2><span class="tag rec">推荐</span></div>
+      <p class="note">数量后接 · 与逗号分隔别名。单行省略；悬停 title 显示全部。</p>
+      <div class="panel"><div class="list-frame"><div class="row-list">
+        <div class="slice">
+          <div class="body">
+            <div class="name">b2b-uniapp-v1</div>
+            <div class="desc">小程序联调</div>
+            <div class="meta inline" title="apps, erp-open-platform-ms">
+              2 repos<span class="sep">·</span><span class="names">apps, erp-open-platform-ms</span>
+            </div>
+          </div>
+          <div class="btns"><button class="ghost" type="button">Edit</button><button class="ghost" type="button">Open</button></div>
+        </div>
+        <div class="slice">
+          <div class="body">
+            <div class="name">erp-open</div>
+            <div class="meta inline" title="ms-dayhandle, ms-price">
+              2 repos<span class="sep">·</span><span class="names">ms-dayhandle, ms-price</span>
+            </div>
+          </div>
+          <div class="btns"><button class="ghost" type="button">Edit</button><button class="ghost current" type="button" disabled>Current</button></div>
+        </div>
+        <div class="slice">
+          <div class="body">
+            <div class="name">kafka-canary-v1</div>
+            <div class="desc">canary rollout</div>
+            <div class="meta inline" title="apps, ms-dayhandle, ms-price, order-integration-ms, erp-open-platform-ms">
+              5 repos<span class="sep">·</span><span class="names">apps, ms-dayhandle, ms-price, order-integration-ms, erp-open-platform-ms</span>
+            </div>
+          </div>
+          <div class="btns"><button class="ghost editing" type="button" disabled>Editing</button><button class="ghost" type="button">Open</button></div>
+        </div>
+      </div></div></div>
+    </section>
+
+    <section class="col">
+      <div class="col-head"><h2>C · 胶囊标签</h2><span class="tag">busy</span></div>
+      <p class="note">数量保留；别名做成 chip。超过 3 个显示 +N。行高随仓库数增加。</p>
+      <div class="panel"><div class="list-frame"><div class="row-list">
+        <div class="slice">
+          <div class="body">
+            <div class="name">b2b-uniapp-v1</div>
+            <div class="desc">小程序联调</div>
+            <div class="meta">2 repos</div>
+            <div class="chips">
+              <span class="chip">apps</span>
+              <span class="chip">erp-open-platform-ms</span>
+            </div>
+          </div>
+          <div class="btns"><button class="ghost" type="button">Edit</button><button class="ghost" type="button">Open</button></div>
+        </div>
+        <div class="slice">
+          <div class="body">
+            <div class="name">erp-open</div>
+            <div class="meta">2 repos</div>
+            <div class="chips">
+              <span class="chip">ms-dayhandle</span>
+              <span class="chip">ms-price</span>
+            </div>
+          </div>
+          <div class="btns"><button class="ghost" type="button">Edit</button><button class="ghost current" type="button" disabled>Current</button></div>
+        </div>
+        <div class="slice">
+          <div class="body">
+            <div class="name">kafka-canary-v1</div>
+            <div class="desc">canary rollout</div>
+            <div class="meta">5 repos</div>
+            <div class="chips">
+              <span class="chip">apps</span>
+              <span class="chip">ms-dayhandle</span>
+              <span class="chip">ms-price</span>
+              <span class="chip more" title="order-integration-ms, erp-open-platform-ms">+2</span>
+            </div>
+          </div>
+          <div class="btns"><button class="ghost editing" type="button" disabled>Editing</button><button class="ghost" type="button">Open</button></div>
+        </div>
+      </div></div></div>
+    </section>
+
+    <section class="col">
+      <div class="col-head"><h2>D · 数量 + 下一行</h2><span class="tag rec">清晰</span></div>
+      <p class="note">第一行仍是 N repos；下一行等宽别名，省略 + title。比 B 多一行、比 C 更稳。</p>
+      <div class="panel"><div class="list-frame"><div class="row-list">
+        <div class="slice">
+          <div class="body stack">
+            <div class="name">b2b-uniapp-v1</div>
+            <div class="desc">小程序联调</div>
+            <div class="meta">2 repos</div>
+            <div class="names" title="apps, erp-open-platform-ms">apps, erp-open-platform-ms</div>
+          </div>
+          <div class="btns"><button class="ghost" type="button">Edit</button><button class="ghost" type="button">Open</button></div>
+        </div>
+        <div class="slice">
+          <div class="body stack">
+            <div class="name">erp-open</div>
+            <div class="meta">2 repos</div>
+            <div class="names" title="ms-dayhandle, ms-price">ms-dayhandle, ms-price</div>
+          </div>
+          <div class="btns"><button class="ghost" type="button">Edit</button><button class="ghost current" type="button" disabled>Current</button></div>
+        </div>
+        <div class="slice">
+          <div class="body stack">
+            <div class="name">kafka-canary-v1</div>
+            <div class="desc">canary rollout</div>
+            <div class="meta">5 repos</div>
+            <div class="names" title="apps, ms-dayhandle, ms-price, order-integration-ms, erp-open-platform-ms">apps, ms-dayhandle, ms-price, order-integration-ms, erp-open-platform-ms</div>
+          </div>
+          <div class="btns"><button class="ghost editing" type="button" disabled>Editing</button><button class="ghost" type="button">Open</button></div>
+        </div>
+      </div></div></div>
+    </section>
+  </div>
+
+  <p class="footer">
+    预览：<code>media/ui-preview-recent-repos.html</code>（不进扩展包）。回 <code>B</code> / <code>C</code> / <code>D</code> / <code>先不动</code> 即可落地。
+  </p>
+
+  <script>
+    const light = document.getElementById("themeLight");
+    const dark = document.getElementById("themeDark");
+    function setDark(on) {
+      document.body.classList.toggle("dark", on);
+      light.classList.toggle("on", !on);
+      dark.classList.toggle("on", on);
+    }
+    light.addEventListener("click", () => setDark(false));
+    dark.addEventListener("click", () => setDark(true));
+  </script>
+</body>
+</html>

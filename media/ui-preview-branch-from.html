@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Branch + from base — preview</title>
+  <style>
+    :root {
+      --bg: #f0f0f0; --fg: #1e1e1e; --muted: #6e6e6e; --panel: #f8f8f8; --card: #fff;
+      --border: #e0e0e0; --widget: #cecece; --input: #fff; --accent: #0078d4;
+      --hover: rgba(0,0,0,.05); --wash: color-mix(in srgb, #0078d4 9%, transparent);
+      --soft: color-mix(in srgb, #000 5%, transparent); --radius: 4px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    body.dark {
+      --bg: #1e1e1e; --fg: #cccccc; --muted: #858585; --panel: #252526; --card: #1e1e1e;
+      --border: #3c3c3c; --widget: #3c3c3c; --input: #3c3c3c; --accent: #3794ff;
+      --hover: rgba(255,255,255,.06); --wash: color-mix(in srgb, #3794ff 14%, transparent);
+      --soft: rgba(255,255,255,.06);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 28px 56px; font: 13px/1.45 var(--font); color: var(--fg); background: var(--bg); }
+    h1 { margin: 0 0 6px; font-size: 18px; font-weight: 650; }
+    .lede { color: var(--muted); max-width: 72em; margin: 0 0 14px; }
+    .toolbar { display: flex; gap: 8px; margin-bottom: 14px; }
+    .toolbar button {
+      font: inherit; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--card); color: var(--fg);
+    }
+    .toolbar button.on { border-color: var(--accent); color: var(--accent); }
+    .verdict {
+      max-width: 72em; margin: 0 0 16px; padding: 12px 14px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .verdict strong { font-weight: 650; }
+    .verdict ul { margin: 8px 0 0; padding-left: 1.2em; color: var(--muted); }
+    .verdict li { margin: 4px 0; }
+    .flow {
+      max-width: 72em; margin: 0 0 16px; padding: 10px 12px;
+      background: var(--panel); border: 1px dashed var(--border); border-radius: 8px;
+      font-size: 12px; color: var(--muted);
+    }
+    .flow code { color: var(--fg); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; align-items: start; }
+    .col { background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+    .col-head {
+      padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--panel);
+      display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+    }
+    .col-head h2 { margin: 0; font-size: 13px; }
+    .tag { font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .tag.rec { color: #8a5a00; border-color: #e6c98a; background: #fff8e8; }
+    body.dark .tag.rec { color: #e6c98a; border-color: #6b5420; background: #2a2418; }
+    .note { font-size: 11px; color: var(--muted); padding: 8px 12px 0; line-height: 1.4; }
+    .panel { max-width: 360px; margin: 10px auto 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+    .list-frame { border: 1px solid var(--border); border-radius: var(--radius); overflow: visible; }
+    .repo {
+      display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: start;
+      padding: 8px; border-bottom: 1px solid var(--border); position: relative;
+    }
+    .repo:last-child { border-bottom: none; }
+    .repo.is-on { background: var(--wash); }
+    .body { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .alias { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .x { border: none; background: transparent; color: var(--muted); font: inherit; }
+    input[type="checkbox"] { margin: 2px 0 0; accent-color: var(--accent); }
+    .row { display: grid; grid-template-columns: 3.2em 1fr; gap: 6px; align-items: center; font-size: 10px; color: var(--muted); }
+    .row input, .row select, .combo input {
+      width: 100%; min-width: 0; padding: 4px 6px; border: 1px solid transparent; border-radius: 3px;
+      background: var(--soft); color: var(--fg); font: inherit; font-size: 11px; font-family: var(--mono);
+    }
+    .repo.is-on .row input, .repo.is-on .row select, .repo.is-on .combo input {
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--widget)); background: var(--input);
+    }
+    .inline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .inline input { flex: 1 1 55%; }
+    .from-lab { flex: 0 0 auto; font-size: 10px; color: var(--muted); }
+    .combo { display: flex; flex: 1 1 45%; min-width: 0; }
+    .combo input { border-radius: 3px 0 0 3px; }
+    .pick {
+      flex: 0 0 22px; margin: 0; padding: 0; border: 1px solid transparent; border-left: none;
+      border-radius: 0 3px 3px 0; background: var(--soft); color: var(--muted); cursor: pointer; font: inherit;
+    }
+    .repo.is-on .pick { border-color: color-mix(in srgb, var(--accent) 45%, var(--widget)); background: var(--input); }
+    .menu {
+      display: none; position: absolute; z-index: 8; left: 36px; right: 28px; top: calc(100% - 4px);
+      max-height: 150px; overflow: auto; background: var(--card); border: 1px solid var(--border);
+      border-radius: 6px; box-shadow: 0 8px 20px rgba(0,0,0,.18);
+    }
+    .menu.open { display: block; }
+    .menu .grp { font-size: 10px; color: var(--muted); padding: 6px 8px 2px; text-transform: uppercase; }
+    .menu button {
+      display: block; width: 100%; text-align: left; border: none; background: transparent;
+      padding: 5px 10px; font: inherit; font-size: 11px; font-family: var(--mono); color: var(--fg); cursor: pointer;
+    }
+    .menu button:hover { background: var(--hover); }
+    .hint { font-size: 10px; color: var(--muted); padding-left: calc(3.2em + 6px); }
+    .footer { margin-top: 16px; font-size: 12px; color: var(--muted); max-width: 72em; }
+  </style>
+</head>
+<body>
+  <h1>新建 worktree 的基线：在页面选 from</h1>
+  <p class="lede">
+    当前脚本在<strong>目标分支不存在</strong>时固定：<code>worktree add -b &lt;新分支&gt; origin/production</code>。
+    你要的是页面上能选这个基线，而不是 Settings 里写死。
+  </p>
+
+  <div class="toolbar">
+    <button type="button" id="themeLight" class="on">Light</button>
+    <button type="button" id="themeDark">Dark</button>
+  </div>
+
+  <div class="flow">
+    每个仓两件事：<code>Branch</code> = 这个 workspace 要停在哪条分支（可手打新名字）；
+    <code>from</code> = 若该分支还不存在，从哪条已有分支拉 worktree。
+    若 Branch 已存在，from 不参与（直接挂已有分支）。
+  </div>
+
+  <div class="verdict">
+    <strong>建议 E（同行：input … from [▾]）。</strong>
+    <ul>
+      <li>对应你的句式：<b>input xxxx from Select a Branch</b>。</li>
+      <li>from 默认 <code>production</code>（等价今天的行为）；可改成 <code>main</code> / 某条 <code>req/…</code>。</li>
+      <li>列表来自该仓已有本地 / origin 分支，不手填基线（避免打错 ref）。</li>
+    </ul>
+  </div>
+
+  <div class="grid">
+    <section class="col">
+      <div class="col-head"><h2>A · 现状</h2><span class="tag">current</span></div>
+      <p class="note">只有目标 Branch。新分支一律 from origin/production（全局设置）。</p>
+      <div class="panel"><div class="list-frame">
+        <div class="repo is-on">
+          <input type="checkbox" checked />
+          <div class="body">
+            <span class="alias">apps</span>
+            <label class="row"><span>Branch</span><input value="req/class-standard-goods-rel-v1" /></label>
+          </div>
+          <button class="x" type="button">×</button>
+        </div>
+        <div class="repo">
+          <input type="checkbox" />
+          <div class="body">
+            <span class="alias">ms-price</span>
+            <label class="row"><span>Branch</span><input value="production" /></label>
+          </div>
+          <button class="x" type="button">×</button>
+        </div>
+      </div></div>
+    </section>
+
+    <section class="col">
+      <div class="col-head"><h2>E · input from ▾</h2><span class="tag rec">推荐</span></div>
+      <p class="note">一行：目标分支输入 + from 选择器。点 ▾ 选已有分支作为基线。</p>
+      <div class="panel"><div class="list-frame">
+        <div class="repo is-on">
+          <input type="checkbox" checked />
+          <div class="body">
+            <span class="alias">apps</span>
+            <div class="row"><span>Branch</span>
+              <div class="inline">
+                <input class="target" value="req/class-standard-goods-rel-v1" />
+                <span class="from-lab">from</span>
+                <div class="combo">
+                  <input class="base" value="production" readonly />
+                  <button type="button" class="pick" data-menu="e1">▾</button>
+                </div>
+              </div>
+            </div>
+            <div class="hint">新分支 ← production</div>
+          </div>
+          <button class="x" type="button">×</button>
+          <div class="menu" id="e1">
+            <div class="grp">Local</div>
+            <button type="button" data-base="production">production</button>
+            <button type="button" data-base="main">main</button>
+            <button type="button" data-base="req/b2b-uniapp-v1/apps">req/b2b-uniapp-v1/apps</button>
+            <div class="grp">Remote</div>
+            <button type="button" data-base="origin/production">origin/production</button>
+          </div>
+        </div>
+        <div class="repo">
+          <input type="checkbox" />
+          <div class="body">
+            <span class="alias">ms-price</span>
+            <div class="row"><span>Branch</span>
+              <div class="inline">
+                <input class="target" value="production" />
+                <span class="from-lab">from</span>
+                <div class="combo">
+                  <input class="base" value="production" readonly />
+                  <button type="button" class="pick" data-menu="e2">▾</button>
+                </div>
+              </div>
+            </div>
+            <div class="hint">已有分支 · from 不使用</div>
+          </div>
+          <button class="x" type="button">×</button>
+          <div class="menu" id="e2">
+            <div class="grp">Local</div>
+            <button type="button" data-base="production">production</button>
+            <button type="button" data-base="main">main</button>
+          </div>
+        </div>
+      </div></div>
+    </section>
+
+    <section class="col">
+      <div class="col-head"><h2>F · 两行</h2><span class="tag">optional</span></div>
+      <p class="note">Branch 与 From 分行。更清晰，行高更大。</p>
+      <div class="panel"><div class="list-frame">
+        <div class="repo is-on">
+          <input type="checkbox" checked />
+          <div class="body">
+            <span class="alias">apps</span>
+            <label class="row"><span>Branch</span><input value="req/class-standard-goods-rel-v1" /></label>
+            <div class="row"><span>From</span>
+              <div class="combo">
+                <input class="base" value="production" readonly />
+                <button type="button" class="pick" data-menu="f1">▾</button>
+              </div>
+            </div>
+          </div>
+          <button class="x" type="button">×</button>
+          <div class="menu" id="f1">
+            <div class="grp">Local</div>
+            <button type="button" data-base="production">production</button>
+            <button type="button" data-base="main">main</button>
+          </div>
+        </div>
+        <div class="repo">
+          <input type="checkbox" />
+          <div class="body">
+            <span class="alias">ms-price</span>
+            <label class="row"><span>Branch</span><input value="production" /></label>
+            <div class="row"><span>From</span>
+              <div class="combo">
+                <input class="base" value="production" readonly />
+                <button type="button" class="pick" data-menu="f2">▾</button>
+              </div>
+            </div>
+          </div>
+          <button class="x" type="button">×</button>
+        </div>
+      </div></div>
+    </section>
+  </div>
+
+  <p class="footer">
+    落地时：Create 若目标分支不存在，对该仓调用 <code>worktree add -b &lt;Branch&gt; &lt;from&gt;</code>，不再统一用全局 <code>codeWorkspace.baseRef</code>。
+    回 <code>E</code> / <code>F</code> 即可实现。预览：<code>media/ui-preview-branch-from.html</code>。
+  </p>
+
+  <script>
+    document.body.addEventListener("click", (e) => {
+      const pick = e.target.closest("[data-menu]");
+      const opt = e.target.closest("[data-base]");
+      if (opt) {
+        const repo = opt.closest(".repo");
+        const base = repo.querySelector(".base");
+        if (base) base.value = opt.getAttribute("data-base").replace(/^origin\//, "");
+        opt.closest(".menu").classList.remove("open");
+        e.preventDefault();
+        return;
+      }
+      document.querySelectorAll(".menu.open").forEach((m) => m.classList.remove("open"));
+      if (pick) {
+        const menu = document.getElementById(pick.getAttribute("data-menu"));
+        if (menu) menu.classList.add("open");
+        e.preventDefault();
+      }
+    });
+    const light = document.getElementById("themeLight");
+    const dark = document.getElementById("themeDark");
+    light.onclick = () => { document.body.classList.remove("dark"); light.classList.add("on"); dark.classList.remove("on"); };
+    dark.onclick = () => { document.body.classList.add("dark"); dark.classList.add("on"); light.classList.remove("on"); };
+  </script>
+</body>
+</html>

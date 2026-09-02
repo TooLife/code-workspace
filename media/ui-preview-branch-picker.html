@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Branch picker — preview</title>
+  <style>
+    :root {
+      --bg: #f0f0f0;
+      --fg: #1e1e1e;
+      --muted: #6e6e6e;
+      --panel: #f8f8f8;
+      --card: #fff;
+      --border: #e0e0e0;
+      --widget: #cecece;
+      --input: #fff;
+      --accent: #0078d4;
+      --hover: rgba(0, 0, 0, 0.05);
+      --wash: color-mix(in srgb, #0078d4 9%, transparent);
+      --soft: color-mix(in srgb, #000 5%, transparent);
+      --radius: 4px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    body.dark {
+      --bg: #1e1e1e;
+      --fg: #cccccc;
+      --muted: #858585;
+      --panel: #252526;
+      --card: #1e1e1e;
+      --border: #3c3c3c;
+      --widget: #3c3c3c;
+      --input: #3c3c3c;
+      --accent: #3794ff;
+      --hover: rgba(255, 255, 255, 0.06);
+      --wash: color-mix(in srgb, #3794ff 14%, transparent);
+      --soft: rgba(255, 255, 255, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px 28px 56px;
+      font: 13px/1.45 var(--font); color: var(--fg); background: var(--bg);
+    }
+    h1 { margin: 0 0 6px; font-size: 18px; font-weight: 650; }
+    .lede { color: var(--muted); max-width: 70em; margin: 0 0 14px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .toolbar button {
+      font: inherit; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--card); color: var(--fg);
+    }
+    .toolbar button.on { border-color: var(--accent); color: var(--accent); }
+    .verdict {
+      max-width: 70em; margin: 0 0 16px; padding: 12px 14px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .verdict strong { font-weight: 650; }
+    .verdict ul { margin: 8px 0 0; padding-left: 1.2em; color: var(--muted); }
+    .verdict li { margin: 4px 0; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px; align-items: start;
+    }
+    .col {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; overflow: visible;
+    }
+    .col-head {
+      padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--panel);
+      display: flex; gap: 8px; align-items: baseline; justify-content: space-between;
+    }
+    .col-head h2 { margin: 0; font-size: 13px; }
+    .tag {
+      font-size: 10px; padding: 2px 7px; border-radius: 999px;
+      border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+    }
+    .tag.rec { color: #8a5a00; border-color: #e6c98a; background: #fff8e8; }
+    body.dark .tag.rec { color: #e6c98a; border-color: #6b5420; background: #2a2418; }
+    .note { font-size: 11px; color: var(--muted); padding: 8px 12px 0; line-height: 1.4; }
+    .panel {
+      width: 100%; max-width: 360px; margin: 10px auto 16px;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px;
+    }
+    .list-frame {
+      border: 1px solid var(--border); border-radius: var(--radius);
+      background: var(--panel); overflow: visible;
+    }
+    .rows { display: flex; flex-direction: column; }
+    .repo {
+      display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: start;
+      padding: 8px; border-bottom: 1px solid var(--border); position: relative;
+    }
+    .repo:last-child { border-bottom: none; }
+    .repo.is-on { background: var(--wash); }
+    .body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .alias { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .x { border: none; background: transparent; color: var(--muted); cursor: default; font: inherit; }
+    input[type="checkbox"] { margin: 2px 0 0; accent-color: var(--accent); }
+
+    .bf {
+      display: grid; grid-template-columns: 3.2em 1fr; gap: 6px; align-items: center;
+      margin-top: 4px; font-size: 10px; color: var(--muted);
+    }
+    .bf input[type="text"] {
+      width: 100%; min-width: 0; padding: 4px 6px;
+      border: 1px solid transparent; border-radius: 3px;
+      background: var(--soft); color: var(--fg);
+      font: inherit; font-size: 11px; font-family: var(--mono);
+    }
+    .repo.is-on .bf input[type="text"] {
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--widget));
+      background: var(--input);
+    }
+    .combo { display: flex; min-width: 0; align-items: stretch; }
+    .combo input[type="text"] { flex: 1; border-radius: 3px 0 0 3px; }
+    .pick {
+      flex: 0 0 auto; margin: 0; padding: 0 7px; cursor: pointer;
+      border: 1px solid transparent; border-left: none;
+      border-radius: 0 3px 3px 0; background: var(--soft); color: var(--muted);
+      font: inherit; font-size: 11px; white-space: nowrap;
+    }
+    .repo.is-on .pick {
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--widget));
+      background: var(--input);
+    }
+    .pick:hover { color: var(--fg); background: var(--hover); }
+    .pick.icon { padding: 0 6px; width: 22px; }
+
+    .menu {
+      display: none; position: absolute; z-index: 8;
+      left: 36px; right: 28px; top: calc(100% - 6px);
+      max-height: 160px; overflow: auto;
+      background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+      box-shadow: 0 8px 20px rgba(0,0,0,.18);
+    }
+    .menu.open { display: block; }
+    .menu .grp {
+      font-size: 10px; color: var(--muted); padding: 6px 8px 2px; text-transform: uppercase; letter-spacing: .04em;
+    }
+    .menu button.opt {
+      display: block; width: 100%; text-align: left; border: none; background: transparent;
+      padding: 5px 10px; font: inherit; font-size: 11px; font-family: var(--mono);
+      color: var(--fg); cursor: pointer;
+    }
+    .menu button.opt:hover, .menu button.opt.on { background: var(--hover); }
+    .menu .empty { padding: 8px 10px; font-size: 11px; color: var(--muted); }
+
+    .linkish {
+      border: none; background: none; padding: 0; color: var(--accent);
+      font: inherit; font-size: 10px; cursor: pointer; text-align: left;
+    }
+    .stack-pick { margin-top: 2px; }
+
+    .footer { margin-top: 18px; font-size: 12px; color: var(--muted); max-width: 70em; }
+  </style>
+</head>
+<body>
+  <h1>Branch：输入 + 选择分支</h1>
+  <p class="lede">
+    仍可手打任意分支名（含尚未存在、Create 时会新建的）。另外从该仓的本地 / remote 分支里点选，填进同一个输入框。
+    点各方案里的 <b>▾</b> 或 <b>Select…</b> 可试交互。
+  </p>
+
+  <div class="toolbar">
+    <button type="button" id="themeLight" class="on">Light</button>
+    <button type="button" id="themeDark">Dark</button>
+  </div>
+
+  <div class="verdict">
+    <strong>能力不变：手输优先；选择只是把名字填进 input。</strong>
+    <ul>
+      <li><b>A</b> 现状：只能手输。</li>
+      <li><b>B</b> 输入框 + 文案按钮 <code>Select…</code>：语义最接近你说的「input xxx from Select a Branch」，但窄侧栏易挤。</li>
+      <li><b>C</b>（推荐）输入框右侧 ▾：不占文案宽度；点开列表，可搜索/点选；仍可手改。</li>
+      <li><b>D</b> 输入下方一条 <code>Select a branch</code> 链接：最不挤，但多占一行。</li>
+    </ul>
+  </div>
+
+  <div class="grid">
+    <section class="col">
+      <div class="col-head"><h2>A · 现状</h2><span class="tag">current</span></div>
+      <p class="note">只有 Branch 输入。默认 production；Edit 回显 worktree 分支。</p>
+      <div class="panel"><div class="list-frame"><div class="rows" id="demo-a"></div></div></div>
+    </section>
+    <section class="col">
+      <div class="col-head"><h2>B · 输入 + Select…</h2><span class="tag">literal</span></div>
+      <p class="note">右侧按钮打开分支列表。文案直观，长分支名时输入区更窄。</p>
+      <div class="panel"><div class="list-frame"><div class="rows" id="demo-b"></div></div></div>
+    </section>
+    <section class="col">
+      <div class="col-head"><h2>C · 输入 + ▾</h2><span class="tag rec">推荐</span></div>
+      <p class="note">VS Code 常见组合框。点 ▾ 选分支，选中后仍可继续改字。</p>
+      <div class="panel"><div class="list-frame"><div class="rows" id="demo-c"></div></div></div>
+    </section>
+    <section class="col">
+      <div class="col-head"><h2>D · 输入 + 下方链接</h2><span class="tag">optional</span></div>
+      <p class="note">输入宽度最大。点 “Select a branch” 弹出同一份列表。</p>
+      <div class="panel"><div class="list-frame"><div class="rows" id="demo-d"></div></div></div>
+    </section>
+  </div>
+
+  <p class="footer">
+    落地时列表来自该仓 <code>git branch -a</code>（本地 + origin/*，去重）。预览：<code>media/ui-preview-branch-picker.html</code>。回 <code>B</code> / <code>C</code> / <code>D</code> 即可实现。
+  </p>
+
+  <script>
+    const BRANCHES = [
+      { group: "Local", items: ["production", "main", "req/class-standard-goods-rel-v1"] },
+      { group: "Remote", items: ["origin/production", "origin/req/b2b-uniapp-v1/apps"] },
+    ];
+    const REPOS = [
+      { alias: "apps", on: true, branch: "req/b2b-uniapp-v1/apps" },
+      { alias: "erp-open-platform-ms", on: false, branch: "req/b2b-uniapp-v1/erp-open-platform-ms" },
+      { alias: "ms-price", on: false, branch: "tzj_prod_price_tag_00" },
+    ];
+
+    function menuHtml(id) {
+      return `<div class="menu" id="${id}">
+        ${BRANCHES.map((g) =>
+          `<div class="grp">${g.group}</div>` +
+          g.items.map((b) => `<button type="button" class="opt" data-branch="${b}">${b}</button>`).join("")
+        ).join("")}
+      </div>`;
+    }
+
+    function render(kind, el) {
+      el.innerHTML = REPOS.map((r, i) => {
+        const mid = `${kind}-m-${i}`;
+        let field;
+        if (kind === "a") {
+          field = `<label class="bf"><span>Branch</span><input type="text" value="${r.branch}" /></label>`;
+        } else if (kind === "b") {
+          field = `<label class="bf"><span>Branch</span>
+            <div class="combo">
+              <input type="text" value="${r.branch}" />
+              <button type="button" class="pick" data-menu="${mid}">Select…</button>
+            </div></label>${menuHtml(mid)}`;
+        } else if (kind === "c") {
+          field = `<label class="bf"><span>Branch</span>
+            <div class="combo">
+              <input type="text" value="${r.branch}" />
+              <button type="button" class="pick icon" data-menu="${mid}" title="Select a branch">▾</button>
+            </div></label>${menuHtml(mid)}`;
+        } else {
+          field = `<label class="bf"><span>Branch</span><input type="text" value="${r.branch}" /></label>
+            <button type="button" class="linkish stack-pick" data-menu="${mid}">Select a branch</button>
+            ${menuHtml(mid)}`;
+        }
+        return `<div class="repo ${r.on ? "is-on" : ""}">
+          <input type="checkbox" ${r.on ? "checked" : ""} />
+          <div class="body">
+            <span class="alias">${r.alias}</span>
+            ${field}
+          </div>
+          <button type="button" class="x">×</button>
+        </div>`;
+      }).join("");
+    }
+
+    ["a","b","c","d"].forEach((k) => render(k, document.getElementById("demo-" + k)));
+
+    document.body.addEventListener("click", (e) => {
+      const pick = e.target.closest("[data-menu]");
+      const opt = e.target.closest("button.opt");
+      if (opt) {
+        const menu = opt.closest(".menu");
+        const repo = menu.closest(".repo");
+        const input = repo.querySelector("input[type=text]");
+        input.value = opt.getAttribute("data-branch").replace(/^origin\//, "");
+        menu.classList.remove("open");
+        e.preventDefault();
+        return;
+      }
+      document.querySelectorAll(".menu.open").forEach((m) => m.classList.remove("open"));
+      if (pick) {
+        const menu = document.getElementById(pick.getAttribute("data-menu"));
+        if (menu) menu.classList.toggle("open");
+        e.preventDefault();
+      }
+    });
+
+    const light = document.getElementById("themeLight");
+    const dark = document.getElementById("themeDark");
+    function setDark(on) {
+      document.body.classList.toggle("dark", on);
+      light.classList.toggle("on", !on);
+      dark.classList.toggle("on", on);
+    }
+    light.addEventListener("click", () => setDark(false));
+    dark.addEventListener("click", () => setDark(true));
+  </script>
+</body>
+</html>

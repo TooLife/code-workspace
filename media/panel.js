@@ -6,6 +6,8 @@ const state = {
   slices: [],
   selected: [],
   branches: {},
+  bases: {},
+  branchLists: {},
   slug: "",
   desc: "",
   reposExpanded: true,
@@ -19,10 +21,91 @@ const state = {
   info: "",
 };
 
+const FROM_PLACEHOLDER = "Select branch";
+const BRANCH_PLACEHOLDER = "New branch";
 let repoListScroll = 0;
+let fromOpen = "";
+let fromQuery = "";
+let fromFetchBusy = "";
+let fromFetchError = "";
+
+function closeFromMenu() {
+  fromOpen = "";
+  fromQuery = "";
+  fromFetchBusy = "";
+  fromFetchError = "";
+}
+
+function focusFromQuery() {
+  const el = document.getElementById("fromQuery");
+  if (!el) return;
+  el.focus();
+  const len = el.value.length;
+  el.setSelectionRange(len, len);
+}
+
+function bindFromMenu(root) {
+  const menu = root.querySelector(".from-menu");
+  if (menu) menu.addEventListener("click", (e) => e.stopPropagation());
+  const input = document.getElementById("fromQuery");
+  if (!input) return;
+  input.addEventListener("input", () => {
+    fromQuery = input.value;
+    rememberRepoScroll();
+    render();
+    focusFromQuery();
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeFromMenu();
+      persist();
+      rememberRepoScroll();
+      render();
+      return;
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (fromFetchBusy) return;
+    const first = menu && menu.querySelector("[data-from-pick]");
+    if (first) {
+      first.click();
+      return;
+    }
+    const typed = menu && menu.querySelector("[data-from-fetch-one]");
+    if (typed) typed.click();
+  });
+}
+
+function filterBranchNames(names, query) {
+  const q = String(query || "")
+    .trim()
+    .toLowerCase();
+  const list = Array.isArray(names) ? names : [];
+  if (!q) return list;
+  return list.filter((name) => String(name).toLowerCase().includes(q));
+}
+
+function syncSelectedTagBranch(el, shown) {
+  const tagBranch = el.querySelector(".branch");
+  if (!shown) {
+    if (tagBranch) tagBranch.remove();
+    return;
+  }
+  if (tagBranch) {
+    tagBranch.textContent = shown;
+    tagBranch.title = shown;
+    return;
+  }
+  const aliasEl = el.querySelector(".alias");
+  if (!aliasEl) return;
+  aliasEl.insertAdjacentHTML("afterend", `<span class="branch" title="${esc(shown)}">${esc(shown)}</span>`);
+}
 
 function isValidWorkspaceName(raw) {
-  return /^[A-Za-z0-9_-]+$/.test(String(raw || ""));
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(raw || ""));
 }
 
 function activeTab() {
@@ -35,6 +118,7 @@ function persist() {
     desc: state.desc,
     selected: state.selected,
     branches: state.branches,
+    bases: state.bases,
     reposExpanded: state.reposExpanded !== false,
     panelTab: activeTab(),
     sliceQuery: String(state.sliceQuery || ""),
@@ -49,6 +133,8 @@ function clearCreateForm() {
   state.desc = "";
   state.selected = [];
   state.branches = {};
+  state.bases = {};
+  closeFromMenu();
   state.error = "";
   state.info = "";
   repoListScroll = 0;
@@ -70,11 +156,81 @@ function post(type, payload) {
 
 function fillDefaultBranches() {
   if (!state.branches) state.branches = {};
+  if (!state.bases) state.bases = {};
+  const editing = !!String(state.editingSlug || "");
   for (const repo of state.repos) {
-    if (state.branches[repo.alias] === undefined) {
-      state.branches[repo.alias] = repo.branch || repo.currentBranch || "";
+    const alias = repo.alias;
+    if (!editing) {
+      if (state.branches[alias] === undefined) state.branches[alias] = "";
+      if (state.bases[alias] === undefined) {
+        state.bases[alias] = String(repo.last_form_branch || "").trim();
+      }
+      continue;
     }
+    if (state.branches[alias] === undefined) state.branches[alias] = "";
+    if (state.bases[alias] === undefined) state.bases[alias] = "";
   }
+}
+
+function repoRowValues(alias, checked) {
+  const editing = !!String(state.editingSlug || "");
+  if (editing && !checked) return { branchVal: "", fromVal: "" };
+  return {
+    branchVal: String(state.branches[alias] || ""),
+    fromVal: String(state.bases[alias] || "").trim(),
+  };
+}
+
+function nameKnown(local, remote, name) {
+  const n = String(name || "")
+    .trim()
+    .toLowerCase();
+  if (!n) return false;
+  return [...(local || []), ...(remote || [])].some((x) => String(x).toLowerCase() === n);
+}
+
+function branchNameOk(name) {
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(String(name || "").trim());
+}
+
+function fromMenuHtml(alias) {
+  const lists = (state.branchLists && state.branchLists[alias]) || null;
+  if (!lists) {
+    return `<div class="from-menu" data-from-menu="${esc(alias)}"><div class="from-empty">Loading…</div></div>`;
+  }
+  const localAll = Array.isArray(lists.local) ? lists.local : [];
+  const remoteAll = Array.isArray(lists.remote) ? lists.remote : [];
+  const hasOrigin = lists.hasOrigin !== false;
+  const local = filterBranchNames(localAll, fromQuery);
+  const remote = filterBranchNames(remoteAll, fromQuery);
+  const current = String(state.bases[alias] || "").trim();
+  const q = String(fromQuery || "").trim();
+  const fetchLocked = !!fromFetchBusy || !hasOrigin;
+  const fetchAllLabel = fromFetchBusy === "all" ? "Fetching…" : "Fetch";
+  const canTyped = hasOrigin && q && branchNameOk(q) && !nameKnown(localAll, remoteAll, q);
+  const block = (title, names) => {
+    if (!names.length) return "";
+    const opts = names
+      .map((name) => {
+        const on = name === current ? " on" : "";
+        return `<button type="button" class="from-opt${on}" data-from-pick="${esc(alias)}" data-from-name="${esc(name)}">${esc(name)}</button>`;
+      })
+      .join("");
+    return `<div class="from-grp">${esc(title)}</div>${opts}`;
+  };
+  let body = `${block("Local", local)}${block("Remote", remote)}`;
+  if (!hasOrigin && !remoteAll.length && !q) {
+    body = `${block("Local", local)}<div class="from-grp">Remote</div><div class="from-empty">No origin remote.</div>`;
+  } else if (!body) {
+    body = localAll.length || remoteAll.length
+      ? `<div class="from-empty">No branches match “${esc(q)}”</div>`
+      : `<div class="from-empty">No branches found</div>`;
+  }
+  const err = fromFetchError ? `<div class="from-empty">${esc(fromFetchError)}</div>` : "";
+  const typed = canTyped
+    ? `<button type="button" class="from-act" data-from-fetch-one="${esc(alias)}" data-from-name="${esc(q)}" ${fromFetchBusy ? "disabled" : ""}>${fromFetchBusy === "one" ? "Fetching…" : `Fetch remote origin/${esc(q)}`}</button>`
+    : "";
+  return `<div class="from-menu" data-from-menu="${esc(alias)}"><div class="from-find"><input type="search" id="fromQuery" value="${esc(fromQuery)}" placeholder="Search branches" /><button type="button" class="from-fetch" data-from-fetch="${esc(alias)}" title="${hasOrigin ? "Fetch origin" : "No origin remote"}" ${fetchLocked ? "disabled" : ""}>${fetchAllLabel}</button></div>${err}<div class="from-opts">${body}</div>${typed}</div>`;
 }
 
 function filterSlices(slices, query) {
@@ -89,6 +245,18 @@ function filterSlices(slices, query) {
   });
 }
 
+function sliceReposLine(s) {
+  const names = Array.isArray(s.folderNames)
+    ? s.folderNames.map((n) => String(n || "").trim()).filter(Boolean)
+    : [];
+  const count = Number(s.folderCount);
+  const n = Number.isFinite(count) && count >= 0 ? count : names.length;
+  const label = `${n} repo${n === 1 ? "" : "s"}`;
+  if (!names.length) return `<span class="path">${esc(label)}</span>`;
+  const joined = names.join(", ");
+  return `<span class="path slice-repos" title="${esc(joined)}">${esc(label)} · ${esc(joined)}</span>`;
+}
+
 function filterRepos(repos, branches, query) {
   const q = String(query || "")
     .trim()
@@ -98,7 +266,9 @@ function filterRepos(repos, branches, query) {
   return (repos || []).filter((repo) => {
     const alias = String(repo.alias || "").toLowerCase();
     const typed = String(branchMap[repo.alias] || "").toLowerCase();
-    const current = String(repo.currentBranch || repo.branch || "").toLowerCase();
+    const current = String(
+      repo.currentBranch || repo.last_form_branch || repo.branch || ""
+    ).toLowerCase();
     return alias.includes(q) || typed.includes(q) || current.includes(q);
   });
 }
@@ -128,12 +298,6 @@ function render() {
 
   const banners = [];
   if (state.error) banners.push(`<div class="banner error">${esc(state.error)}</div>`);
-  if (state.info) banners.push(`<div class="banner info">${esc(state.info)}</div>`);
-  if (editing && tab === "create") {
-    banners.push(`<div class="banner editing" id="editingBanner">
-      <div>Editing <strong>${esc(editingSlug)}</strong></div>
-    </div>`);
-  }
 
   let repoBlock;
   if (state.repos.length === 0) {
@@ -147,18 +311,20 @@ function render() {
         .map((repo) => {
           const checked = selected.has(repo.alias);
           const sub = repo.subpath ? ` / ${repo.subpath}` : "";
-          const branchVal = state.branches[repo.alias] || "";
-          const placeholder = repo.currentBranch
-            ? `current: ${repo.currentBranch}`
-            : "empty = keep current branch";
+          const { branchVal, fromVal } = repoRowValues(repo.alias, checked);
+          const fromEmpty = !fromVal;
+          const menuOpen = fromOpen === repo.alias;
           return `<div class="repo${checked ? " is-checked" : ""}">
           <input type="checkbox" data-alias="${esc(repo.alias)}" ${checked ? "checked" : ""}/>
           <div class="repo-body">
-            <span class="alias" title="${esc(repo.path)}${esc(sub)}">${esc(repo.alias)}</span>
-            <label class="field branch-field">
-              <span>Branch</span>
-              <input type="text" data-branch-alias="${esc(repo.alias)}" value="${esc(branchVal)}" placeholder="${esc(placeholder)}" ${state.launching ? "disabled" : ""}/>
-            </label>
+            <div class="repo-head">
+              <span class="alias" title="${esc(repo.path)}${esc(sub)}">${esc(repo.alias)}</span>
+              <button type="button" class="from-pick${fromEmpty ? " is-empty" : ""}" data-from-toggle="${esc(repo.alias)}" aria-label="${esc(fromEmpty ? FROM_PLACEHOLDER : "From " + fromVal)}" title="Base branch if the target does not exist" ${state.launching ? "disabled" : ""}>${fromEmpty ? "" : `<span class="from-lab">From:</span>`}<span class="from-name">${esc(fromEmpty ? FROM_PLACEHOLDER : fromVal)}</span><span class="from-caret" aria-hidden="true">▾</span></button>
+              ${menuOpen ? fromMenuHtml(repo.alias) : ""}
+            </div>
+            <div class="branch-wrap">
+              <input type="text" data-branch-alias="${esc(repo.alias)}" value="${esc(branchVal)}" placeholder="${esc(BRANCH_PLACEHOLDER)}" title="New branch" ${state.launching ? "disabled" : ""}/>
+            </div>
           </div>
           <button type="button" class="icon" data-remove="${esc(repo.alias)}" title="Remove from catalog">×</button>
         </div>`;
@@ -182,7 +348,7 @@ function render() {
         <span class="slice-body">
           <span class="alias">${esc(s.slug)}</span>
           ${s.description ? `<span class="path" title="${esc(s.description)}">${esc(s.description)}</span>` : ""}
-          <span class="path">${s.folderCount} repo${s.folderCount === 1 ? "" : "s"}</span>
+          ${sliceReposLine(s)}
         </span>
         <span class="slice-actions">
           ${
@@ -209,10 +375,12 @@ function render() {
           .map((alias) => {
             const repo = state.repos.find((r) => r.alias === alias);
             const typed = String(state.branches[alias] || "").trim();
-            const branchShown = typed || (repo && repo.currentBranch) || "current";
-            return `<span class="selected-tag" data-selected-alias="${esc(alias)}" title="${esc(alias)} · ${esc(branchShown)}">
+            const branchChip = typed
+              ? `<span class="branch" title="${esc(typed)}">${esc(typed)}</span>`
+              : "";
+            return `<span class="selected-tag" data-selected-alias="${esc(alias)}" title="${esc(alias)}${typed ? ` · ${esc(typed)}` : ""}">
               <span class="alias" title="${esc(alias)}">${esc(alias)}</span>
-              <span class="branch" title="${esc(branchShown)}">${esc(branchShown)}</span>
+              ${branchChip}
               <button type="button" class="tag-x" data-unselect="${esc(alias)}" title="Uncheck" ${state.launching ? "disabled" : ""}>×</button>
             </span>`;
           })
@@ -228,7 +396,7 @@ function render() {
         </div>`
             : `<label class="field form-row">
           <span>Name</span>
-          <input type="text" id="slug" value="${esc(slug)}" placeholder="e.g. kafka-canary-v1" ${state.launching ? "disabled" : ""}/>
+          <input type="text" id="slug" value="${esc(slug)}" placeholder="e.g. requirement-v1.1" ${state.launching ? "disabled" : ""}/>
         </label>`
         }
         ${
@@ -259,8 +427,8 @@ function render() {
             <h2>Repositories</h2>
           </button>
           <div class="head-actions">
-            <button type="button" class="ghost" id="addLocal">Add Local</button>
-            <button type="button" class="ghost" id="addRemote">Add Remote</button>
+            <button type="button" class="ghost" id="addLocal">Browse</button>
+            <button type="button" class="ghost" id="addRemote">From URL</button>
           </div>
         </div>
         ${
@@ -356,7 +524,7 @@ function render() {
     const descInput = document.getElementById("desc");
     if (slugInput && !editing) {
       slugInput.addEventListener("input", () => {
-        const cleaned = slugInput.value.replace(/[^A-Za-z0-9_-]/g, "");
+        const cleaned = slugInput.value.replace(/[^A-Za-z0-9._-]/g, "");
         if (cleaned !== slugInput.value) slugInput.value = cleaned;
         state.slug = slugInput.value;
         persist();
@@ -417,6 +585,7 @@ function render() {
         repos: [...selected].map((alias) => ({
           alias,
           branch: (state.branches[alias] || "").trim(),
+          from: (state.bases[alias] || "").trim(),
         })),
       });
     });
@@ -439,13 +608,66 @@ function render() {
         persist();
         root.querySelectorAll("[data-selected-alias]").forEach((el) => {
           if (el.getAttribute("data-selected-alias") !== alias) return;
-          const tagBranch = el.querySelector(".branch");
-          if (!tagBranch) return;
-          const repo = state.repos.find((r) => r.alias === alias);
-          const shown = String(input.value || "").trim() || (repo && repo.currentBranch) || "current";
-          tagBranch.textContent = shown;
-          tagBranch.title = shown;
+          syncSelectedTagBranch(el, String(input.value || "").trim());
         });
+      });
+    });
+    root.querySelectorAll("[data-from-toggle]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const alias = btn.getAttribute("data-from-toggle");
+        fromQuery = "";
+        fromOpen = fromOpen === alias ? "" : alias;
+        if (fromOpen && !(state.branchLists && state.branchLists[fromOpen])) {
+          post("listBranches", { alias: fromOpen });
+        }
+        rememberRepoScroll();
+        persist();
+        render();
+      });
+    });
+    root.querySelectorAll("[data-from-pick]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const alias = btn.getAttribute("data-from-pick");
+        const name = btn.getAttribute("data-from-name");
+        if (!name) return;
+        if (!state.bases) state.bases = {};
+        state.bases[alias] = name;
+        closeFromMenu();
+        persist();
+        rememberRepoScroll();
+        render();
+      });
+    });
+    root.querySelectorAll("[data-from-fetch]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (fromFetchBusy) return;
+        const alias = btn.getAttribute("data-from-fetch");
+        fromFetchBusy = "all";
+        fromFetchError = "";
+        rememberRepoScroll();
+        render();
+        post("fetchBranches", { alias });
+      });
+    });
+    root.querySelectorAll("[data-from-fetch-one]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (fromFetchBusy) return;
+        const alias = btn.getAttribute("data-from-fetch-one");
+        const name = btn.getAttribute("data-from-name");
+        if (!name) return;
+        fromFetchBusy = "one";
+        fromFetchError = "";
+        rememberRepoScroll();
+        render();
+        post("fetchBranches", { alias, name });
       });
     });
     root.querySelectorAll("[data-unselect]").forEach((btn) => {
@@ -465,6 +687,8 @@ function render() {
         post("removeRepo", { alias: btn.getAttribute("data-remove") });
       });
     });
+    bindFromMenu(root);
+    if (fromOpen) focusFromQuery();
   } else {
     const sliceQueryInput = document.getElementById("sliceQuery");
     if (sliceQueryInput) {
@@ -503,7 +727,29 @@ function esc(value) {
 
 window.addEventListener("message", (event) => {
   const msg = event.data;
-  if (!msg || msg.type !== "state") return;
+  if (!msg || !msg.type) return;
+  if (msg.type === "branchList") {
+    if (!state.branchLists) state.branchLists = {};
+    state.branchLists[msg.alias] = {
+      local: Array.isArray(msg.local) ? msg.local : [],
+      remote: Array.isArray(msg.remote) ? msg.remote : [],
+      hasOrigin: msg.hasOrigin !== false,
+    };
+    fromFetchBusy = "";
+    fromFetchError = String(msg.error || "");
+    const fetched = String(msg.fetched || "").trim();
+    if (fetched && !msg.error && fromOpen === msg.alias) {
+      if (!state.bases) state.bases = {};
+      state.bases[msg.alias] = fetched;
+      closeFromMenu();
+    }
+    persist();
+    rememberRepoScroll();
+    render();
+    if (fromOpen) focusFromQuery();
+    return;
+  }
+  if (msg.type !== "state") return;
   const prev = vscode.getState() || {};
   const payload = msg.payload || {};
   Object.assign(state, payload);
@@ -513,8 +759,11 @@ window.addEventListener("message", (event) => {
     state.selected = Array.isArray(payload.selected) ? payload.selected : [];
     state.branches =
       payload.branches && typeof payload.branches === "object" ? Object.assign({}, payload.branches) : {};
+    state.bases =
+      payload.bases && typeof payload.bases === "object" ? Object.assign({}, payload.bases) : {};
     state.focusSlug = !!payload.focusSlug;
     state.editingSlug = payload.focusSlug && payload.slug ? String(payload.slug) : "";
+    closeFromMenu();
     repoListScroll = 0;
   } else {
     if (!("slug" in payload) && !state.slug && prev.slug) state.slug = prev.slug;
@@ -528,6 +777,7 @@ window.addEventListener("message", (event) => {
       state.selected = prev.selected;
     }
     state.branches = Object.assign({}, prev.branches || {}, state.branches || {});
+    state.bases = Object.assign({}, prev.bases || {}, state.bases || {});
   }
   if (payload.focusSlug) {
     state.panelTab = "create";
@@ -540,7 +790,7 @@ window.addEventListener("message", (event) => {
   persist();
   render();
   if (payload.focusSlug) {
-    const el = document.getElementById("editingBanner") || document.getElementById("slug");
+    const el = document.querySelector(".name-value") || document.getElementById("slug");
     if (el) el.scrollIntoView({ block: "center" });
   }
 });
@@ -556,6 +806,32 @@ if (restored) {
   if (typeof restored.sliceQuery === "string") state.sliceQuery = restored.sliceQuery;
   if (typeof restored.repoQuery === "string") state.repoQuery = restored.repoQuery;
   if (typeof restored.editingSlug === "string") state.editingSlug = restored.editingSlug;
+  if (restored.editingSlug) {
+    state.bases = restored.bases || {};
+  } else {
+    const keptBases = {};
+    const prevBases = restored.bases || {};
+    for (const alias of Object.keys(prevBases)) {
+      const value = String(prevBases[alias] || "").trim();
+      if (value) keptBases[alias] = prevBases[alias];
+    }
+    state.bases = keptBases;
+    const kept = {};
+    const prevBranches = restored.branches || {};
+    for (const alias of Object.keys(prevBranches)) {
+      const value = String(prevBranches[alias] || "").trim();
+      if (value) kept[alias] = prevBranches[alias];
+    }
+    state.branches = kept;
+  }
 }
 
+persist();
 post("ready");
+
+document.addEventListener("click", () => {
+  if (!fromOpen) return;
+  closeFromMenu();
+  persist();
+  render();
+});

@@ -4,7 +4,7 @@
 
 Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
 
-Current version: **0.1.65**.
+Current version: **0.1.91**.
 
 Open the **Code Workspace Manager** view in the Activity Bar. Add local or remote repos, tick the ones you need, set a branch per repo, give it a Name and optional Desc, then launch. Each workspace name gets its **own worktree directories**, so the same repositories on different branches open as **different Cursor windows**.
 
@@ -30,7 +30,7 @@ The installer packages the VSIX, then installs into Cursor and/or VS Code CLIs f
 
 Then **Developer: Reload Window** in each app where it was installed. **Code Workspace Manager** appears in the Activity Bar.
 
-Or: Extensions → **Install from VSIX…** → `code-workspace-manager-0.1.65.vsix`.
+Or: Extensions → **Install from VSIX…** → `code-workspace-manager-0.1.91.vsix`.
 
 ## Panel
 
@@ -42,15 +42,15 @@ Contains the workspace form first (Name / Desc / tags / Launch), then collapsibl
 
 #### Repositories
 
-Catalog of Git repos used as inputs. Stored in `<workspaces-folder>/repos.yaml`.
+Catalog of Git repos used as inputs. Stored in `<workspaces-folder>/repos.yaml`. Root keys: `parent`, `base`, `repos`. Each repo has `path`, optional `subpath` and `last_form_branch` (last **From** dropdown selection). The old `branch` key is still read.
 
 | Action | What it does |
 | --- | --- |
 | **Search** | Filter the catalog by repo **alias** or **branch** (typed / current). |
-| **Add Local** | Pick an existing Git folder. If you pick a subfolder, it is recorded as `subpath`. |
-| **Add Remote** | Enter an ssh/https URL and a branch. Clone (or fetch + checkout) into `codeWorkspace.cloneFolder`. |
+| **Browse** | Pick an existing Git folder. If you pick a subfolder, it is recorded as `subpath`. |
+| **From URL** | Enter an ssh/https URL and a branch. Clone (or fetch + checkout) into `codeWorkspace.cloneFolder`. |
 | checkbox | Include the repo in the next Launch / Update. |
-| **Branch** | Target branch for that repo. Empty means keep the current checkout. |
+| **Branch** | Title row: alias on the left, **From:** chip right-aligned with the branch field. **New** fills From from `repos.yaml` `last_form_branch`; Branch stays empty (`New branch`). **Editing** echoes that `cw-<name>.code-workspace` (`folders` + `codeWorkspace.repos[].from_branch`; From stays empty if unset). From menu can **Fetch** (`git fetch origin --prune`) or fetch `origin/<typed>` when search has no match. Unchecked Editing rows stay empty. Empty target means keep the current checkout. |
 | **×** | Remove from the catalog only. Does not delete clones or existing workspaces. |
 
 The list fills the remaining height under the form (New and Editing) and scrolls when it is long. At least about 2 rows stay visible.
@@ -59,7 +59,7 @@ The list fills the remaining height under the form (New and Editing) and scrolls
 
 | Field / button | Rules |
 | --- | --- |
-| **Name** | Letters, digits, `_`, `-` only. No spaces. Invalid characters are stripped as you type. If the name already exists while on **New**, Create is blocked with a hint to use **Recent → Edit**. In **Editing**, Name is plain text (not an input). |
+| **Name** | Letters, digits, `_`, `-`, `.` only. No spaces. Invalid characters are stripped as you type. If the name already exists while on **New**, Create is blocked with a hint to use **Recent → Edit**. In **Editing**, Name is plain text (not an input). |
 | **Desc** | Optional description, stored in the `.code-workspace` and shown in Recent. |
 | **Selected tags** | Below Desc: checked repos as `alias` + branch chips; **×** unchecks that repo. |
 | **Create Workspace** | **New** only: create `cw-<name>/` and open it. |
@@ -67,11 +67,11 @@ The list fills the remaining height under the form (New and Editing) and scrolls
 
 Enabled only when the name is valid, not a duplicate on **New**, and at least one repository is checked. After a successful create or update, the form is cleared (unchecked repos, empty name and description).
 
-**Edit** from Recent enters **editing mode**: tab shows **Editing**, a banner shows which workspace is being edited, **Name** is plain text, and the primary button is **Update Workspace**. Use **← Start new workspace** (below the button) to clear the form and return to **New**.
+**Edit** from Recent enters **editing mode**: tab shows **Editing**, **Name** is plain text, and the primary button is **Update Workspace**. Use **← Start new workspace** (below the button) to clear the form and return to **New**.
 
 ### Recent
 
-Lists `cw-*` folders that already contain a matching `.code-workspace`. The tab label shows the count. There is a search box (no section title) that filters by **Name** or **Desc**.
+Lists `cw-*` folders that already contain a matching `.code-workspace`. The tab label shows the count. There is a search box (no section title) that filters by **Name** or **Desc**. Each item shows **N repos · alias, alias…** (from `folders[].name`); long lists ellipsize, hover to see all.
 
 | Control | What it does |
 | --- | --- |
@@ -91,7 +91,7 @@ For each checked repo, the bundled script creates (or reuses) a linked worktree 
 ```text
 ~/Documents/code-workspace/
 ├── repos.yaml
-├── repos/                                    # Add Remote clones
+├── repos/                                    # From URL clones
 └── cw-<name>/
     ├── <repo-alias>/                         # linked worktree for this name
     ├── <other-alias>/
@@ -102,8 +102,8 @@ Branch handling:
 
 - Branch exists and is free → `git worktree add <alias-path> <branch>`
 - Branch is already checked out elsewhere → Launch **fails** and reports the occupying worktree path
-- Branch does not exist → `git worktree add -b <branch> <alias-path> <baseRef>` (`codeWorkspace.baseRef`, default `origin/production`)
-- Branch field empty → current HEAD of the source clone
+- Branch does not exist → `git worktree add -b <branch> <alias-path> <from>` (`from` is the per-repo picker; if unset, `production` then global `codeWorkspace.baseRef`)
+- Branch field empty → current HEAD of the source clone. **New** does not prefill the target branch; From uses `last_form_branch` from `repos.yaml`. **Editing** echoes the matching `.code-workspace` (or the workspace worktree HEAD if that file has no record)
 
 The generated workspace file sets `window.title` to `<name> — ${rootName}` so two windows are easy to tell apart. Opening uses a **new window in the current app** by default (`vscode.openFolder` / `forceNewWindow`)—VS Code stays in VS Code, Cursor stays in Cursor.
 
@@ -116,7 +116,7 @@ Git cannot check out the same branch in two worktrees. If the Branch you typed i
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `codeWorkspace.parentFolder` | `~/Documents/code-workspace` | Generated workspaces + `repos.yaml` |
-| `codeWorkspace.cloneFolder` | `~/Documents/code-workspace/repos` | Destination for **Add Remote** clones |
+| `codeWorkspace.cloneFolder` | `~/Documents/code-workspace/repos` | Destination for **From URL** clones |
 | `codeWorkspace.scriptPath` | bundled `scripts/code-workspace.sh` | Override the launcher |
 | `codeWorkspace.baseRef` | `origin/production` | Base ref when creating a **new** branch worktree |
 | `codeWorkspace.openInNewWindow` | `true` | Open launched / updated / existing workspaces in a new window |

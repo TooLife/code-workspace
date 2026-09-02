@@ -24,8 +24,8 @@ usage() {
   code-workspace.sh open <slug>
   [--parent DIR] [--base REF] [--branch BRANCH] [--desc TEXT] [--no-open]
 
-SPEC: [worktree:|ref:]SOURCE[=ALIAS][:SUBPATH][@BRANCH]
-每个仓可带 @分支：已有则 checkout 或打开 worktree，没有才创建。
+SPEC: [worktree:|ref:]SOURCE[=ALIAS][:SUBPATH][@BRANCH[%FROM]]
+每个仓可带 @分支：已有则 checkout 或打开 worktree，没有才从 FROM（默认全局 --base）创建。
 EOF
 }
 
@@ -153,8 +153,8 @@ if [[ -z "$SLUG" ]]; then
   usage
   exit 1
 fi
-if [[ ! "$SLUG" =~ ^[A-Za-z0-9_-]+$ ]]; then
-  echo "错误: workspace name 仅允许字母、数字、_、- ，不允许空格: ${SLUG}" >&2
+if [[ ! "$SLUG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "错误: workspace name 仅允许字母、数字、_、-、. ，不允许空格: ${SLUG}" >&2
   exit 1
 fi
 if [[ ${#REPOS[@]} -eq 0 ]]; then
@@ -171,6 +171,7 @@ mkdir -p "$REQ_DIR"
 
 # folders_json_parts collected as lines: {"name":"...","path":"..."}
 FOLDER_JSON_PARTS=()
+REPO_JSON_PARTS=()
 REPORT_LINES=()
 
 resolve_main_root() {
@@ -200,7 +201,15 @@ detect_base_ref() {
   local preferred="$2"
   git -C "$main_root" fetch origin --prune >/dev/null 2>&1 || true
   local candidate
-  for candidate in "$preferred" refs/remotes/origin/HEAD origin/production origin/main origin/master origin/develop; do
+  local candidates=()
+  if [[ -n "$preferred" ]]; then
+    candidates+=("$preferred")
+    if [[ "$preferred" != origin/* && "$preferred" != refs/* ]]; then
+      candidates+=("origin/${preferred}" "refs/heads/${preferred}")
+    fi
+  fi
+  candidates+=(refs/remotes/origin/HEAD origin/production origin/main origin/master origin/develop)
+  for candidate in "${candidates[@]}"; do
     [[ -n "$candidate" ]] || continue
     if git -C "$main_root" rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
       if [[ "$candidate" == "refs/remotes/origin/HEAD" ]]; then
@@ -344,13 +353,14 @@ json_escape() {
 }
 
 parse_spec() {
-  # sets: MODE SOURCE ALIAS SUBPATH REPO_BRANCH
+  # sets: MODE SOURCE ALIAS SUBPATH REPO_BRANCH REPO_FROM
   local raw="$1"
   MODE="worktree"
   SOURCE=""
   ALIAS=""
   SUBPATH=""
   REPO_BRANCH=""
+  REPO_FROM=""
 
   if [[ "$raw" == worktree:* ]]; then
     MODE="worktree"
@@ -363,6 +373,10 @@ parse_spec() {
   if [[ "$raw" == *@* ]]; then
     REPO_BRANCH="${raw##*@}"
     raw="${raw%@*}"
+    if [[ "$REPO_BRANCH" == *%* ]]; then
+      REPO_FROM="${REPO_BRANCH##*%}"
+      REPO_BRANCH="${REPO_BRANCH%"%${REPO_FROM}"}"
+    fi
   fi
 
   # split SUBPATH from the rightmost : that looks like a path segment after alias/source
@@ -435,9 +449,10 @@ process_repo() {
   local spec="$1"
   parse_spec "$spec"
 
-  local folder_path branch_now mode_note dest use_root want_branch
+  local folder_path branch_now mode_note dest use_root want_branch preferred_base
   dest="${REQ_DIR}/${ALIAS}"
   want_branch="${REPO_BRANCH:-$BRANCH}"
+  preferred_base="${REPO_FROM:-$BASE_REF}"
 
   emit_folder() {
     local root="$1"
@@ -471,6 +486,7 @@ process_repo() {
       fi
     fi
     FOLDER_JSON_PARTS+=("{\"name\": \"$(json_escape "$ALIAS")\", \"path\": \"$(json_escape "$folder_path")\"}")
+    REPO_JSON_PARTS+=("{\"alias\": \"$(json_escape "$ALIAS")\", \"branch\": \"$(json_escape "$branch_now")\", \"from_branch\": \"$(json_escape "$preferred_base")\"}")
     REPORT_LINES+=("| ${ALIAS} | ${folder_path} | ${branch_now} | ${mode_note} |")
   }
 
@@ -534,7 +550,7 @@ process_repo() {
   fi
 
   local base_ref
-  base_ref="$(detect_base_ref "$main_root" "$BASE_REF")"
+  base_ref="$(detect_base_ref "$main_root" "$preferred_base")"
   echo "创建 worktree ${ALIAS}: ${want_branch} <- ${base_ref}"
   if ! add_new_branch_worktree "$main_root" "$dest" "$want_branch" "$base_ref"; then
     echo "错误: 创建 worktree 失败: ${ALIAS} ${want_branch} (base=${base_ref})" >&2
@@ -563,6 +579,16 @@ done
   printf '  "settings": {\n'
   printf '    "window.title": "%s — ${rootName}",\n' "$(json_escape "$SLUG")"
   printf '    "codeWorkspace.description": "%s",\n' "$(json_escape "$DESC")"
+  printf '    "codeWorkspace.repos": [\n'
+  _first=1
+  for _part in "${REPO_JSON_PARTS[@]}"; do
+    if [[ "$_first" -eq 0 ]]; then
+      printf ',\n'
+    fi
+    printf '      %s' "$_part"
+    _first=0
+  done
+  printf '\n    ],\n'
   cat <<'EOF'
     "files.exclude": {
       "**/target": true,
