@@ -113,16 +113,35 @@ function resolveCli(name) {
   return "";
 }
 
+function removeStaleVsix(dir, name, keepFile) {
+  const keep = path.basename(keepFile);
+  const prefix = `${name}-`;
+  let removed = 0;
+  for (const entry of fs.readdirSync(dir)) {
+    if (!entry.endsWith(".vsix") || !entry.startsWith(prefix) || entry === keep) continue;
+    fs.unlinkSync(path.join(dir, entry));
+    removed += 1;
+  }
+  return removed;
+}
+
+function uninstallLegacy(cli) {
+  if (!cli) return;
+  for (const id of ["localcoder.req-slice", "localcoder.code-workspace-manager"]) {
+    spawnSync(cli, ["--uninstall-extension", id], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: "ignore",
+      shell: IS_WIN,
+      env: process.env,
+    });
+  }
+}
+
 function installInto(label, cli, vsix) {
   if (!cli) return false;
   console.log(`Installing into ${label} (${cli})…`);
-  spawnSync(cli, ["--uninstall-extension", "localcoder.req-slice"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    stdio: "ignore",
-    shell: IS_WIN,
-    env: process.env,
-  });
+  uninstallLegacy(cli);
   run(cli, ["--install-extension", vsix]);
   console.log(`Installed ${path.basename(vsix)} into ${label}.`);
   return true;
@@ -147,6 +166,8 @@ function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   const vsix = path.join(ROOT, `${pkg.name}-${pkg.version}.vsix`);
   if (!existsFile(vsix)) fail(`Expected ${path.basename(vsix)} was not produced`);
+  const stale = removeStaleVsix(ROOT, pkg.name, vsix);
+  if (stale) console.log(`Removed ${stale} older VSIX file(s).`);
 
   let installed = 0;
   if (installInto("Cursor", resolveCli("cursor"), vsix)) installed += 1;
@@ -169,4 +190,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { resolveCli, winCandidates, unixCandidates, existsFile };
+module.exports = { resolveCli, winCandidates, unixCandidates, existsFile, removeStaleVsix };

@@ -12,6 +12,8 @@ test("New fills From from repos.yaml last_form_branch; Branch stays empty", () =
   assert.match(panelSrc, /repo\.last_form_branch/);
   assert.match(panelSrc, /state\.bases\[alias\] = String\(repo\.last_form_branch/);
   assert.match(panelSrc, /if \(state\.branches\[alias\] === undefined\) state\.branches\[alias\] = ""/);
+  assert.match(panelSrc, /repo\.last_from_mode/);
+  assert.match(panelSrc, /state\.modes\[alias\] = normalizeFromMode\(repo\.last_from_mode\)/);
   assert.doesNotMatch(panelSrc, /if \(!editing && selected\.size === 0\) state\.bases = \{\}/);
   assert.doesNotMatch(panelSrc, /let lastFrom/);
   assert.doesNotMatch(panelSrc, /remembered/);
@@ -23,8 +25,10 @@ test("Edit echoes .code-workspace folders and from_branch", () => {
   assert.match(extSrc, /item\.from_branch \|\| item\.from/);
   assert.match(extSrc, /rec\.branch \|\| workspaceRepoBranch\(reqDir, repo, resolved\)/);
   assert.match(extSrc, /bases\[repo\.alias\] = rec\.from_branch/);
+  assert.match(extSrc, /modes\[repo\.alias\] = normalizeFromMode\(rec\.from_mode\)/);
   assert.doesNotMatch(extSrc, /bases\[repo\.alias\] = rec\.from \|\| "production"/);
   assert.doesNotMatch(extSrc, /bases\[repo\.alias\] = .*last_form_branch/);
+  assert.doesNotMatch(extSrc, /modes\[repo\.alias\] = .*last_from_mode/);
   assert.match(extSrc, /function workspaceRepoBranch\(/);
   assert.doesNotMatch(
     extSrc,

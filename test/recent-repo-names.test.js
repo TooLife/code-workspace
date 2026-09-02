@@ -14,11 +14,25 @@ function loadSliceReposLine() {
   return new Function(`${escMatch[0]}\n${lineMatch[0]}; return sliceReposLine;`)();
 }
 
-test("listSlices reads folders[].name for Recent", () => {
-  assert.match(extSrc, /function workspaceFolderNames\(/);
-  assert.match(extSrc, /folder\.name/);
-  assert.match(extSrc, /folderNames = workspaceFolderNames/);
-  assert.match(extSrc, /folderNames,/);
+test("Recent list is newest .code-workspace first", () => {
+  assert.match(extSrc, /function compareSlicesByRecent\(/);
+  assert.match(extSrc, /mtimeMs: fs\.statSync\(workspace\)\.mtimeMs/);
+  assert.match(extSrc, /slices\.sort\(compareSlicesByRecent\)/);
+  assert.doesNotMatch(extSrc, /slices\.sort\(\(a, b\) => a\.slug\.localeCompare/);
+  const compareSlicesByRecent = new Function(
+    `${extSrc.match(/function compareSlicesByRecent\([\s\S]*?\n\}/)[0]}; return compareSlicesByRecent;`
+  )();
+  const ordered = [
+    { slug: "older", mtimeMs: 100 },
+    { slug: "newer", mtimeMs: 300 },
+    { slug: "mid", mtimeMs: 200 },
+    { slug: "tie-b", mtimeMs: 200 },
+    { slug: "tie-a", mtimeMs: 200 },
+  ].sort(compareSlicesByRecent);
+  assert.deepEqual(
+    ordered.map((s) => s.slug),
+    ["newer", "mid", "tie-a", "tie-b", "older"]
+  );
 });
 
 test("Recent items render N repos · aliases (scheme B)", () => {

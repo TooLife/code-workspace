@@ -76,7 +76,7 @@ function loadCatalog(parent) {
     if (/^repos:\s*(\{\})?$/.test(raw.trim())) continue;
     const aliasMatch = raw.match(/^  ([A-Za-z0-9._-]+):\s*$/);
     if (aliasMatch) {
-      current = { alias: aliasMatch[1], path: "", subpath: "", last_form_branch: "" };
+      current = { alias: aliasMatch[1], path: "", subpath: "", last_form_branch: "", last_from_mode: "" };
       repos.push(current);
       continue;
     }
@@ -93,6 +93,11 @@ function loadCatalog(parent) {
     const lastFormMatch = raw.match(/^    last_form_branch:\s*(.*)$/);
     if (lastFormMatch && current) {
       current.last_form_branch = unquote(lastFormMatch[1]);
+      continue;
+    }
+    const lastModeMatch = raw.match(/^    last_from_mode:\s*(.*)$/);
+    if (lastModeMatch && current) {
+      current.last_from_mode = unquote(lastModeMatch[1]);
       continue;
     }
     const branchMatch = raw.match(/^    branch:\s*(.*)$/);
@@ -119,6 +124,9 @@ function saveCatalog(parent, catalog) {
       if (repo.subpath) lines.push(`    subpath: ${yamlQuote(repo.subpath)}`);
       if (repo.last_form_branch) {
         lines.push(`    last_form_branch: ${yamlQuote(repo.last_form_branch)}`);
+      }
+      if (normalizeFromMode(repo.last_from_mode) === "checkout") {
+        lines.push(`    last_from_mode: ${yamlQuote("checkout")}`);
       }
     }
   }
@@ -187,10 +195,21 @@ function listSlices(parent) {
       folderNames = [];
     }
     seen.add(slug);
-    slices.push({ slug, folderCount, folderNames, description, workspace });
+    slices.push({
+      slug,
+      folderCount,
+      folderNames,
+      description,
+      workspace,
+      mtimeMs: fs.statSync(workspace).mtimeMs,
+    });
   }
-  slices.sort((a, b) => a.slug.localeCompare(b.slug));
+  slices.sort(compareSlicesByRecent);
   return slices;
+}
+
+function compareSlicesByRecent(a, b) {
+  return (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0) || String(a.slug || "").localeCompare(String(b.slug || ""));
 }
 
 function markActiveSlices(slices) {
@@ -364,9 +383,28 @@ function workspaceRepoRecords(settings) {
     map[alias] = {
       branch: String(item.branch || "").trim(),
       from_branch: String(item.from_branch || item.from || "").trim(),
+      from_mode: normalizeFromMode(item.from_mode),
     };
   }
   return map;
+}
+
+function normalizeFromMode(mode) {
+  return String(mode || "").trim() === "checkout" ? "checkout" : "worktree";
+}
+
+function repoLaunchSpec(repo) {
+  const mode = normalizeFromMode(repo.from_mode);
+  let spec = `${repo.path}=${repo.alias}`;
+  if (repo.subpath) spec += `:${repo.subpath}`;
+  if (mode === "checkout") spec = `checkout:${spec}`;
+  if (repo.branch) {
+    spec += `@${repo.branch}`;
+    if (repo.from) spec += `%${repo.from}`;
+    return spec;
+  }
+  if (mode === "checkout" && repo.from) spec += `@%${repo.from}`;
+  return spec;
 }
 
 function shortError(message) {
@@ -825,9 +863,11 @@ class SliceViewProvider {
       .map((item) => {
         const repo = catalog.repos.find((r) => r.alias === item.alias);
         if (!repo) return null;
+        const fromMode = normalizeFromMode(item.from_mode);
         return Object.assign({}, repo, {
           branch: (item.branch || "").trim(),
-          from: (item.from || "").trim() || "production",
+          from: (item.from || "").trim() || (fromMode === "checkout" ? "" : "production"),
+          from_mode: fromMode,
         });
       })
       .filter(Boolean);
@@ -835,13 +875,7 @@ class SliceViewProvider {
 
     const args = ["--name", slug, "--parent", parent, "--base", baseRef, "--desc", description, "--no-open"];
     for (const repo of picked) {
-      let spec = `${repo.path}=${repo.alias}`;
-      if (repo.subpath) spec += `:${repo.subpath}`;
-      if (repo.branch) {
-        spec += `@${repo.branch}`;
-        if (repo.from) spec += `%${repo.from}`;
-      }
-      args.push("--repo", spec);
+      args.push("--repo", repoLaunchSpec(repo));
     }
 
     this.pushState({ launching: true, error: "" });
@@ -856,10 +890,11 @@ class SliceViewProvider {
 
     catalog.repos = catalog.repos.map((repo) => {
       const hit = picked.find((p) => p.alias === repo.alias);
-      if (hit && hit.from) {
-        return Object.assign({}, repo, { last_form_branch: hit.from });
-      }
-      return repo;
+      if (!hit) return repo;
+      const next = Object.assign({}, repo);
+      if (hit.from) next.last_form_branch = hit.from;
+      next.last_from_mode = hit.from_mode === "checkout" ? "checkout" : "";
+      return next;
     });
     saveCatalog(parent, catalog);
 
@@ -875,6 +910,7 @@ class SliceViewProvider {
       selected: [],
       branches: {},
       bases: {},
+      modes: {},
       focusSlug: false,
     });
     await openWorkspace(workspace, openInNewWindow);
@@ -904,6 +940,7 @@ class SliceViewProvider {
     const selected = [];
     const branches = {};
     const bases = {};
+    const modes = {};
     const unmatched = [];
     let catalogChanged = false;
 
@@ -935,6 +972,7 @@ class SliceViewProvider {
       const rec = records[repo.alias] || {};
       branches[repo.alias] = rec.branch || workspaceRepoBranch(reqDir, repo, resolved);
       bases[repo.alias] = rec.from_branch;
+      modes[repo.alias] = normalizeFromMode(rec.from_mode);
     }
 
     if (catalogChanged) saveCatalog(parent, catalog);
@@ -948,6 +986,7 @@ class SliceViewProvider {
       selected,
       branches,
       bases,
+      modes,
       focusSlug: true,
       resetForm: true,
       info: "",

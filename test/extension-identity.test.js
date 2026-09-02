@@ -13,8 +13,22 @@ test("extension identity is code-workspace-manager / codeWorkspace", () => {
   assert.equal(pkg.displayName, "Code Workspace Manager");
   assert.match(JSON.stringify(pkg.contributes), /codeWorkspace\.panel/);
   assert.match(JSON.stringify(pkg.contributes), /codeWorkspace\.parentFolder/);
+  assert.equal(pkg.publisher, "jasontangdev");
+  assert.match(pkg.description, /VS Code \/ Cursor/);
+  assert.match(pkg.description, /Checkout/);
   assert.doesNotMatch(JSON.stringify(pkg), /reqSlice/);
   assert.doesNotMatch(JSON.stringify(pkg), /req-slice/);
+});
+
+test("extension Details README defaults to Chinese", () => {
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+  const ignore = fs.readFileSync(path.join(__dirname, "..", ".vscodeignore"), "utf8");
+  assert.match(readme, /当前版本/);
+  assert.match(readme, /两种模式/);
+  assert.match(readme, /\*\*Worktree\*\*/);
+  assert.match(readme, /\*\*Checkout\*\*/);
+  assert.match(readme, /\[English\]\(README\.en\.md\)/);
+  assert.doesNotMatch(ignore, /^README\.md$/m);
 });
 
 test("runtime uses codeWorkspace ids and writes new description key", () => {

@@ -336,6 +336,25 @@ button.section-toggle .chevron {
   align-self: center;
 }
 
+.selected-tag .mode-chip {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-left: auto;
+  margin-right: 2px;
+  padding: 1px 6px;
+  font-size: 9px;
+  letter-spacing: 0.03em;
+  border-radius: 999px;
+  border: 1px solid var(--vscode-widget-border);
+  color: var(--vscode-descriptionForeground);
+}
+
+.selected-tag .mode-chip.is-checkout {
+  color: var(--vscode-charts-blue, #3b8eea);
+  border-color: color-mix(in srgb, var(--vscode-charts-blue, #3b8eea) 40%, var(--vscode-widget-border));
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3b8eea) 14%, transparent);
+}
+
 .selected-tag .tag-x {
   flex-shrink: 0;
   margin: 0;
@@ -457,6 +476,63 @@ label.field.search-field input[type="search"]:focus {
     var(--vscode-focusBorder, var(--vscode-textLink-foreground, #0078d4)) 10%,
     transparent
   );
+}
+
+.repo.is-checked.is-checkout {
+  background: color-mix(
+    in srgb,
+    var(--vscode-charts-blue, #3b8eea) 12%,
+    transparent
+  );
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 22px;
+}
+
+.side .icon {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  line-height: 1;
+}
+
+button.mode {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+button.mode svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+button.mode:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+  color: var(--vscode-foreground);
+}
+
+button.mode.is-checkout {
+  color: var(--vscode-charts-blue, #3b8eea);
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3b8eea) 16%, transparent);
+}
+
+button.mode:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .slice-actions {

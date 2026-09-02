@@ -75,7 +75,7 @@ test("new worktree is created from the per-repo from ref, not production", () =>
 
   const ws = JSON.parse(fs.readFileSync(path.join(parent, "cw-t", "cw-t.code-workspace"), "utf8"));
   assert.deepEqual(ws.settings["codeWorkspace.repos"], [
-    { alias: "demo", branch: "feature/from-main", from_branch: "main" },
+    { alias: "demo", branch: "feature/from-main", from_branch: "main", from_mode: "worktree" },
   ]);
 
   fs.rmSync(tmp, { recursive: true, force: true });

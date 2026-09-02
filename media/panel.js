@@ -7,6 +7,7 @@ const state = {
   selected: [],
   branches: {},
   bases: {},
+  modes: {},
   branchLists: {},
   slug: "",
   desc: "",
@@ -23,6 +24,8 @@ const state = {
 
 const FROM_PLACEHOLDER = "Select branch";
 const BRANCH_PLACEHOLDER = "New branch";
+const ICO_WORKTREE = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="3.2" rx="1" fill="currentColor"/><rect x="3.5" y="7.4" width="9" height="3.2" rx="1" fill="currentColor" opacity=".7"/><rect x="5" y="11.8" width="6" height="3.2" rx="1" fill="currentColor" opacity=".4"/></svg>`;
+const ICO_CHECKOUT = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3.2 8.2h5.6V6.4L12.8 8.8 8.8 11.2V9.4H3.2z"/><path fill="none" stroke="currentColor" stroke-width="1.3" d="M12.2 3.2h1.2v9.6H12.2"/></svg>`;
 let repoListScroll = 0;
 let fromOpen = "";
 let fromQuery = "";
@@ -119,6 +122,7 @@ function persist() {
     selected: state.selected,
     branches: state.branches,
     bases: state.bases,
+    modes: state.modes,
     reposExpanded: state.reposExpanded !== false,
     panelTab: activeTab(),
     sliceQuery: String(state.sliceQuery || ""),
@@ -134,6 +138,7 @@ function clearCreateForm() {
   state.selected = [];
   state.branches = {};
   state.bases = {};
+  state.modes = {};
   closeFromMenu();
   state.error = "";
   state.info = "";
@@ -154,6 +159,20 @@ function post(type, payload) {
   vscode.postMessage(Object.assign({ type }, payload || {}));
 }
 
+function normalizeFromMode(mode) {
+  return String(mode || "").trim() === "checkout" ? "checkout" : "worktree";
+}
+
+function tagBranchText(alias) {
+  const typed = String(state.branches[alias] || "").trim();
+  if (typed) return typed;
+  if (normalizeFromMode(state.modes[alias]) !== "checkout") return "";
+  const from = String(state.bases[alias] || "").trim();
+  if (from) return from;
+  const repo = (state.repos || []).find((r) => r.alias === alias);
+  return String((repo && repo.currentBranch) || "").trim();
+}
+
 function fillDefaultBranches() {
   if (!state.branches) state.branches = {};
   if (!state.bases) state.bases = {};
@@ -169,6 +188,20 @@ function fillDefaultBranches() {
     }
     if (state.branches[alias] === undefined) state.branches[alias] = "";
     if (state.bases[alias] === undefined) state.bases[alias] = "";
+  }
+}
+
+function fillDefaultModes() {
+  if (!state.modes) state.modes = {};
+  const editing = !!String(state.editingSlug || "");
+  for (const repo of state.repos) {
+    const alias = repo.alias;
+    if (state.modes[alias] !== undefined) continue;
+    if (!editing) {
+      state.modes[alias] = normalizeFromMode(repo.last_from_mode);
+    } else {
+      state.modes[alias] = "worktree";
+    }
   }
 }
 
@@ -276,6 +309,7 @@ function filterRepos(repos, branches, query) {
 function render() {
   const root = document.getElementById("app");
   fillDefaultBranches();
+  fillDefaultModes();
   const selected = new Set(state.selected.filter((a) => state.repos.some((r) => r.alias === a)));
   const editingSlug = String(state.editingSlug || "");
   const editing = !!editingSlug;
@@ -314,7 +348,10 @@ function render() {
           const { branchVal, fromVal } = repoRowValues(repo.alias, checked);
           const fromEmpty = !fromVal;
           const menuOpen = fromOpen === repo.alias;
-          return `<div class="repo${checked ? " is-checked" : ""}">
+          const fromMode = normalizeFromMode(state.modes[repo.alias]);
+          const isCheckout = fromMode === "checkout";
+          const modeTitle = isCheckout ? "Checkout" : "Worktree";
+          return `<div class="repo${checked ? " is-checked" : ""}${isCheckout ? " is-checkout" : ""}">
           <input type="checkbox" data-alias="${esc(repo.alias)}" ${checked ? "checked" : ""}/>
           <div class="repo-body">
             <div class="repo-head">
@@ -326,7 +363,10 @@ function render() {
               <input type="text" data-branch-alias="${esc(repo.alias)}" value="${esc(branchVal)}" placeholder="${esc(BRANCH_PLACEHOLDER)}" title="New branch" ${state.launching ? "disabled" : ""}/>
             </div>
           </div>
-          <button type="button" class="icon" data-remove="${esc(repo.alias)}" title="Remove from catalog">×</button>
+          <span class="side">
+            <button type="button" class="icon" data-remove="${esc(repo.alias)}" title="Remove from catalog">×</button>
+            <button type="button" class="mode${isCheckout ? " is-checkout" : ""}" data-from-mode-toggle="${esc(repo.alias)}" title="${modeTitle}" ${state.launching ? "disabled" : ""}>${isCheckout ? ICO_CHECKOUT : ICO_WORKTREE}</button>
+          </span>
         </div>`;
         })
         .join("")}</div>`;
@@ -374,13 +414,16 @@ function render() {
       : `<div class="selected-tags" aria-label="Selected repositories">${selectedOrder
           .map((alias) => {
             const repo = state.repos.find((r) => r.alias === alias);
-            const typed = String(state.branches[alias] || "").trim();
-            const branchChip = typed
-              ? `<span class="branch" title="${esc(typed)}">${esc(typed)}</span>`
+            const fromMode = normalizeFromMode(state.modes[alias]);
+            const modeLabel = fromMode === "checkout" ? "Checkout" : "Worktree";
+            const shown = tagBranchText(alias);
+            const branchChip = shown
+              ? `<span class="branch" title="${esc(shown)}">${esc(shown)}</span>`
               : "";
-            return `<span class="selected-tag" data-selected-alias="${esc(alias)}" title="${esc(alias)}${typed ? ` · ${esc(typed)}` : ""}">
+            return `<span class="selected-tag" data-selected-alias="${esc(alias)}" title="${esc(alias)}${shown ? ` · ${esc(shown)}` : ""} · ${modeLabel}">
               <span class="alias" title="${esc(alias)}">${esc(alias)}</span>
               ${branchChip}
+              <span class="mode-chip${fromMode === "checkout" ? " is-checkout" : ""}">${modeLabel}</span>
               <button type="button" class="tag-x" data-unselect="${esc(alias)}" title="Uncheck" ${state.launching ? "disabled" : ""}>×</button>
             </span>`;
           })
@@ -586,6 +629,7 @@ function render() {
           alias,
           branch: (state.branches[alias] || "").trim(),
           from: (state.bases[alias] || "").trim(),
+          from_mode: normalizeFromMode(state.modes[alias]),
         })),
       });
     });
@@ -608,7 +652,7 @@ function render() {
         persist();
         root.querySelectorAll("[data-selected-alias]").forEach((el) => {
           if (el.getAttribute("data-selected-alias") !== alias) return;
-          syncSelectedTagBranch(el, String(input.value || "").trim());
+          syncSelectedTagBranch(el, tagBranchText(alias));
         });
       });
     });
@@ -668,6 +712,18 @@ function render() {
         rememberRepoScroll();
         render();
         post("fetchBranches", { alias, name });
+      });
+    });
+    root.querySelectorAll("[data-from-mode-toggle]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const alias = btn.getAttribute("data-from-mode-toggle");
+        if (!state.modes) state.modes = {};
+        state.modes[alias] = normalizeFromMode(state.modes[alias]) === "checkout" ? "worktree" : "checkout";
+        persist();
+        rememberRepoScroll();
+        render();
       });
     });
     root.querySelectorAll("[data-unselect]").forEach((btn) => {
@@ -761,6 +817,8 @@ window.addEventListener("message", (event) => {
       payload.branches && typeof payload.branches === "object" ? Object.assign({}, payload.branches) : {};
     state.bases =
       payload.bases && typeof payload.bases === "object" ? Object.assign({}, payload.bases) : {};
+    state.modes =
+      payload.modes && typeof payload.modes === "object" ? Object.assign({}, payload.modes) : {};
     state.focusSlug = !!payload.focusSlug;
     state.editingSlug = payload.focusSlug && payload.slug ? String(payload.slug) : "";
     closeFromMenu();
@@ -778,6 +836,7 @@ window.addEventListener("message", (event) => {
     }
     state.branches = Object.assign({}, prev.branches || {}, state.branches || {});
     state.bases = Object.assign({}, prev.bases || {}, state.bases || {});
+    state.modes = Object.assign({}, prev.modes || {}, state.modes || {});
   }
   if (payload.focusSlug) {
     state.panelTab = "create";
@@ -787,6 +846,7 @@ window.addEventListener("message", (event) => {
     state.panelTab = prev.panelTab === "existing" ? "existing" : state.panelTab || "create";
   }
   fillDefaultBranches();
+  fillDefaultModes();
   persist();
   render();
   if (payload.focusSlug) {
@@ -808,6 +868,7 @@ if (restored) {
   if (typeof restored.editingSlug === "string") state.editingSlug = restored.editingSlug;
   if (restored.editingSlug) {
     state.bases = restored.bases || {};
+    state.modes = restored.modes || {};
   } else {
     const keptBases = {};
     const prevBases = restored.bases || {};
@@ -816,6 +877,12 @@ if (restored) {
       if (value) keptBases[alias] = prevBases[alias];
     }
     state.bases = keptBases;
+    const keptModes = {};
+    const prevModes = restored.modes || {};
+    for (const alias of Object.keys(prevModes)) {
+      keptModes[alias] = normalizeFromMode(prevModes[alias]);
+    }
+    state.modes = keptModes;
     const kept = {};
     const prevBranches = restored.branches || {};
     for (const alias of Object.keys(prevBranches)) {

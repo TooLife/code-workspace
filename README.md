@@ -1,21 +1,32 @@
 # Code Workspace Manager
 
-[English](README.md) | [中文](README.zh-CN.md)
+中文 | [English](README.en.md)
 
-Cursor / VS Code extension that builds a **named multi-root `.code-workspace`** from Git repositories.
+VS Code / Cursor 扩展：从一组 Git 仓库生成**带名称的多根目录** `.code-workspace`。
 
-Each Name gets its own worktree directories, so the same repos on different branches open as different windows.
+每个 Name 在 `cw-<name>/` 下为每个仓建独立目录。同一批仓库的不同分支会打开为不同窗口。
 
-Current version: **0.1.91**.
+当前版本：**0.1.91**。
 
-## Install
+## 两种模式
 
-Needs Node.js / `npx` (for packaging). One-shot install works on macOS, Linux, and Windows:
+每个仓都可以选 **Worktree** 或 **Checkout**（仓库行 **×** 下方的图标切换）。两种模式都会在当前 workspace 里建 `<alias>/`，差别是 Git 怎么挂这份目录。
+
+| 模式 | 图标 | 目录 | 同一分支 |
+| --- | --- | --- | --- |
+| **Worktree**（默认） | 层叠 | linked worktree，共享源仓对象库 | 不能同时出现在两个 worktree；已被占用会失败并提示路径 |
+| **Checkout** | 箭头 | 独立 clone 后再 checkout | 可以同时出现在两个 Name |
+
+Checkout 的目标分支：有 **Branch** 用 Branch，否则 **From**，再否则源仓当前 HEAD。New 会记住上次模式（`repos.yaml` 的 `last_from_mode`）；Edit 回显该 `.code-workspace` 的 `from_mode`。
+
+## 安装
+
+需要 Node.js / `npx`（用于打包）。一键安装支持 macOS、Linux、Windows：
 
 ```bash
-# macOS / Linux / Windows Git Bash or WSL
+# macOS / Linux / Windows Git Bash 或 WSL
 bash ./install.sh
-# or
+# 或
 node ./install.js
 ```
 
@@ -24,75 +35,75 @@ node ./install.js
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Then **Developer: Reload Window**. **Code Workspace Manager** appears in the Activity Bar.
+安装后在 VS Code / Cursor 中执行 **Developer: Reload Window**。Activity Bar 会出现 **Code Workspace Manager**。
 
-Or: Extensions → **Install from VSIX…** → `code-workspace-manager-0.1.91.vsix`.
+也可：Extensions → **Install from VSIX…** → `code-workspace-manager-0.1.91.vsix`。
 
-## Usage
+## 用法
 
-Open the **Code Workspace Manager** view. Top tabs are **New** / **Recent**, plus ⚙ Settings.
+打开左侧 **Code Workspace Manager** 面板。顶部为 **New** / **Recent**，旁有 ⚙ 设置。
 
 ### New
 
-1. Add repos with **Browse** or **From URL** (stored in `repos.yaml`).
-2. Check the repos to include. Per repo, set a target **Branch** (empty = keep the current checkout) and a **From** baseline.
-3. Fill **Name** (letters, digits, `_`, `-`, `.`; must be unique) and optional **Desc**.
-4. Click **Create Workspace** to build `cw-<name>/` and open it.
+1. 用 **Browse** 或 **From URL** 把仓库加入目录（保存在 `repos.yaml`）。
+2. 勾选要纳入本次 workspace 的仓库，按仓填写目标 **Branch**、**From**，并用 **×** 下方图标选择 **Worktree** 或 **Checkout**。Branch 可空：Worktree 表示沿用当前检出；Checkout 则退回 From（再否则源仓 HEAD）。
+3. 填写 **Name**（字母、数字、`_`、`-`、`.`，不能重名）和可选 **Desc**。
+4. 点 **Create Workspace**，生成 `cw-<name>/` 并打开。
 
-**From URL** clones / fetches into `codeWorkspace.cloneFolder`. **×** on a row removes it from the catalog only; it does not delete local clones.
+**From URL** 会 clone / fetch 到 `codeWorkspace.cloneFolder`。点仓库行的 **×** 只从目录移除，不会删除本地 clone。**×** 下方的模式会记住：New 用 `repos.yaml` 的 `last_from_mode`，Edit 用该 `.code-workspace` 的 `from_mode`。
 
 ### Editing
 
-**Edit** on a Recent item enters editing mode: Name is read-only, and the primary button becomes **Update Workspace** (refresh worktrees and rewrite the `.code-workspace`). **← Start new workspace** returns to New.
+在 Recent 点 **Edit** 进入编辑态：Name 只读，主按钮变为 **Update Workspace**（刷新 worktree 并重写 `.code-workspace`）。点 **← Start new workspace** 回到 New。
 
 ### Recent
 
-Lists existing `cw-*` workspaces. Search by Name or Desc.
+已生成的 `cw-*` workspace 列表，按 `.code-workspace` 修改时间新到旧。可按 Name / Desc 搜索。
 
-- **Open**: open the saved file as-is (no fetch, no rewrite).
-- **Edit**: load the form into Editing.
-- **Current**: shown (disabled) when that workspace is already open in the current window.
+- **Open**：按已保存文件打开（不 fetch、不改文件）。
+- **Edit**：载入表单进入 Editing。
+- **Current**：该项已在当前窗口打开时显示（禁用）。
 
-### Settings (⚙)
+### 设置（⚙）
 
-Configure the **Workspaces folder** (default `~/Documents/code-workspace`). Change it or reveal it in the OS.
+配置 **Workspaces folder**（默认 `~/Documents/code-workspace`），可更换或在系统中显示该目录。
 
-## What create / update does
+## 生成结果
 
-For each checked repo, the bundled script creates (or reuses) a linked worktree **inside this workspace’s directory**. It does not checkout the original clone, and it does not reuse another Name’s folder.
+每个勾选的仓库会在**当前 workspace 目录内**创建（或复用）目录，不会改动源仓的检出，也不会借用其他 Name 的目录。
 
 ```text
 ~/Documents/code-workspace/
 ├── repos.yaml
-├── repos/                         # From URL clones
+├── repos/                         # From URL 的 clone
 └── cw-<name>/
-    ├── <repo-alias>/              # linked worktree for this Name
+    ├── <repo-alias>/              # Worktree（linked）或 Checkout（独立 clone）
     ├── <other-alias>/
     └── cw-<name>.code-workspace
 ```
 
-- Branch exists and is free → attach that branch.
-- Branch is already checked out elsewhere → fail, and report the occupying path.
-- Branch does not exist → create it from that repo’s **From** (else `production`, else `codeWorkspace.baseRef`).
-- Branch field empty → current HEAD of the source clone.
+- **Worktree**（默认）：linked worktree。目标分支存在且未被占用 → 挂到该分支。已在其他 worktree 检出 → 失败，并提示占用路径。
+- **Checkout**：在 `cw-<name>/<alias>/` 做独立 clone，同一分支可以同时出现在两个 Name。目标优先 **Branch**，否则 **From**，再否则源仓 HEAD。
+- 目标分支不存在 → 从该仓的 **From** 创建（未选则退回 `production`，再退回 `codeWorkspace.baseRef`）。
+- Worktree 且 Branch 留空 → 使用源仓当前 HEAD。
 
-Opens in a new window of the current app by default. Window title is `<name> — ${rootName}`.
+默认在当前应用的新窗口打开。窗口标题为 `<name> — ${rootName}`。
 
-## Settings
+## 设置项
 
-`Settings` → **Code Workspace Manager** (`codeWorkspace.*`). Empty strings fall back to the defaults below.
+`Settings` → **Code Workspace Manager**（`codeWorkspace.*`）。留空则用默认值。
 
-| Setting | Default | Meaning |
+| 设置项 | 默认值 | 含义 |
 | --- | --- | --- |
-| `codeWorkspace.parentFolder` | `~/Documents/code-workspace` | Generated workspaces + `repos.yaml` |
-| `codeWorkspace.cloneFolder` | `~/Documents/code-workspace/repos` | Destination for From URL clones |
-| `codeWorkspace.scriptPath` | bundled `scripts/code-workspace.sh` | Override the launcher |
-| `codeWorkspace.baseRef` | `origin/production` | Base ref when creating a new branch worktree |
-| `codeWorkspace.openInNewWindow` | `true` | Open in a new window |
+| `codeWorkspace.parentFolder` | `~/Documents/code-workspace` | 生成的 workspace 与 `repos.yaml` |
+| `codeWorkspace.cloneFolder` | `~/Documents/code-workspace/repos` | From URL 的 clone 目录 |
+| `codeWorkspace.scriptPath` | 内置 `scripts/code-workspace.sh` | 覆盖启动脚本 |
+| `codeWorkspace.baseRef` | `origin/production` | 创建新分支 worktree 时的基线 |
+| `codeWorkspace.openInNewWindow` | `true` | 用新窗口打开 |
 
-## Command Palette
+## 命令面板
 
 - **Code Workspace Manager: Show Panel**
-- **Code Workspace Manager: Add Repository** (local folder or remote URL)
+- **Code Workspace Manager: Add Repository**（本地目录或远程 URL）
 - **Code Workspace Manager: Add Remote Repository**
 - **Code Workspace Manager: Open Existing Workspace**

@@ -1,9 +1,9 @@
 {
   "name": "code-workspace-manager",
   "displayName": "Code Workspace Manager",
-  "description": "Build a Cursor multi-root workspace from Git repositories: add local or remote repos, set a branch per repo, then launch or update.",
+  "description": "Build a VS Code / Cursor multi-root workspace from Git repositories. Per repo choose Worktree or Checkout, set a branch, then launch or update.",
   "version": "0.1.91",
-  "publisher": "localcoder",
+  "publisher": "jasontangdev",
   "icon": "media/icon.png",
   "engines": {
     "vscode": "^1.80.0"
@@ -81,7 +81,7 @@
         "codeWorkspace.openInNewWindow": {
           "type": "boolean",
           "default": true,
-          "description": "Open launched or updated workspaces in a new Cursor window."
+          "description": "Open launched or updated workspaces in a new window."
         }
       }
     }

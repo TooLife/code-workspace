@@ -24,8 +24,9 @@ usage() {
   code-workspace.sh open <slug>
   [--parent DIR] [--base REF] [--branch BRANCH] [--desc TEXT] [--no-open]
 
-SPEC: [worktree:|ref:]SOURCE[=ALIAS][:SUBPATH][@BRANCH[%FROM]]
-每个仓可带 @分支：已有则 checkout 或打开 worktree，没有才从 FROM（默认全局 --base）创建。
+SPEC: [worktree:|checkout:|ref:]SOURCE[=ALIAS][:SUBPATH][@BRANCH[%FROM]]
+worktree（默认）创建 linked worktree；checkout 在需求目录内独立 clone。
+每个仓可带 @分支：已有则检出，没有才从 FROM（默认全局 --base）创建。
 EOF
 }
 
@@ -174,18 +175,23 @@ FOLDER_JSON_PARTS=()
 REPO_JSON_PARTS=()
 REPORT_LINES=()
 
+git_common_abs() {
+  local src="$1" common
+  if common="$(git -C "$src" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+    printf '%s\n' "$common"
+    return 0
+  fi
+  common="$(git -C "$src" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  if [[ "$common" != /* ]]; then
+    common="$(cd "$src" && cd "$common" && pwd)" || return 1
+  fi
+  printf '%s\n' "$common"
+}
+
 resolve_main_root() {
   local src="$1"
   local common
-  # Prefer absolute path (Git ≥ 2.31); fallback resolve relative to src.
-  if common="$(git -C "$src" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
-    :
-  else
-    common="$(git -C "$src" rev-parse --git-common-dir)"
-    if [[ "$common" != /* ]]; then
-      common="$(cd "$src" && cd "$common" && pwd)"
-    fi
-  fi
+  common="$(git_common_abs "$src")"
   # common-dir is the main object store (.git or .git/worktrees/.. → still *.git file/dir)
   if [[ "$(basename "$common")" == ".git" ]]; then
     (cd "$common/.." && pwd)
@@ -194,6 +200,13 @@ resolve_main_root() {
   else
     git -C "$src" rev-parse --show-toplevel
   fi
+}
+
+is_linked_worktree_of() {
+  local dest="$1" main_root="$2" dc mc
+  dc="$(git_common_abs "$dest")" || return 1
+  mc="$(git_common_abs "$main_root")" || return 1
+  [[ "$dc" == "$mc" ]]
 }
 
 detect_base_ref() {
@@ -341,6 +354,110 @@ checkout_dest_branch() {
   return 1
 }
 
+clone_independent_repo() {
+  local main_root="$1" dest="$2"
+  git clone --local --quiet "$main_root" "$dest" 2>/dev/null && return 0
+  git clone --quiet "$main_root" "$dest"
+}
+
+checkout_clone_branch() {
+  local dest="$1" branch="$2" preferred="$3" current base
+  [[ -z "$branch" ]] && return 0
+  current="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
+  [[ "$current" == "$branch" ]] && return 0
+  git -C "$dest" checkout "$branch" >/dev/null 2>&1 && return 0
+  git -C "$dest" fetch origin --prune >/dev/null 2>&1 || true
+  if git -C "$dest" show-ref --verify --quiet "refs/remotes/origin/${branch}"; then
+    git -C "$dest" checkout -B "$branch" --track "origin/${branch}" >/dev/null 2>&1 && return 0
+  fi
+  if git -C "$dest" show-ref --verify --quiet "refs/heads/${branch}"; then
+    git -C "$dest" checkout "$branch" && return 0
+  fi
+  base="$(detect_base_ref "$dest" "$preferred")"
+  git -C "$dest" checkout -b "$branch" "$base"
+}
+
+resolve_want_branch() {
+  local source="$1" mode="$2" want
+  if [[ "$mode" == "checkout" ]]; then
+    want="${REPO_BRANCH:-$REPO_FROM}"
+  else
+    want="${REPO_BRANCH:-$BRANCH}"
+  fi
+  if [[ -z "$want" ]]; then
+    want="$(git -C "$source" rev-parse --abbrev-ref HEAD)"
+    if [[ "$want" == "HEAD" ]]; then
+      want=""
+    fi
+  fi
+  printf '%s\n' "$want"
+}
+
+prepare_checkout_dest() {
+  local dest="$1" main_root="$2" want_branch="$3" preferred_base="$4"
+  if [[ -e "$dest" ]]; then
+    if ! git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      echo "错误: 路径已存在但不是 git 仓: ${dest}" >&2
+      exit 1
+    fi
+    if is_linked_worktree_of "$dest" "$main_root"; then
+      echo "错误: 路径已是源仓的 linked worktree，Checkout 模式请先删除该目录: ${dest}" >&2
+      exit 1
+    fi
+    echo "复用独立 clone: ${dest}"
+    checkout_clone_branch "$dest" "$want_branch" "$preferred_base"
+    return 0
+  fi
+  echo "克隆独立目录 ${ALIAS} <- ${main_root}"
+  if ! clone_independent_repo "$main_root" "$dest"; then
+    echo "错误: 无法 clone 到 ${dest}" >&2
+    exit 2
+  fi
+  checkout_clone_branch "$dest" "$want_branch" "$preferred_base"
+}
+
+prepare_worktree_dest() {
+  local dest="$1" main_root="$2" source="$3" want_branch="$4" preferred_base="$5" base_ref
+  if [[ -e "$dest" ]]; then
+    if ! git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      echo "错误: 路径已存在但不是 git worktree: ${dest}" >&2
+      exit 1
+    fi
+    if ! is_linked_worktree_of "$dest" "$main_root"; then
+      echo "错误: 路径已是独立 clone（Checkout），Worktree 模式请先删除该目录: ${dest}" >&2
+      exit 1
+    fi
+    if [[ -n "$want_branch" ]]; then
+      if ! checkout_dest_branch "$dest" "$want_branch" "$main_root"; then
+        exit 2
+      fi
+    fi
+    echo "复用需求目录 worktree: ${dest} ($(git -C "$dest" rev-parse --abbrev-ref HEAD))"
+    return 0
+  fi
+  if [[ -z "$want_branch" ]]; then
+    echo "创建 worktree ${ALIAS} <- HEAD"
+    if ! git -C "$main_root" worktree add --detach "$dest" "$(git -C "$source" rev-parse HEAD)"; then
+      echo "错误: 无法为 ${ALIAS} 创建 worktree" >&2
+      exit 2
+    fi
+    return 0
+  fi
+  if branch_exists "$main_root" "$want_branch"; then
+    if ! add_worktree_for_branch "$main_root" "$dest" "$want_branch"; then
+      exit 2
+    fi
+    echo "已创建 worktree ${ALIAS} -> $(git -C "$dest" rev-parse --abbrev-ref HEAD)"
+    return 0
+  fi
+  base_ref="$(detect_base_ref "$main_root" "$preferred_base")"
+  echo "创建 worktree ${ALIAS}: ${want_branch} <- ${base_ref}"
+  if ! add_new_branch_worktree "$main_root" "$dest" "$want_branch" "$base_ref"; then
+    echo "错误: 创建 worktree 失败: ${ALIAS} ${want_branch} (base=${base_ref})" >&2
+    exit 2
+  fi
+}
+
 json_escape() {
   # minimal JSON string escape
   local s="$1"
@@ -362,7 +479,10 @@ parse_spec() {
   REPO_BRANCH=""
   REPO_FROM=""
 
-  if [[ "$raw" == worktree:* ]]; then
+  if [[ "$raw" == checkout:* ]]; then
+    MODE="checkout"
+    raw="${raw#checkout:}"
+  elif [[ "$raw" == worktree:* ]]; then
     MODE="worktree"
     raw="${raw#worktree:}"
   elif [[ "$raw" == ref:* ]]; then
@@ -449,10 +569,13 @@ process_repo() {
   local spec="$1"
   parse_spec "$spec"
 
-  local folder_path branch_now mode_note dest use_root want_branch preferred_base
+  local folder_path branch_now mode_note dest want_branch preferred_base stored_mode main_root
   dest="${REQ_DIR}/${ALIAS}"
-  want_branch="${REPO_BRANCH:-$BRANCH}"
   preferred_base="${REPO_FROM:-$BASE_REF}"
+  stored_mode="worktree"
+  if [[ "$MODE" == "checkout" ]]; then
+    stored_mode="checkout"
+  fi
 
   emit_folder() {
     local root="$1"
@@ -486,7 +609,7 @@ process_repo() {
       fi
     fi
     FOLDER_JSON_PARTS+=("{\"name\": \"$(json_escape "$ALIAS")\", \"path\": \"$(json_escape "$folder_path")\"}")
-    REPO_JSON_PARTS+=("{\"alias\": \"$(json_escape "$ALIAS")\", \"branch\": \"$(json_escape "$branch_now")\", \"from_branch\": \"$(json_escape "$preferred_base")\"}")
+    REPO_JSON_PARTS+=("{\"alias\": \"$(json_escape "$ALIAS")\", \"branch\": \"$(json_escape "$branch_now")\", \"from_branch\": \"$(json_escape "$preferred_base")\", \"from_mode\": \"$(json_escape "$stored_mode")\"}")
     REPORT_LINES+=("| ${ALIAS} | ${folder_path} | ${branch_now} | ${mode_note} |")
   }
 
@@ -501,63 +624,20 @@ process_repo() {
     exit 1
   fi
 
-  local main_root
   main_root="$(resolve_main_root "$SOURCE")"
   git -C "$main_root" fetch origin --prune >/dev/null 2>&1 || true
+  want_branch="$(resolve_want_branch "$SOURCE" "$MODE")"
 
-  if [[ -z "$want_branch" ]]; then
-    want_branch="$(git -C "$SOURCE" rev-parse --abbrev-ref HEAD)"
-    if [[ "$want_branch" == "HEAD" ]]; then
-      want_branch=""
-    fi
-  fi
-
-  if [[ -e "$dest" ]]; then
-    if git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      if [[ -n "$want_branch" ]]; then
-        if ! checkout_dest_branch "$dest" "$want_branch" "$main_root"; then
-          exit 2
-        fi
-      fi
-      branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
-      echo "复用需求目录 worktree: ${dest} (${branch_now})"
-      emit_folder "$dest" "dest" "$branch_now"
-      return
-    fi
-    echo "错误: 路径已存在但不是 git worktree: ${dest}" >&2
-    exit 1
-  fi
-
-  if [[ -z "$want_branch" ]]; then
-    echo "创建 worktree ${ALIAS} <- HEAD"
-    if ! git -C "$main_root" worktree add --detach "$dest" "$(git -C "$SOURCE" rev-parse HEAD)"; then
-      echo "错误: 无法为 ${ALIAS} 创建 worktree" >&2
-      exit 2
-    fi
+  if [[ "$MODE" == "checkout" ]]; then
+    prepare_checkout_dest "$dest" "$main_root" "$want_branch" "$preferred_base"
     branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
-    emit_folder "$dest" "detach" "$branch_now"
+    emit_folder "$dest" "checkout" "$branch_now"
     return
   fi
 
-  if branch_exists "$main_root" "$want_branch"; then
-    if ! add_worktree_for_branch "$main_root" "$dest" "$want_branch"; then
-      exit 2
-    fi
-    branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
-    echo "已创建 worktree ${ALIAS} -> ${branch_now}"
-    emit_folder "$dest" "worktree" "$branch_now"
-    return
-  fi
-
-  local base_ref
-  base_ref="$(detect_base_ref "$main_root" "$preferred_base")"
-  echo "创建 worktree ${ALIAS}: ${want_branch} <- ${base_ref}"
-  if ! add_new_branch_worktree "$main_root" "$dest" "$want_branch" "$base_ref"; then
-    echo "错误: 创建 worktree 失败: ${ALIAS} ${want_branch} (base=${base_ref})" >&2
-    exit 2
-  fi
+  prepare_worktree_dest "$dest" "$main_root" "$SOURCE" "$want_branch" "$preferred_base"
   branch_now="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
-  emit_folder "$dest" "create-worktree" "$branch_now"
+  emit_folder "$dest" "worktree" "$branch_now"
 }
 
 for spec in "${REPOS[@]}"; do

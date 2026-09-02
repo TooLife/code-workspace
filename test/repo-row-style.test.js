@@ -7,7 +7,7 @@ const css = fs.readFileSync(path.join(__dirname, "..", "media", "panel.css"), "u
 const js = fs.readFileSync(path.join(__dirname, "..", "media", "panel.js"), "utf8");
 
 test("repo rows use flat design E (no card; checked wash; Branch field kept)", () => {
-  assert.match(js, /class="repo\$\{checked \? " is-checked" : ""\}"/);
+  assert.match(js, /class="repo\$\{checked \? " is-checked" : ""\}\$\{isCheckout \? " is-checkout" : ""\}"/);
   assert.match(js, /class="repo-head"/);
   assert.match(js, /from-lab">From:</);
   assert.match(js, /FROM_PLACEHOLDER/);
@@ -15,7 +15,11 @@ test("repo rows use flat design E (no card; checked wash; Branch field kept)", (
   assert.doesNotMatch(js, /class="branch-seg"/);
   assert.doesNotMatch(js, /<span>Branch<\/span>/);
   assert.doesNotMatch(js, /<span>From<\/span>/);
-  assert.match(js, /class="alias" title="\$\{esc\(repo\.path\)\}/);
+  assert.match(js, /class="side"/);
+  assert.match(js, /data-from-mode-toggle/);
+  assert.match(js, /data-remove=/);
+  assert.match(css, /\.side\s*\{/);
+  assert.match(css, /button\.mode\.is-checkout/);
   assert.doesNotMatch(js, /class="path" title="\$\{esc\(repo\.path\)\}/);
   assert.match(css, /\.repo\.is-checked\s*\{/);
   assert.match(css, /\.list-scroll-repos\s+\.row-list\s*\{[^}]*gap:\s*0/s);
