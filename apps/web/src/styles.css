@@ -340,13 +340,14 @@ legend { padding: 0 6px; color: #687388; font-size: 11px; }
 
 .topbar { border-bottom: 0; }
 
-.workspace-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin: 0 0 22px; }
+.workspace-list-heading { display: flex; align-items: center; justify-content: flex-end; gap: 16px; margin: 0 0 22px; }
 .workspace-heading-label { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
 .workspace-heading-label .section-label { margin: 0; }
 .workspace-heading-label small { color: var(--muted); font-size: 11px; }
-.workspace-list-heading .search { width: min(440px, 48%); height: 42px; border-radius: 11px; box-shadow: none; font-size: 12px; }
+.workspace-list-heading .search { width: calc((100% - 45px) / 4); height: 42px; border-radius: 11px; box-shadow: none; font-size: 12px; }
 .workspace-list-heading .search input { width: 0; }
-@media (max-width: 640px) { .workspace-list-heading { flex-wrap: wrap; gap: 14px; } .workspace-list-heading .search { width: 100%; } }
+@media (max-width: 1050px) { .workspace-list-heading .search { width: calc((100% - 15px) / 2); } }
+@media (max-width: 720px) { .workspace-list-heading .search { width: 100%; } }
 
 /* Workspace detail: compact editorial header and a focused repository list. */
 .workspace-detail-page { max-width: 1280px; margin: 0 auto; }
@@ -877,7 +878,7 @@ button.repository-delete:hover { background: #fff5f5; border-color: #dbaaaa; }
 .workspace-grid .workspace-card .workspace-card-badges,
 .workspace-grid .workspace-card footer { flex-shrink: 0; }
 
-.workspace-card .workspace-card-heading { grid-template-columns: 32px minmax(0, 1fr) auto; }
+.workspace-card .workspace-card-heading { grid-template-columns: minmax(0, 1fr) auto; }
 .workspace-kind-badge { display: inline-flex; align-items: center; justify-content: center; padding: 2px 6px; border: 1px solid transparent; border-radius: 5px; font-size: 10px; line-height: 1.5; white-space: nowrap; }
 .workspace-kind-badge.virtual { color: #45669c; background: #f0f4fc; border-color: #d8e2f3; }
 .workspace-kind-badge.local { color: #28745a; background: #eff8f3; border-color: #d5eadf; }

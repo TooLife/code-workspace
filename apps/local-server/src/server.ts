@@ -7,6 +7,7 @@ import { registerRequirementScheduling } from "./requirement-schedule.ts";
 import { registerVersionSplitting } from "./version-split.ts";
 import { archiveState, registerArchives } from "./archive.ts";
 import { registerWorkspaceEditing } from "./workspace-edit.ts";
+import { registerWorkspaceDeletion } from "./workspace-delete.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -424,6 +425,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   registerWorkspaceEditing(app, contexts);
+  registerWorkspaceDeletion(app, contexts);
 
   app.post("/api/repositories", async (request, reply) => {
     const context = contexts.forWrite();
