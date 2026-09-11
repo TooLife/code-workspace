@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { buildServer } from "../apps/local-server/src/server.ts";
+import { loadWorkbenchSettings, saveWorkbenchSettings } from "../apps/local-server/src/config-store.ts";
+
+test("web launch opens the IDE directly and rejects removed companion behavior", { skip: process.platform === "win32" }, async () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-web-launch-"));
+  const settingsFile = path.join(parent, "settings.json");
+  const directory = path.join(parent, "cw-demo");
+  fs.mkdirSync(directory);
+  const workspaceFile = path.join(directory, "cw-demo.code-workspace");
+  fs.writeFileSync(workspaceFile, JSON.stringify({ folders: [] }));
+  const command = path.join(parent, "fake-ide");
+  fs.writeFileSync(command, '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\n', { mode: 0o700 });
+  const settings = loadWorkbenchSettings(settingsFile, parent);
+  saveWorkbenchSettings(settingsFile, { ...settings, tools: { ...settings.tools, vscode: command, cursor: command } });
+  const app = await buildServer({ parent, projectRoot: process.cwd(), settingsFile, auth: false, watch: false });
+  try {
+    const workspace = app.workbench.contexts.current().db.prepare("SELECT id FROM workspaces WHERE workspace_file = ?").get(workspaceFile);
+    assert.ok(workspace);
+    for (const ide of ["vscode", "cursor"]) {
+      const response = await app.inject({ method: "POST", url: "/api/launches", payload: { workspaceId: workspace.id, ide, agent: "none" } });
+      assert.equal(response.statusCode, 202, response.body);
+      assert.deepEqual(response.json(), { opened: true, ide });
+      assert.equal(fs.readFileSync(command + ".args", "utf8"), `--new-window\n${workspaceFile}\n`);
+    }
+    const rejected = await app.inject({ method: "POST", url: "/api/launches", payload: { workspaceId: workspace.id, ide: "vscode", agent: "claude" } });
+    assert.equal(rejected.statusCode, 400);
+    assert.equal(rejected.json().code, "AGENT_COMPANION_REMOVED");
+    assert.equal((await app.inject({ method: "POST", url: "/api/launches/claim", payload: { workspaceFile } })).statusCode, 404);
+    assert.equal(app.workbench.contexts.current().db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'launch_intents'").get(), undefined);
+  } finally {
+    await app.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
