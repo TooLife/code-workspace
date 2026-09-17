@@ -36,6 +36,17 @@ test("web launch opens the IDE directly and rejects removed companion behavior",
     assert.equal(rejected.json().code, "AGENT_COMPANION_REMOVED");
     assert.equal((await app.inject({ method: "POST", url: "/api/launches/claim", payload: { workspaceFile } })).statusCode, 404);
     assert.equal(app.workbench.contexts.current().db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'launch_intents'").get(), undefined);
+    const db = app.workbench.contexts.current().db;
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO requirements(id, key, title, content_md, created_at, updated_at) VALUES ('req-archived', 'REQ-ARCHIVED', 'Archived', '', ?, ?)").run(now, now);
+    db.prepare("INSERT INTO versions(id, name, notes_md, created_at, updated_at, archived_at, published_at, schedule_order) VALUES ('ver-archived', 'V-ARCHIVED', '', ?, ?, ?, ?, 0)").run(now, now, now, now);
+    db.prepare("INSERT INTO version_requirements(version_id, requirement_id, sort_order) VALUES ('ver-archived', 'req-archived', 0)").run();
+    db.prepare("UPDATE workspaces SET requirement_id = 'req-archived' WHERE id = ?").run(workspace.id);
+    const archivedLaunch = await app.inject({ method: "POST", url: "/api/launches", payload: { workspaceId: workspace.id, ide: "vscode", agent: "none" } });
+    assert.equal(archivedLaunch.statusCode, 202, archivedLaunch.body);
+    const archivedEdit = await app.inject({ method: "PUT", url: "/api/workspaces/" + workspace.id + "/repositories", payload: { slug: "cw-demo", description: "", repositories: [] } });
+    assert.equal(archivedEdit.statusCode, 409);
+    assert.equal(archivedEdit.json().code, "ARCHIVED_READ_ONLY");
   } finally {
     await app.close();
     fs.rmSync(parent, { recursive: true, force: true });

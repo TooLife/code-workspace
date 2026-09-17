@@ -35,7 +35,7 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
   app.addHook("preHandler", async (request, reply) => {
     if (["GET", "HEAD", "OPTIONS"].includes(request.method) || !request.url.startsWith("/api/")) return;
     const pathname = request.url.split("?")[0];
-    if (/^\/api\/versions\/[^/]+\/(archive|restore)$/.test(pathname)) return;
+    if (/^\/api\/versions\/[^/]+\/(archive|restore)$/.test(pathname) || pathname === "/api/launches") return;
     const { db } = contexts.current();
     const match = pathname.match(/^\/api\/(versions|requirements|workspaces)\/([^/]+)/);
     const blocked = (kind: "versions" | "requirements" | "workspaces", value: unknown) => typeof value === "string" && Boolean(archiveState(db, kind, value));
