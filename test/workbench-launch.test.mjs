@@ -16,7 +16,7 @@ test("web launch opens the IDE directly and rejects removed companion behavior",
   const command = path.join(parent, "fake-ide");
   fs.writeFileSync(command, '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\n', { mode: 0o700 });
   const settings = loadWorkbenchSettings(settingsFile, parent);
-  saveWorkbenchSettings(settingsFile, { ...settings, tools: { ...settings.tools, vscode: command, cursor: command } });
+  saveWorkbenchSettings(settingsFile, { ...settings, tools: { ...settings.tools, vscode: command, cursor: command, idea: command } });
   const app = await buildServer({ parent, projectRoot: process.cwd(), settingsFile, auth: false, watch: false });
   try {
     const workspace = app.workbench.contexts.current().db.prepare("SELECT id FROM workspaces WHERE workspace_file = ?").get(workspaceFile);
@@ -27,6 +27,10 @@ test("web launch opens the IDE directly and rejects removed companion behavior",
       assert.deepEqual(response.json(), { opened: true, ide });
       assert.equal(fs.readFileSync(command + ".args", "utf8"), `--new-window\n${workspaceFile}\n`);
     }
+    const idea = await app.inject({ method: "POST", url: "/api/launches", payload: { workspaceId: workspace.id, ide: "idea", agent: "none" } });
+    assert.equal(idea.statusCode, 202, idea.body);
+    assert.deepEqual(idea.json(), { opened: true, ide: "idea" });
+    assert.equal(fs.readFileSync(command + ".args", "utf8"), `${directory}\n`);
     const rejected = await app.inject({ method: "POST", url: "/api/launches", payload: { workspaceId: workspace.id, ide: "vscode", agent: "claude" } });
     assert.equal(rejected.statusCode, 400);
     assert.equal(rejected.json().code, "AGENT_COMPANION_REMOVED");

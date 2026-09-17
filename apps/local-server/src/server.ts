@@ -281,7 +281,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       parentFolder?: string;
       catalogFile?: string;
       workspaceSources?: string[];
-      tools?: Partial<Record<"vscode" | "cursor" | "claude" | "codex" | "cursorCli" | "opencode", string>>;
+      tools?: Partial<Record<"vscode" | "cursor" | "idea" | "claude" | "codex" | "cursorCli" | "opencode", string>>;
     };
     const current = loadWorkbenchSettings(settingsFile, context.parent);
     const parentFolder = body.parentFolder ?? current.parentFolder;
@@ -870,7 +870,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.post("/api/launches", async (request, reply) => {
     const { db, parent } = contexts.forWrite();
     const body = request.body as { workspaceId?: string; mountIndex?: number; ide?: Ide; agent?: Agent };
-    if (!body.workspaceId || !["vscode", "cursor", "codex", "claude", "opencode", "codex-cli", "cursor-cli", "opencode-cli", "claudecode-cli"].includes(String(body.ide)) || !["none", "claude", "codex"].includes(String(body.agent))) {
+    if (!body.workspaceId || !["vscode", "cursor", "idea", "codex", "claude", "opencode", "codex-cli", "cursor-cli", "opencode-cli", "claudecode-cli"].includes(String(body.ide)) || !["none", "claude", "codex"].includes(String(body.agent))) {
       return reply.code(400).send({ error: "启动参数无效" });
     }
     if (body.agent !== "none") return reply.code(400).send({ error: "请直接选择独立工具打开项目", code: "AGENT_COMPANION_REMOVED" });

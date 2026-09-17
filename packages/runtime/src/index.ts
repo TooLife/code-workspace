@@ -23,7 +23,7 @@ export interface WorkbenchSettings {
   parentFolder: string;
   catalogFile: string;
   workspaceSources: string[];
-  tools: { vscode: string; cursor: string; claude: string; codex: string; cursorCli: string; opencode: string };
+  tools: { vscode: string; cursor: string; idea: string; claude: string; codex: string; cursorCli: string; opencode: string };
 }
 
 export function defaultWorkbenchSettingsFile(home = os.homedir()): string {
@@ -35,7 +35,7 @@ export function loadWorkbenchSettings(settingsFile: string, fallbackParent: stri
     parentFolder: path.resolve(fallbackParent),
     catalogFile: path.join(path.resolve(fallbackParent), "repos.yaml"),
     workspaceSources: [],
-    tools: { vscode: "", cursor: "", claude: "", codex: "", cursorCli: "", opencode: "" },
+    tools: { vscode: "", cursor: "", idea: "", claude: "", codex: "", cursorCli: "", opencode: "" },
   };
   try {
     const parsed = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as Partial<WorkbenchSettings>;
@@ -339,6 +339,7 @@ export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "
       child.once("close", (code) => { clearTimeout(timeout); if (code === 0) resolve(); else reject(new Error("无法打开 " + ide + "，请确认已安装最新版桌面应用：" + stderr.trim())); });
     });
   }
+  if (ide === "idea") return launchIntelliJIdea(workingDirectory, configuredCommand);
   let command = configuredCommand || (ide === "codex" ? process.env.CWM_CODEX_PATH : ide === "cursor" ? process.env.CWM_CURSOR_PATH : process.env.CWM_VSCODE_PATH) || "";
   if (!command && ide !== "codex" && process.platform === "darwin") {
     const app = ide === "cursor" ? "Cursor.app" : "Visual Studio Code.app";
@@ -365,6 +366,58 @@ export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "
       else reject(new Error(ide + " 启动失败（退出码 " + code + "）：" + (stderr.trim() || "请检查 IDE 安装及 CLI 路径")));
     });
   });
+}
+
+function spawnIdeCommand(command: string, args: string[], label: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    delete env.VSCODE_IPC_HOOK_CLI;
+    const child = spawn(command, args, { env, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    const timeout = setTimeout(() => {
+      child.kill();
+      reject(new Error(label + " 启动命令超时，请检查应用窗口或设置中的 CLI 路径"));
+    }, 20_000);
+    child.stderr?.on("data", (data: Buffer) => { stderr = (stderr + data.toString()).slice(-8000); });
+    child.once("error", (error) => { clearTimeout(timeout); reject(new Error("无法启动 " + label + "：" + error.message)); });
+    child.once("close", (code) => {
+      clearTimeout(timeout);
+      if (code === 0) resolve();
+      else reject(new Error(label + " 启动失败（退出码 " + code + "）：" + (stderr.trim() || "请检查 IDE 安装及 CLI 路径")));
+    });
+  });
+}
+
+function toolboxIdeaScript(preferred = ""): string {
+  const directory = path.join(os.homedir(), "Library/Application Support/JetBrains/Toolbox/scripts");
+  if (!fs.existsSync(directory)) return "";
+  const names = fs.readdirSync(directory).filter((name) => /^idea(?:\d+)?$/i.test(name));
+  if (preferred) {
+    if (names.includes(preferred)) return path.join(directory, preferred);
+    if (preferred.toLowerCase() !== "idea") return "";
+  }
+  const match = names.find((name) => name.toLowerCase() === "idea") || names[0];
+  return match ? path.join(directory, match) : "";
+}
+
+function launchIntelliJIdea(target: string, configuredCommand = ""): Promise<void> {
+  const command = configuredCommand || process.env.CWM_IDEA_PATH || "";
+  if (command) {
+    if (process.platform === "darwin" && command.endsWith(".app")) {
+      return spawnIdeCommand("/usr/bin/open", ["-na", command, "--args", target], "IntelliJ IDEA");
+    }
+    const resolved = path.isAbsolute(command) ? command : toolboxIdeaScript(command) || command;
+    return spawnIdeCommand(resolved, [target], "IntelliJ IDEA");
+  }
+  if (process.platform === "darwin") {
+    const script = toolboxIdeaScript() || ["/usr/local/bin/idea", "/opt/homebrew/bin/idea"].find((candidate) => fs.existsSync(candidate)) || "";
+    if (script) return spawnIdeCommand(script, [target], "IntelliJ IDEA");
+    const apps = ["IntelliJ IDEA.app", "IntelliJ IDEA CE.app", "IntelliJ IDEA Community Edition.app"];
+    const found = apps.flatMap((name) => [path.join("/Applications", name), path.join(os.homedir(), "Applications", name)]).find((candidate) => fs.existsSync(candidate));
+    return spawnIdeCommand("/usr/bin/open", ["-na", found || "IntelliJ IDEA.app", "--args", target], "IntelliJ IDEA");
+  }
+  return spawnIdeCommand("idea", [target], "IntelliJ IDEA");
 }
 
 export function agentCommand(agent: Agent): string | null {

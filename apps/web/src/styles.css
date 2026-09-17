@@ -406,10 +406,12 @@ legend { padding: 0 6px; color: #687388; font-size: 11px; }
 .tool-mark { display: grid; place-items: center; width: 21px; height: 21px; border-radius: 5px; background: #edf1f6; color: #5c6a7f; font: 600 9px 'DM Mono', monospace; flex-shrink: 0; }
 .tool-vscode { color: #1681c4; background: #eaf4fc; }
 .tool-cursor, .tool-codex, .tool-opencode { color: #f7f8fa; background: #303945; }
+.tool-idea { color: #c46b1a; background: #f7eedf; }
 .tool-claude { color: #b36747; background: #f8eee8; }
-.open-popover { position: absolute; top: calc(100% + 7px); right: 0; z-index: 40; width: 228px; max-width: calc(100vw - 32px); max-height: min(430px, 60vh); overflow-y: auto; padding: 6px; border: 1px solid #e1e5ec; border-radius: 13px; background: #fff; box-shadow: 0 12px 36px #1d2d4824, 0 2px 6px #1d2d4808; }
+.open-popover { display: flex; flex-direction: column; white-space: normal; position: absolute; top: calc(100% + 7px); right: 0; z-index: 40; width: 228px; max-width: calc(100vw - 32px); max-height: min(430px, 60vh); overflow-y: auto; overflow-x: hidden; padding: 6px; border: 1px solid #e1e5ec; border-radius: 13px; background: #fff; box-shadow: 0 12px 36px #1d2d4824, 0 2px 6px #1d2d4808; }
 .open-popover-heading { font-size: 10px; color: #939cab; padding: 8px 9px; }
 .open-popover button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 7px; background: transparent; color: #42516a; padding: 8px 9px; font-size: 12px; min-height: 36px; box-shadow: none; }
+.open-popover > button { flex-shrink: 0; }
 .open-popover button > span:nth-child(2) { flex: 1; text-align: left; }
 .open-popover button:hover, .open-popover button.chosen { background: #f0f3f7; color: #17263c; }
 .open-control.compact .open-split button { min-height: 32px; }

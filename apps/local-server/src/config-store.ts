@@ -11,11 +11,15 @@ export function setConfig(db:WorkbenchDatabase,key:string,value:unknown){db.prep
 export function atomicConfigFile(file:string,value:unknown){fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});const temp=file+"."+randomUUID()+".tmp";try{fs.writeFileSync(temp,JSON.stringify(value,null,2)+"\n",{mode:0o600,flag:"wx"});fs.renameSync(temp,file);}finally{fs.rmSync(temp,{force:true});}}
 function readPointer(file:string):{database?:string}{if(!fs.existsSync(file))return {};try{return JSON.parse(fs.readFileSync(file,"utf8"));}catch{throw new Error("启动配置无法读取，请恢复配置备份，未覆盖原文件");}}
 function connect(file:string){fs.mkdirSync(path.dirname(file),{recursive:true});const db=new Database(file);db.pragma("busy_timeout = 5000");db.pragma("journal_mode = WAL");ensureConfig(db);try{fs.chmodSync(file,0o600);}catch{}return db;}
+function completeTools(settings:WorkbenchSettings):WorkbenchSettings{
+  const tools=settings.tools as Partial<WorkbenchSettings["tools"]>;
+  return {...settings,tools:{vscode:tools.vscode??"",cursor:tools.cursor??"",idea:tools.idea??"",claude:tools.claude??"",codex:tools.codex??"",cursorCli:tools.cursorCli??"",opencode:tools.opencode??""}};
+}
 export function loadWorkbenchSettings(file:string,fallbackParent:string):WorkbenchSettings{
   const pointer=readPointer(file);
-  if(pointer.database){if(!path.isAbsolute(pointer.database)||!fs.existsSync(pointer.database))throw new Error("配置数据库不存在，请恢复数据库或修正启动配置");const db=connect(pointer.database);try{const settings=getConfig<WorkbenchSettings>(db,"workbench");if(!settings)throw new Error("数据库缺少工作台配置");return settings;}finally{db.close();}}
+  if(pointer.database){if(!path.isAbsolute(pointer.database)||!fs.existsSync(pointer.database))throw new Error("配置数据库不存在，请恢复数据库或修正启动配置");const db=connect(pointer.database);try{const settings=getConfig<WorkbenchSettings>(db,"workbench");if(!settings)throw new Error("数据库缺少工作台配置");return completeTools(settings);}finally{db.close();}}
   const legacy=legacySettings(file,fallbackParent),database=path.join(legacy.parentFolder,".workbench","workbench.sqlite"),db=connect(database);
-  try{const settings=getConfig<WorkbenchSettings>(db,"workbench")||legacy;db.transaction(()=>{setConfig(db,"workbench",settings);setConfig(db,"migration.workbench",{source:file,at:new Date().toISOString()});})();
+  try{const settings=completeTools(getConfig<WorkbenchSettings>(db,"workbench")||legacy);db.transaction(()=>{setConfig(db,"workbench",settings);setConfig(db,"migration.workbench",{source:file,at:new Date().toISOString()});})();
     if(fs.existsSync(file))fs.copyFileSync(file,file+".before-database-"+Date.now());
     atomicConfigFile(file,{database});return settings;
   }finally{db.close();}

@@ -16,7 +16,7 @@ export interface WorkbenchContextSettings {
   parentFolder: string;
   catalogFile: string;
   workspaceSources: string[];
-  tools: Record<"vscode" | "cursor" | "claude" | "codex", string>;
+  tools: Record<"vscode" | "cursor" | "idea" | "claude" | "codex" | "cursorCli" | "opencode", string>;
 }
 
 export interface WorkbenchContext {

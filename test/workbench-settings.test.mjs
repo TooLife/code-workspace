@@ -17,7 +17,7 @@ test("global settings persist paths and tool overrides outside the workspace roo
     parentFolder: path.join(home, "workspaces"),
     catalogFile: path.join(home, "catalogs", "repos.yaml"),
     workspaceSources: [path.join(home, "legacy")],
-    tools: { vscode: "/opt/bin/code", cursor: "", claude: "claude", codex: "codex" },
+    tools: { vscode: "/opt/bin/code", cursor: "", idea: "", claude: "claude", codex: "codex", cursorCli: "", opencode: "" },
   };
 
   saveWorkbenchSettings(settingsFile, value);
