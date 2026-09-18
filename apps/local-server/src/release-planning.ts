@@ -42,15 +42,28 @@ export function renumber(db: WorkbenchDatabase) {
 }
 function idle(db:WorkbenchDatabase){if(db.prepare("SELECT id FROM jobs WHERE kind='version.audit' AND state IN ('pending','running') LIMIT 1").get())throw new Error("有版本正在审查，请完成后再调整发布计划");}
 function mutable(db:WorkbenchDatabase,id?:string){const row=releaseRows(db).find(v=>v.id===id);if(!row||row.archived_at||row.published_at)throw new Error("请选择未发布、未归档的批次");return row;}
-function datesAfterPublished(db:WorkbenchDatabase,date:string|null,id=""){if(date&&db.prepare("SELECT id FROM versions WHERE release_date=? AND id<>? LIMIT 1").get(date,id))throw new Error("该日期已有版本，请将需求安排到已有版本，或选择其他日期");const row=db.prepare("SELECT MAX(release_date) AS date FROM versions WHERE published_at IS NOT NULL").get() as {date:string|null};if(date&&row.date&&date<row.date)throw new Error("发布日期不能早于最近已发布批次");}
+function assertDateFree(db:WorkbenchDatabase,date:string|null,exceptId=""){if(date&&db.prepare("SELECT id FROM versions WHERE release_date=? AND id<>? LIMIT 1").get(date,exceptId))throw new Error("该日期已有版本，请将需求安排到已有版本，或选择其他日期");}
+function assertNotBeforePublished(db:WorkbenchDatabase,date:string|null){const row=db.prepare("SELECT MAX(release_date) AS date FROM versions WHERE published_at IS NOT NULL").get() as {date:string|null};if(date&&row.date&&date<row.date)throw new Error("发布日期不能早于最近已发布批次");}
+function appendNotes(existing:string,incoming:string){const current=existing.trim(),next=incoming.trim();if(!next||current===next)return existing;if(!current)return incoming;return existing.replace(/\s+$/,"")+"\n\n"+next;}
+function mergeVersionIntoDate(db:WorkbenchDatabase,source:Row,destination:Row,notes:string){
+  const dest=mutable(db,destination.id);
+  if(dest.id===source.id)throw new Error("请选择其他目标版本");
+  const reqs=db.prepare("SELECT requirement_id AS id FROM version_requirements WHERE version_id=? ORDER BY sort_order,requirement_id").all(source.id) as {id:string}[];
+  const offset=(db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM version_requirements WHERE version_id=?").get(dest.id) as {value:number}).value;
+  reqs.forEach((req,index)=>db.prepare("UPDATE version_requirements SET version_id=?,sort_order=? WHERE version_id=? AND requirement_id=?").run(dest.id,offset+index,source.id,req.id));
+  db.prepare("UPDATE versions SET notes_md=?,updated_at=? WHERE id=?").run(appendNotes(dest.notes_md,notes),stamp(),dest.id);
+  if(db.prepare("SELECT id FROM audit_runs WHERE version_id=? LIMIT 1").get(dest.id))db.prepare("INSERT INTO audit_runs(id,version_id,result,report_md,snapshot_json,created_at) VALUES (?,?,?,?,?,?)").run(randomUUID(),dest.id,"STALE","需求所属版本已调整，请重新执行审查。",JSON.stringify({from:source.id,to:dest.id,merged:true}),stamp());
+  db.prepare("DELETE FROM versions WHERE id=?").run(source.id);
+  return {requirementCount:reqs.length,fromId:source.id,fromName:source.name,toId:dest.id};
+}
 export function createBatch(db:WorkbenchDatabase,body:{releaseDate?:string|null;scheduleOrder?:number;notesMd?:string},id=randomUUID()){
-  const date=releaseDate(body.releaseDate); datesAfterPublished(db,date);
+  const date=releaseDate(body.releaseDate); assertDateFree(db,date); assertNotBeforePublished(db,date);
   const order=0;if(!Number.isSafeInteger(order)||order<0)throw new Error("同日顺序须为非负整数");
   if(body.notesMd!==undefined&&typeof body.notesMd!=="string")throw new Error("说明格式无效");
   const time=stamp();db.prepare("INSERT INTO versions(id,name,notes_md,created_at,updated_at,release_date,schedule_order) VALUES (?,?,?,?,?,?,?)").run(id,"pending:"+id,body.notesMd||"",time,time,date,order);return id;
 }
 function mutate(db:WorkbenchDatabase,body:PlanInput,newId:string){
-  idle(db);let id=body.id;
+  idle(db);let id=body.id;let merged:{requirementCount:number;fromId:string;fromName:string;toId:string}|undefined;
   if(body.operation==="baseline"){
     const value="V"+versionParts(body.baseline||"").join(".");
     if(numbering(db).publishedCount)throw new Error("已有发布记录，基准已锁定；最近版本由发布记录自动推进");
@@ -92,10 +105,12 @@ function mutate(db:WorkbenchDatabase,body:PlanInput,newId:string){
     for(const changedId of [current?.id,target].filter(Boolean))db.prepare("UPDATE versions SET updated_at=? WHERE id=?").run(stamp(),changedId);
     id=target;
   }else if(body.operation==="edit"){
-    const row=mutable(db,id),date=body.releaseDate===undefined?row.release_date:releaseDate(body.releaseDate);datesAfterPublished(db,date,row.id);
+    const row=mutable(db,id),date=body.releaseDate===undefined?row.release_date:releaseDate(body.releaseDate);assertNotBeforePublished(db,date);
     const order=0;if(!Number.isSafeInteger(order)||order<0)throw new Error("同日顺序须为非负整数");
     if(body.notesMd!==undefined&&typeof body.notesMd!=="string")throw new Error("说明格式无效");
-    db.prepare("UPDATE versions SET release_date=?,schedule_order=?,notes_md=?,updated_at=? WHERE id=?").run(date,order,body.notesMd??row.notes_md,stamp(),id);
+    const notes=body.notesMd??row.notes_md,occupant=date?releaseRows(db).find(v=>v.release_date===date&&v.id!==row.id):undefined;
+    if(occupant){merged=mergeVersionIntoDate(db,row,occupant,notes);id=merged.toId;}
+    else db.prepare("UPDATE versions SET release_date=?,schedule_order=?,notes_md=?,updated_at=? WHERE id=?").run(date,order,notes,stamp(),id);
   }else if(body.operation==="publish"){
     const row=mutable(db,id);if(!row.release_date)throw new Error("请先确定发布日期");
     const first=releaseRows(db).find(v=>!v.published_at&&!v.archived_at&&v.release_date);
@@ -103,7 +118,7 @@ function mutate(db:WorkbenchDatabase,body:PlanInput,newId:string){
     db.prepare("UPDATE versions SET published_at=?,archived_at=?,updated_at=? WHERE id=?").run(stamp(),stamp(),stamp(),id);
   }else throw new Error("未知计划操作");
   const changes=renumber(db),row=releaseRows(db).find(v=>v.id===id);
-  return {id,name:row?.name,releaseDate:row?.release_date,changes,...numbering(db)};
+  return {id,name:row?.name,releaseDate:row?.release_date,changes,merged:merged&&{...merged,toName:row?.name||merged.toId},...numbering(db)};
 }
 function fingerprint(db:WorkbenchDatabase,body:PlanInput){const {token,...input}=body;return createHash("sha256").update(JSON.stringify({input,versions:releaseRows(db),config:numbering(db),bindings:db.prepare("SELECT * FROM version_requirements ORDER BY version_id,sort_order,requirement_id").all()})).digest("hex");}
 export function previewPlan(db:WorkbenchDatabase,body:PlanInput){
