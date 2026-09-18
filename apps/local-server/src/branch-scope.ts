@@ -10,13 +10,18 @@ export async function frozenRefs(git: Git, cwd: string): Promise<Ref[]> {
     .map(([name, sha]) => ({ name: cleanBranch(name), sha }));
 }
 
+export function scopeStatus(conflict: boolean, branches: Branch[], nonVersionEntries: OutsideEntry[]) {
+  if (conflict) return "CONFLICT";
+  return branches.some(branch => (branch.missingCommits || []).length) || nonVersionEntries.length ? "WARN" : "PASS";
+}
+
 // Only graph ancestry and tree identity participate in classification. No commit messages.
-export async function branchScope(git: Git, cwd: string, p: string, m: string, refs: Ref[], branches: Branch[], production: string, staging: string) {
-  const nodes = lines(await git(cwd, ["rev-list", "--topo-order", "--parents", p + ".." + m])).map(line => line.split(" "));
+export async function branchScope(git: Git, cwd: string, productionSha: string, stagingSha: string, refs: Ref[], branches: Branch[], production: string, staging: string) {
+  const nodes = lines(await git(cwd, ["rev-list", "--topo-order", "--parents", productionSha + ".." + stagingSha])).map(line => line.split(" "));
   const incoming = new Set(nodes.map(([sha]) => sha));
   const histories = new Map<string, Set<string>>();
   const history = async (sha: string) => {
-    if (!histories.has(sha)) histories.set(sha, new Set(lines(await git(cwd, ["rev-list", p + ".." + sha]))));
+    if (!histories.has(sha)) histories.set(sha, new Set(lines(await git(cwd, ["rev-list", productionSha + ".." + sha]))));
     return histories.get(sha)!;
   };
   const accounted = new Set<string>();
@@ -33,8 +38,8 @@ export async function branchScope(git: Git, cwd: string, p: string, m: string, r
   const nonVersionEntries: OutsideEntry[] = [];
   const recorded = new Set<string>();
   const candidates = new Set<string>();
-  // All newly introduced merge side parents, including nested merges, except synthetic P <- staging.
-  for (const [sha, ...parents] of nodes) if (sha !== m) for (const parent of parents.slice(1)) if (incoming.has(parent)) candidates.add(parent);
+  // Include staging tip merge side parents so a just-merged extra branch is attributed.
+  for (const [, ...parents] of nodes) for (const parent of parents.slice(1)) if (incoming.has(parent)) candidates.add(parent);
   // Covers fast-forward histories where a branch tip itself is reachable without a merge node.
   for (const ref of eligible) if (incoming.has(ref.sha)) candidates.add(ref.sha);
   for (const tip of candidates) {
@@ -55,7 +60,6 @@ export async function branchScope(git: Git, cwd: string, p: string, m: string, r
   }
   const fallback = new Map<string, OutsideEntry>();
   for (const [sha, ...parents] of nodes) {
-    if (sha === m) continue;
     if (parents.length < 2) {
       if (accounted.has(sha)) continue;
       const changed = await git(cwd, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "--no-ext-diff", "--no-textconv", sha]);
@@ -78,5 +82,5 @@ export async function branchScope(git: Git, cwd: string, p: string, m: string, r
     }
   }
   nonVersionEntries.push(...fallback.values());
-  return { nonVersionEntries, extraCommits: [...fallback.keys()], incomingCommits: [...incoming].filter(sha => sha !== m), remoteLatestCommitId: p, mergedStagingCommitId: m };
+  return { nonVersionEntries, extraCommits: [...fallback.keys()], incomingCommits: [...incoming], remoteLatestCommitId: productionSha, mergedStagingCommitId: stagingSha };
 }

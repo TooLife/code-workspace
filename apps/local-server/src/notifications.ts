@@ -7,6 +7,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { WorkbenchContextManager } from "./context.ts";
 import { releaseSnapshot, snapshotHash } from "./release-integrity.ts";
+import { inclusionLabel, uncoveredRequirementLines } from "./report-format.ts";
 type Channel = { platform: "wecom" | "feishu"; webhook: string; secret: string };
 function valid(c: Channel) {
   const u = new URL(c.webhook);
@@ -59,17 +60,18 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
     const c=load().review;if(!c.webhook)throw new Error("请先配置版本审查 Webhook");
     const current=releaseSnapshot(db,run.version_id);
     const stale=snapshotHash(snapshot.input)!==snapshotHash(current);
-    if ((snapshot.formatVersion || 1) < 3) throw new Error("此报告使用旧审查口径，请重新审查后发送分支清单");
+    if ((snapshot.formatVersion || 1) < 4) throw new Error("此报告使用旧审查口径，请重新审查后发送分支清单");
     const rows=snapshot.results as any[];
     const timeParts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(run.created_at));
     const part = (name: string) => timeParts.find(p => p.type === name)?.value || "";
     const reviewTime = part("year") + "-" + part("month") + "-" + part("day") + " " + part("hour") + ":" + part("minute") + ":" + part("second");
-    const passed = run.result === "PASS" && !stale && rows.every(r => r.status === "PASS" && !(r.nonVersionEntries || []).length);
+    const passed = run.result === "PASS" && !stale && !(snapshot.uncoveredRequirements || []).length && rows.every(r => r.status === "PASS" && !(r.nonVersionEntries || []).length);
     const content = ["【版本审查】" + (current.version?.name || snapshot.version.name), "发布日期：" + (current.version?.release_date || "待定"), "审查时间：" + reviewTime, "结果：" + (passed ? "审查通过" : "审查不通过"),
+      ...uncoveredRequirementLines(snapshot.uncoveredRequirements),
       ...rows.flatMap(r => {
-        const blocked = ["ERROR", "CONFLICT"].includes(r.status), outside = r.nonVersionEntries || [];
-        return ["", r.alias, "版本内分支：", ...r.branches.map((branch:any) => "- " + branch.name + "：" + (blocked || !branch.expectedCommits ? "未完成检查" : branch.missingCommits?.length ? "未包含" : "已包含")), ...(!r.branches.length ? ["- 未获取清单"] : []),
-          ...(outside.length ? ["非版本内分支：", ...outside.map((entry:any) => "- " + (entry.name || entry.sha) + "：" + (entry.kind === "branch" ? "本次引入，未在版本清单" : entry.reason))] : [])];
+        const outside = r.nonVersionEntries || [];
+        return ["", r.alias, ...(r.status === "CONFLICT" ? ["staging 合入 production 存在冲突"] : []), "版本内分支：", ...r.branches.map((branch:any) => "- " + branch.name + "：" + inclusionLabel(branch, r.status === "ERROR")), ...(!r.branches.length ? ["- 未获取清单"] : []),
+          ...(outside.length ? ["staging 多出的非版本内分支：", ...outside.map((entry:any) => "- " + (entry.name || entry.sha) + "：" + (entry.kind === "branch" ? "本次引入，未在版本清单" : entry.reason))] : [])];
       })].join("\n");
     if(Buffer.byteLength(content)>3800)throw new Error("通知摘要过长");
     const fingerprint=createHash("sha256").update(JSON.stringify({id,content,c})).digest("hex");

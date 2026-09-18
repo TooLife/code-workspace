@@ -1,5 +1,5 @@
 import { NewVersionDialog, VersionList, ScheduleRequirementDialog, SplitVersionDialog, PublishVersionDialog, VersionNumberingSettings } from "./ReleasePlanning";
-import { IntegrityReport, reviewLabel, type ReportAnalysis } from "./IntegrityReport";
+import { IntegrityReport, reviewLabel, uncoveredRequirementText, type ReportAnalysis } from "./IntegrityReport";
 import { notify, ToastMessage } from "./notifications";
 import { useEffect, useRef, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -402,7 +402,7 @@ function VersionAuditProgress({ versionId }: { versionId: string }) {
   const sent=data?.delivery?.state==="sent";
   const stages=[
     {title:"拉取 version-workspace",text:data?.total?`${data.fetched} / ${data.total} 个仓库快照已获取`:"准备独立审查目录与远端分支快照",state:data?.total&&data.fetched===data.total?"done":failed||finished?"warning":"active"},
-    {title:finished?"审查结束":"审查中",text:"逐仓库模拟合并，检查提交覆盖与疑似额外变更",state:finished?"done":failed?"warning":data?.reviewing?"active":"waiting"},
+    {title:finished?"审查结束":"审查中",text:"逐仓库对照 staging，检查版本内提交是否进入及是否多出清单外变更",state:finished?"done":failed?"warning":data?.reviewing?"active":"waiting"},
     {title:finished?"已完成":failed?"未完成":"生成报告",text:finished?"检查结论："+data?.result+"；完成不代表发布通过":failed?"任务异常或中断，请查看日志":"保存报告与固定 SHA 快照",state:finished?"done":failed?"warning":"waiting"},
     {title:sent?"已推送通知":"推送通知",text:sent?"平台已确认接收":data?.delivery?data.delivery.message:finished?"等待手动预览并确认发送":"审查完成后可发送",state:sent?"done":data?.delivery&&data.delivery.state!=="pending"?"warning":"waiting"}
   ];
@@ -415,7 +415,7 @@ function AggregatedRepositoryReview({ version }: { version: Version }) {
   const registry = query<Repository[]>(["repositories"], "/repositories");
   const report = reports.data?.[0];
   const historical = false;
-  const usable = Boolean(report && !report.stale && !historical && report.analysis && report.analysis.formatVersion >= 3);
+  const usable = Boolean(report && !report.stale && !historical && report.analysis && report.analysis.formatVersion >= 4);
   const clean = (name: string) => name.replace(/^refs\/remotes\/origin\//, "").replace(/^refs\/heads\//, "").replace(/^origin\//, "");
   const isExcluded = (repo: Repository) => {
     const current = registry.data?.find(item => item.id === repo.id || item.alias === repo.alias);
@@ -425,22 +425,26 @@ function AggregatedRepositoryReview({ version }: { version: Version }) {
   function statusIcon(state: "included" | "missing" | "outside" | "unknown", label: string) {
     return <span className={"aggregate-review-icon " + state} title={label} role="img" aria-label={label}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">{state === "included" ? <path d="m3 8 3 3 7-7"/> : state === "missing" ? <path d="m4 4 8 8M12 4l-8 8"/> : state === "outside" ? <path d="M8 3v10M3 8h10"/> : <circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/>}</svg></span>;
   }
-  return <article className="panel aggregate-review-panel"><div className="panel-heading aggregate-review-heading"><h3>聚合仓库</h3><div className="aggregate-review-heading-actions">{report && <span className={"aggregate-review-result " + (usable ? report.result === "PASS" ? "pass" : "fail" : "unknown")}>{report.stale ? "报告已过期" : historical ? "历史报告" : report.analysis?.formatVersion !== 3 ? "需重新审查" : reviewLabel(report.result)}</span>}{!version.archivedAt && <VersionAuditProgress versionId={version.id}/>}</div></div>
+  const uncovered = report?.analysis?.uncoveredRequirements || [];
+  return <article className="panel aggregate-review-panel"><div className="panel-heading aggregate-review-heading"><h3>聚合仓库</h3><div className="aggregate-review-heading-actions">{report && <span className={"aggregate-review-result " + (usable ? report.result === "PASS" ? "pass" : "fail" : "unknown")}>{report.stale ? "报告已过期" : historical ? "历史报告" : (report.analysis?.formatVersion || 0) < 4 ? "需重新审查" : reviewLabel(report.result)}</span>}{!version.archivedAt && <VersionAuditProgress versionId={version.id}/>}</div></div>
 
     {report && (!usable) && <p className="aggregate-review-note">{report.stale ? "版本范围或配置已变化，请重新审查。" : historical ? "当前选择历史报告，分支状态不作为当前结论。" : "旧报告不支持当前审查口径，请重新审查。"}</p>}
+    {uncovered.length > 0 && <p className="aggregate-review-note" role="status">需求未配置仓库：{uncoveredRequirementText(uncovered)}</p>}
     {reports.error && <ErrorState error={reports.error}/>}
     <div className="aggregate-review-legend">{statusIcon("included", "版本内已包含")}已包含 {statusIcon("missing", "版本内未包含")}未包含 {statusIcon("outside", "非版本内")}非版本内</div>
     <div className="version-repository-groups">{orderedRepositories.map(repo => {
       const excluded = isExcluded(repo);
       const result = report?.analysis?.results.find(item => item.repositoryId === repo.id || item.alias === repo.alias);
-      const failed = Boolean(result && ["ERROR", "CONFLICT"].includes(result.status));
-      const reason = excluded ? "不参与审查" : !report ? "未审查" : !usable ? "无有效当前审查结论" : failed ? result?.error || "检查失败或合并冲突" : "未完成检查";
-      return <div className="version-repository-group" key={repo.id || repo.alias}><div className="version-repository-heading"><span className="aggregate-repo-icon"><Icon name="repo"/></span>{repo.id ? <Link to={"/repositories/" + repo.id}>{repo.alias}</Link> : <strong>{repo.alias}</strong>}<small>{excluded ? "不参与审查" : failed ? "检查未完成" : (repo.branches?.length || 0) + " 个版本内分支"}</small></div><div className="version-branch-list">
+      const failed = Boolean(result && result.status === "ERROR");
+      const reason = excluded ? "不参与审查" : !report ? "未审查" : !usable ? "无有效当前审查结论" : failed ? result?.error || "检查失败" : result?.status === "CONFLICT" ? "staging 合入 production 冲突" : "未完成检查";
+      return <div className="version-repository-group" key={repo.id || repo.alias}><div className="version-repository-heading"><span className="aggregate-repo-icon"><Icon name="repo"/></span>{repo.id ? <Link to={"/repositories/" + repo.id}>{repo.alias}</Link> : <strong>{repo.alias}</strong>}<small>{excluded ? "不参与审查" : failed ? "检查未完成" : result?.status === "CONFLICT" ? "合入 production 冲突" : (repo.branches?.length || 0) + " 个版本内分支"}</small></div><div className="version-branch-list">
         {repo.branches?.map(name => {
           const branch = result?.branches.find(item => clean(item.name) === clean(name));
           const known = usable && !excluded && !failed && Boolean(branch?.expectedCommits);
           const included = known && !branch?.missingCommits?.length;
-          const label = known ? included ? "版本内已包含" : "版本内未包含" : reason;
+          const missing = branch?.missingCommits || [];
+          const missingText = missing.length <= 3 ? missing.map(sha => sha.slice(0, 7)).join("、") : missing.length + " 个提交";
+          const label = known ? included ? "版本内已包含" : "版本内未包含（" + missingText + "）" : reason;
           return <div className="aggregate-branch aggregate-reviewed-branch" key={name} title={name + " · " + label}>{statusIcon(known ? included ? "included" : "missing" : "unknown", label)}<code>{name}</code></div>;
         })}
         {(repo.hasUnknownBranch || !repo.branches?.length) && <span className="muted">未记录分支</span>}
@@ -449,7 +453,13 @@ function AggregatedRepositoryReview({ version }: { version: Version }) {
     })}{!version.repositories?.length && <p>尚无关联仓库</p>}</div></article>;
 }
 
-function VersionDetail({ id }: { id: string }) { const client = useQueryClient(); const { data, error } = query<Version>(["version", id], `/versions/${id}`); const [jobId, setJobId] = useState(""); const audit = useMutation({ mutationFn: () => api<{ jobId: string }>(`/versions/${id}/audits`, { method: "POST", body: "{}" }), onSuccess: ({ jobId }) => setJobId(jobId) }); if (error) return <ErrorState error={error}/>; if (!data) return <div className="skeleton detail"/>; return <section className="enter unified-detail version-detail"><ArchivedNotice archivedAt={data.archivedAt}/><div className="workspace-breadcrumb"><Link to="/versions">版本</Link><span>/</span><span>{data.name}</span></div><div className="detail-hero"><div><h1>{data.releaseDate || "日期待定"}</h1><p className="release-hero-number">{data.releaseDate ? data.name : "未编号"}{data.publishedAt ? " · 已发布" : ""}</p><p>{data.notesMd || "未添加版本说明"}</p><div className="version-overview"><span>需求 <strong>{data.requirements?.length || 0}</strong></span><span>仓库 <strong>{data.repositories?.length || 0}</strong></span><span>最近审查 <strong className={"result-text " + (data.latestAudit?.result || "")}>{data.latestAudit?.result || "未审查"}</strong></span></div></div><div className="workspace-actions">{!data.archivedAt && !data.publishedAt && <><NewVersionDialog version={data}/><SplitVersionDialog version={data}/><PublishVersionDialog version={data}/></>}{(data.publishedAt || data.archivedAt) && <ArchiveVersionDialog version={data}/>}</div></div><div className="unified-layout"><div className="unified-main"><article className="panel span-2"><div className="panel-heading"><h3>版本需求</h3>{!data.archivedAt && !data.publishedAt && <VersionRequirementsDialog version={data}/>}</div>{!data.requirements?.length && <p>尚未关联需求，点击“管理需求”添加。</p>}{data.requirements?.map((item) => <div className="version-requirement-row" key={item.id}><div className="version-requirement-heading"><Link className="version-requirement-key" to={`/requirements/${item.id}`}>{item.key}</Link></div><Link className="version-requirement-title" to={`/requirements/${item.id}`}>{item.title}</Link></div>)}</article>{audit.error && <ErrorState error={audit.error}/>}{jobId && <JobPanel jobId={jobId} onDone={() => { client.invalidateQueries({ queryKey: ["version", id] }); client.invalidateQueries({ queryKey: ["integrity-reports", id] }); }}/>}</div><aside className="version-repositories-column"><AggregatedRepositoryReview version={data}/></aside></div></section>; }
+function UncoveredRequirementMark({ versionId, requirementId }: { versionId: string; requirementId: string }) {
+  const reports = query<{ analysis?: ReportAnalysis }[]>(["integrity-reports", versionId], "/versions/" + versionId + "/integrity-reports");
+  if (!reports.data?.[0]?.analysis?.uncoveredRequirements?.some(item => item.id === requirementId)) return null;
+  return <small className="version-requirement-uncovered">未配置仓库</small>;
+}
+
+function VersionDetail({ id }: { id: string }) { const client = useQueryClient(); const { data, error } = query<Version>(["version", id], `/versions/${id}`); const [jobId, setJobId] = useState(""); const audit = useMutation({ mutationFn: () => api<{ jobId: string }>(`/versions/${id}/audits`, { method: "POST", body: "{}" }), onSuccess: ({ jobId }) => setJobId(jobId) }); if (error) return <ErrorState error={error}/>; if (!data) return <div className="skeleton detail"/>; return <section className="enter unified-detail version-detail"><ArchivedNotice archivedAt={data.archivedAt}/><div className="workspace-breadcrumb"><Link to="/versions">版本</Link><span>/</span><span>{data.name}</span></div><div className="detail-hero"><div><h1>{data.releaseDate || "日期待定"}</h1><p className="release-hero-number">{data.releaseDate ? data.name : "未编号"}{data.publishedAt ? " · 已发布" : ""}</p><p>{data.notesMd || "未添加版本说明"}</p><div className="version-overview"><span>需求 <strong>{data.requirements?.length || 0}</strong></span><span>仓库 <strong>{data.repositories?.length || 0}</strong></span><span>最近审查 <strong className={"result-text " + (data.latestAudit?.result || "")}>{data.latestAudit?.result || "未审查"}</strong></span></div></div><div className="workspace-actions">{!data.archivedAt && !data.publishedAt && <><NewVersionDialog version={data}/><SplitVersionDialog version={data}/><PublishVersionDialog version={data}/></>}{(data.publishedAt || data.archivedAt) && <ArchiveVersionDialog version={data}/>}</div></div><div className="unified-layout"><div className="unified-main"><article className="panel span-2"><div className="panel-heading"><h3>版本需求</h3>{!data.archivedAt && !data.publishedAt && <VersionRequirementsDialog version={data}/>}</div>{!data.requirements?.length && <p>尚未关联需求，点击“管理需求”添加。</p>}{data.requirements?.map((item) => <div className="version-requirement-row" key={item.id}><div className="version-requirement-heading"><Link className="version-requirement-key" to={`/requirements/${item.id}`}>{item.key}</Link><UncoveredRequirementMark versionId={data.id} requirementId={item.id}/></div><Link className="version-requirement-title" to={`/requirements/${item.id}`}>{item.title}</Link></div>)}</article>{audit.error && <ErrorState error={audit.error}/>}{jobId && <JobPanel jobId={jobId} onDone={() => { client.invalidateQueries({ queryKey: ["version", id] }); client.invalidateQueries({ queryKey: ["integrity-reports", id] }); }}/>}</div><aside className="version-repositories-column"><AggregatedRepositoryReview version={data}/></aside></div></section>; }
 
 function RepositoryActions({ repository }: { repository: Repository }) {
   const client=useQueryClient(),navigate=useNavigate();
@@ -502,7 +512,7 @@ function IntegrityReportPanel({ versionId }: { versionId:string }) {
   type Report={id:string;result:string;createdAt:string;reportMd:string;stale:boolean;workspaceFile:string;analysis?:ReportAnalysis};
   const reports=query<Report[]>(["integrity-reports",versionId],"/versions/"+versionId+"/integrity-reports");
   const [selected,setSelected]=useState("");const report=reports.data?.find(r=>r.id===selected)||reports.data?.[0];
-  return <article className="panel integrity-panel"><div className="panel-heading"><h3>发布完整性报告</h3>{report&&<ReportNotificationDialog reportId={report.id}/>}</div><p className="muted">按仓库检查版本内分支是否包含，以及是否存在非版本内新增分支。</p>{reports.error&&<ErrorState error={reports.error}/>} {!report?<p>暂无完整性报告，点击上方“版本审查”开始。</p>:<><div className="ir-toolbar"><span className={"ir-status ir-"+report.result}>{reviewLabel(report.result)}</span><label>历史报告<select value={report.id} onChange={e=>setSelected(e.target.value)}>{reports.data?.map(r=><option key={r.id} value={r.id}>{formatTime(r.createdAt)} · {reviewLabel(r.result)}{r.stale?" · 已过期":""}</option>)}</select></label></div>{report.stale&&<p className="restart-banner">版本信息或需求范围已变化，请重新审查。</p>}{report.analysis ? <IntegrityReport analysis={report.analysis}/> : <p className="muted">此报告缺少分支清单，请重新审查。</p>}</>}</article>;
+  return <article className="panel integrity-panel"><div className="panel-heading"><h3>发布完整性报告</h3>{report&&<ReportNotificationDialog reportId={report.id}/>}</div><p className="muted">按仓库检查 staging 是否包含当前版本分支与提交，以及是否多出清单外分支。</p>{reports.error&&<ErrorState error={reports.error}/>} {!report?<p>暂无完整性报告，点击上方“版本审查”开始。</p>:<><div className="ir-toolbar"><span className={"ir-status ir-"+report.result}>{reviewLabel(report.result)}</span><label>历史报告<select value={report.id} onChange={e=>setSelected(e.target.value)}>{reports.data?.map(r=><option key={r.id} value={r.id}>{formatTime(r.createdAt)} · {reviewLabel(r.result)}{r.stale?" · 已过期":""}</option>)}</select></label></div>{report.stale&&<p className="restart-banner">版本信息或需求范围已变化，请重新审查。</p>}{report.analysis ? <IntegrityReport analysis={report.analysis}/> : <p className="muted">此报告缺少分支清单，请重新审查。</p>}</>}</article>;
 }
 function ReportNotificationDialog({reportId}:{reportId:string}) {
   const [open,setOpen]=useState(false),[repeat,setRepeat]=useState(false),[stale,setStale]=useState(false);

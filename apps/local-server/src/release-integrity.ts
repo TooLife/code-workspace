@@ -1,4 +1,4 @@
-import { branchScope, frozenRefs } from "./branch-scope.ts";
+import { branchScope, frozenRefs, scopeStatus } from "./branch-scope.ts";
 import { readableReport } from "./report-format.ts";
 import { execFile } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
@@ -85,19 +85,18 @@ export function registerReleaseIntegrity(app: FastifyInstance, contexts: Workben
           result.refs = { production: p, staging: s };
           for (const branch of [...new Set(entries.map((entry) => entry.branch))]) result.branches.push({ name: branch, sha: await resolveBranch(branch), requirementIds: entries.filter((entry) => entry.branch === branch).map((entry) => entry.requirement_id) });
           log("开始完整性检查：" + repo.alias);
-          let merged: string;
-          try { merged = await git(directory, ["merge-tree", "--write-tree", p, s]); }
+          let mergeConflict = false;
+          try { await git(directory, ["merge-tree", "--write-tree", p, s]); }
           catch (error) {
             const failure = error as { code?: number; output?: string };
-            if (failure.code === 1) { result.status = "CONFLICT"; result.conflicts = failure.output || "存在合并冲突"; await git(directory, ["checkout", "--detach", p]); log(repo.alias + "：合并冲突"); continue; }
-            throw error;
+            if (failure.code !== 1) throw error;
+            mergeConflict = true;
+            result.conflicts = failure.output || "存在合并冲突";
+            log(repo.alias + "：staging 合入 production 冲突");
           }
-          const tree = merged.split("\n")[0];
-          const candidate = await git(directory, ["commit-tree", tree, "-p", p, "-p", s, "-m", "Isolated release integrity candidate " + runId]);
-          result.refs.candidate = candidate;
-          await git(directory, ["checkout", "--detach", candidate]);
-          Object.assign(result, await branchScope(git, directory, p, candidate, result.remoteRefs, result.branches, production, staging));
-          result.status = result.branches.some((branch: any) => branch.missingCommits.length) || result.nonVersionEntries.length ? "WARN" : "PASS";
+          await git(directory, ["checkout", "--detach", s]);
+          Object.assign(result, await branchScope(git, directory, p, s, result.remoteRefs, result.branches, production, staging));
+          result.status = scopeStatus(mergeConflict, result.branches, result.nonVersionEntries);
           log(repo.alias + "：" + result.status);
         } catch (error) { result.error = error instanceof Error ? error.message : "仓库检查失败"; log(repo.alias + "：检查失败"); }
       }
@@ -106,7 +105,7 @@ export function registerReleaseIntegrity(app: FastifyInstance, contexts: Workben
       const result = stale ? "STALE" : results.some((repo) => ["ERROR", "CONFLICT"].includes(repo.status)) ? "BLOCKED" : uncoveredRequirements.length || results.some((repo) => repo.status === "WARN") ? "WARN" : "PASS";
       const workspaceFile = path.join(root, "version-" + initial.version!.name.replace(/[^A-Za-z0-9._-]/g,"-") + ".code-workspace");
       fs.writeFileSync(workspaceFile, JSON.stringify({ folders, settings: { "codeWorkspace.description": "隔离审查快照；请勿用于发布推送" } }, null, 2));
-      const snapshot = { type: "release-integrity", formatVersion: 3, version: initial.version, input: initial, inputHash: snapshotHash(initial), production, staging, results, excludedRepositories, uncoveredRequirements, workspaceFile, stale };
+      const snapshot = { type: "release-integrity", formatVersion: 4, version: initial.version, input: initial, inputHash: snapshotHash(initial), production, staging, results, excludedRepositories, uncoveredRequirements, workspaceFile, stale };
       const report = readableReport(snapshot, result, createdAt, runId);
       fs.writeFileSync(path.join(root, "report.md"), report, { mode: 0o600 });
       fs.writeFileSync(path.join(root, "snapshot.json"), JSON.stringify(snapshot, null, 2), { mode: 0o600 });
