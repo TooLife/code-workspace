@@ -1,6 +1,6 @@
 import { Type, type Static } from "@sinclair/typebox";
 
-export const IdeSchema = Type.Union([Type.Literal("vscode"), Type.Literal("cursor"), Type.Literal("idea"), Type.Literal("codex"), Type.Literal("claude"), Type.Literal("opencode"), Type.Literal("codex-cli"), Type.Literal("cursor-cli"), Type.Literal("opencode-cli"), Type.Literal("claudecode-cli")]);
+export const IdeSchema = Type.Union([Type.Literal("vscode"), Type.Literal("cursor"), Type.Literal("cursor-agent"), Type.Literal("idea"), Type.Literal("codex"), Type.Literal("claude"), Type.Literal("opencode"), Type.Literal("codex-cli"), Type.Literal("cursor-cli"), Type.Literal("opencode-cli"), Type.Literal("claudecode-cli")]);
 export const AgentSchema = Type.Union([
   Type.Literal("none"),
   Type.Literal("claude"),

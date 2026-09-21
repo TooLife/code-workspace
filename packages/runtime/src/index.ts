@@ -301,6 +301,12 @@ export function scanWorkspacePaths(sources: string[], maxDepth = 3): WorkspaceRe
 
 export { createWorkspace, type WorkspaceInput, type WorkspaceResult } from "./workspace.ts";
 
+function resolveCursorAgent(configuredCommand: string): string {
+  if (configuredCommand) return configuredCommand;
+  const candidates = [process.env.CWM_CURSOR_AGENT_PATH, path.join(os.homedir(), ".local/bin/cursor-agent"), "/usr/local/bin/cursor-agent", "/opt/homebrew/bin/cursor-agent"].filter((value): value is string => Boolean(value));
+  return candidates.find((candidate) => fs.existsSync(candidate)) || "cursor-agent";
+}
+
 export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "", targetKind: "workspace" | "directory" = "workspace"): Promise<void> {
   if (!path.isAbsolute(workspaceFile) || (targetKind === "workspace" && !workspaceFile.endsWith(".code-workspace")) || !fs.existsSync(workspaceFile)) {
     return Promise.reject(new Error("Workspace 文件不存在或路径无效：" + workspaceFile));
@@ -310,7 +316,7 @@ export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "
   const cliCommands: Partial<Record<Ide, string>> = { "codex-cli": "codex", "cursor-cli": "cursor-agent", "opencode-cli": "opencode", "claudecode-cli": "claude" };
   if (cliCommands[ide]) {
     if (process.platform !== "darwin") return Promise.reject(new Error("系统默认终端启动目前仅接入 macOS"));
-    const command = configuredCommand || cliCommands[ide]!;
+    const command = ide === "cursor-cli" ? resolveCursorAgent(configuredCommand) : (configuredCommand || cliCommands[ide]!);
     const quote = (value: string) => "'" + value.replace(/'/g, "'\"'\"'") + "'";
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-launch-"));
     const script = path.join(directory, ide + ".command");
@@ -340,19 +346,21 @@ export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "
     });
   }
   if (ide === "idea") return launchIntelliJIdea(workingDirectory, configuredCommand);
-  let command = configuredCommand || (ide === "codex" ? process.env.CWM_CODEX_PATH : ide === "cursor" ? process.env.CWM_CURSOR_PATH : process.env.CWM_VSCODE_PATH) || "";
+  const cursorLike = ide === "cursor" || ide === "cursor-agent";
+  let command = configuredCommand || (ide === "codex" ? process.env.CWM_CODEX_PATH : cursorLike ? process.env.CWM_CURSOR_PATH : process.env.CWM_VSCODE_PATH) || "";
   if (!command && ide !== "codex" && process.platform === "darwin") {
-    const app = ide === "cursor" ? "Cursor.app" : "Visual Studio Code.app";
-    const binary = ide === "cursor" ? "cursor" : "code";
+    const app = cursorLike ? "Cursor.app" : "Visual Studio Code.app";
+    const binary = cursorLike ? "cursor" : "code";
     const candidates = [path.join("/Applications", app, "Contents/Resources/app/bin", binary), path.join(os.homedir(), "Applications", app, "Contents/Resources/app/bin", binary)];
     command = candidates.find((candidate) => fs.existsSync(candidate)) || "";
   }
-  command ||= ide === "codex" ? "codex" : ide === "cursor" ? "cursor" : "code";
+  command ||= ide === "codex" ? "codex" : cursorLike ? "cursor" : "code";
+  const args = ide === "codex" ? ["app", workingDirectory] : ide === "cursor-agent" ? [workingDirectory] : ["--new-window", workspaceFile];
   return new Promise((resolve, reject) => {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
-    const child = spawn(command, ide === "codex" ? ["app", workingDirectory] : ["--new-window", workspaceFile], { env, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(command, args, { env, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     const timeout = setTimeout(() => {
       child.kill();

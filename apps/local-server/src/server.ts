@@ -56,8 +56,54 @@ function validGitRef(value: string): boolean {
   }
 }
 
+function parseRemoteUrl(value: string) {
+  if (!value) return true;
+  if (/[\s\x00-\x1f\x7f]/.test(value)) return false;
+  if (/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+:[^/].+/.test(value) && !value.includes("::")) return true;
+  try {
+    const url = new URL(value);
+    return ["https:", "ssh:"].includes(url.protocol) && Boolean(url.hostname) && url.pathname.length > 1 && !url.password && !url.search && !url.hash && (url.protocol === "ssh:" || !url.username);
+  } catch { return false; }
+}
+
 function parseJson<T>(value: unknown, fallback: T): T {
   try { return value ? JSON.parse(String(value)) as T : fallback; } catch { return fallback; }
+}
+
+function parseRepositoryWrite(body: { alias?: string; path?: string; subpath?: string; remoteUrl?: string; reviewEnabled?: boolean }) {
+  const alias = typeof body.alias === "string" ? body.alias.trim() : "";
+  const localPath = typeof body.path === "string" ? body.path.trim() : "";
+  const subpath = typeof body.subpath === "string" ? body.subpath.trim() : "";
+  const remoteUrl = typeof body.remoteUrl === "string" ? body.remoteUrl.trim() : "";
+  if (!/^[A-Za-z0-9._-]+$/.test(alias)) return { error: "仓库别名无效，仅支持字母、数字、点、下划线和短横线" };
+  if (body.reviewEnabled !== undefined && typeof body.reviewEnabled !== "boolean") return { error: "审查开关格式无效" };
+  if (!localPath && !remoteUrl) return { error: "请配置本地路径或远程仓库地址" };
+  if (!parseRemoteUrl(remoteUrl)) return { error: "请填写 HTTPS 或 SSH 仓库地址，不要在地址中包含密码或令牌" };
+  if ((localPath && !path.isAbsolute(localPath)) || path.isAbsolute(subpath) || subpath.split(/[\\/]/).includes("..")) return { error: "请填写绝对本地路径和有效相对子目录" };
+  if (localPath) try { if (!fs.statSync(localPath).isDirectory()) throw new Error(); } catch { return { error: "本地仓库路径不存在或不是目录" }; }
+  return { alias, localPath, subpath, remoteUrl, reviewEnabled: body.reviewEnabled === false ? 0 : 1 };
+}
+
+function parseSelectedRepositories(db: WorkbenchDatabase, selected: Array<{ repositoryId?: string; branch?: string; fromRef?: string; mode?: RepositoryMode; subpath?: string }> | undefined) {
+  if (!Array.isArray(selected) || !selected.length || new Set(selected.map((row) => row.repositoryId)).size !== selected.length) return { error: "仓库选择无效或重复" };
+  const repositories: Array<JsonObject> = [];
+  for (const item of selected) {
+    const repo = db.prepare("SELECT id, alias, canonical_path AS path FROM repositories WHERE id = ?").get(item.repositoryId ?? "") as JsonObject | undefined;
+    const mode = item.mode ?? "worktree";
+    const branch = (item.branch || (mode === "checkout" ? item.fromRef : "") || "").trim();
+    const fromRef = (item.fromRef || "").trim();
+    const subpath = (item.subpath || "").trim();
+    if (!repo || !validGitRef(branch) || (fromRef && !validGitRef(fromRef)) || !["worktree", "checkout"].includes(mode) || subpath.split(/[\\/]/).includes("..") || path.isAbsolute(subpath) || path.win32.isAbsolute(subpath) || subpath.includes("\0")) return { error: "请选择有效仓库、分支、From 和相对 Subpath" };
+    if (!repo.path || !fs.existsSync(String(repo.path))) return { error: "部分仓库没有有效的本地来源，请先在仓库管理中配置路径" };
+    repositories.push({ ...repo, repositoryId: item.repositoryId, branch, fromRef, mode, subpath });
+  }
+  return { repositories };
+}
+
+function requirementBindError(db: WorkbenchDatabase, requirementId: string) {
+  if (!db.prepare("SELECT id FROM requirements WHERE id=?").get(requirementId)) return { status: 404, error: "需求不存在" };
+  if (archiveState(db, "requirements", requirementId)) return { status: 409, error: "已归档需求不能关联" };
+  if (db.prepare("SELECT id FROM workspaces WHERE requirement_id=?").get(requirementId)) return { status: 409, error: "该需求已关联 Workspace" };
 }
 
 function requirementDetail(db: WorkbenchDatabase, id: string): JsonObject | undefined {
@@ -121,7 +167,15 @@ function validReleaseDate(value: unknown): boolean {
 }
 
 function requirementVersions(db: WorkbenchDatabase, id: string): JsonObject[] {
-  return db.prepare("SELECT v.id, v.name, v.release_date AS releaseDate FROM version_requirements vr JOIN versions v ON v.id = vr.version_id WHERE vr.requirement_id = ? ORDER BY v.release_date IS NULL, v.release_date, v.name").all(id) as JsonObject[];
+  return db.prepare("SELECT v.id, v.name, v.release_date AS releaseDate, v.published_at AS publishedAt FROM version_requirements vr JOIN versions v ON v.id = vr.version_id WHERE vr.requirement_id = ? ORDER BY v.release_date IS NULL, v.release_date, v.name").all(id) as JsonObject[];
+}
+
+function publishedRequirementVersion(db: WorkbenchDatabase, id: string) {
+  return db.prepare("SELECT v.name FROM version_requirements vr JOIN versions v ON v.id = vr.version_id WHERE vr.requirement_id = ? AND v.published_at IS NOT NULL").get(id) as { name: string } | undefined;
+}
+
+function busyRequirementJob(db: WorkbenchDatabase, id: string) {
+  return db.prepare("SELECT id FROM jobs WHERE state IN ('pending', 'running') AND json_extract(input_json, '$.requirementId') = ?").get(id) as { id: string } | undefined;
 }
 
 function versionOwnershipError(db: WorkbenchDatabase, ids: unknown, versionId: string): string | null {
@@ -372,6 +426,43 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     })).filter((row) => !needle || JSON.stringify(row).toLowerCase().includes(needle));
   });
 
+  app.post("/api/workspaces", async (request, reply) => {
+    const context = contexts.forWrite();
+    const { db, queue, parent } = context;
+    const body = request.body as { slug?: string; description?: string; requirementId?: string; repositories?: Array<{ repositoryId: string; branch: string; fromRef?: string; mode?: RepositoryMode; subpath?: string }> };
+    const slug = String(body.slug || "").trim();
+    const requirementId = typeof body.requirementId === "string" ? body.requirementId.trim() : "";
+    if (body.requirementId !== undefined && typeof body.requirementId !== "string") return reply.code(400).send({ error: "需求关联格式无效" });
+    if (!validateWorkspaceSlug(slug)) return reply.code(400).send({ error: "Workspace slug 无效" });
+    const parsed = parseSelectedRepositories(db, body.repositories);
+    if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
+    if (requirementId) {
+      const bind = requirementBindError(db, requirementId);
+      if (bind) return reply.code(bind.status).send({ error: bind.error });
+      if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.requirementId') = ?").get(requirementId)) return reply.code(409).send({ error: "该需求正在创建 Workspace，请等待完成" });
+    }
+    if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.slug') = ?").get(slug)) return reply.code(409).send({ error: "该 Workspace 正在创建，请等待完成" });
+    if (db.prepare("SELECT id FROM workspaces WHERE slug = ?").get(slug) || fs.existsSync(path.join(parent, "cw-" + slug))) return reply.code(409).send({ error: "该 Workspace 名称已存在，请换一个名称" });
+    const jobId = queue.create("workspace.create", { slug, requirementId: requirementId || undefined }, async (log) => {
+      const result = await createWorkspace({
+        parent, slug, description: String(body.description || ""),
+        repositories: parsed.repositories.map((repo) => ({
+          alias: String(repo.alias), sourcePath: String(repo.path), branch: String(repo.branch),
+          fromBranch: String(repo.fromRef || ""), mode: String(repo.mode || "worktree") as RepositoryMode, subpath: String(repo.subpath || ""),
+        })),
+      }, log);
+      const indexed = context.reindex().workspaces.find((workspace) => workspace.slug === slug);
+      if (!indexed) throw new Error("Workspace 已创建，但重新索引未发现对应文件");
+      if (requirementId) {
+        const bind = requirementBindError(db, requirementId);
+        if (bind) throw new Error(bind.error);
+        db.prepare("UPDATE workspaces SET requirement_id=? WHERE id=?").run(requirementId, indexed.id);
+      }
+      return { ...result, workspaceId: indexed.id };
+    });
+    return reply.code(202).send({ jobId });
+  });
+
   app.get("/api/workspaces/:id", async (request, reply) => {
     const { db } = contexts.current();
     const { id } = request.params as { id: string };
@@ -430,17 +521,24 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.post("/api/repositories", async (request, reply) => {
     const context = contexts.forWrite();
     const { db, parent } = context;
-    const body = request.body as { alias?: string; path?: string; subpath?: string };
-    if (!body.alias || !/^[A-Za-z0-9._-]+$/.test(body.alias) || !body.path || !path.isAbsolute(body.path)) {
-      return reply.code(400).send({ error: "仓库别名或路径无效" });
-    }
-    const settings = loadWorkbenchSettings(settingsFile, parent);
+    const parsed = parseRepositoryWrite(request.body as { alias?: string; path?: string; subpath?: string; remoteUrl?: string; reviewEnabled?: boolean });
+    if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
+    const { alias, localPath, subpath, remoteUrl, reviewEnabled } = parsed;
+    if (db.prepare("SELECT id FROM jobs WHERE state IN ('pending','running') LIMIT 1").get()) return reply.code(409).send({ error: "工作台有任务运行中，请完成后新增仓库" });
     const catalog = loadCatalog(db, parent);
-    if (catalog.repos.some((repo) => repo.alias === body.alias)) return reply.code(409).send({ error: "仓库别名已存在" });
-    catalog.repos.push({ alias: body.alias, path: path.resolve(body.path), subpath: body.subpath ?? "", lastFormBranch: "", lastFromMode: "worktree" });
-    saveCatalog(db, catalog);
-    context.reindex();
-    return reply.code(201).send(db.prepare("SELECT * FROM repositories WHERE alias = ?").get(body.alias));
+    if (catalog.repos.some((repo) => repo.alias === alias) || db.prepare("SELECT id FROM repositories WHERE alias=?").get(alias)) return reply.code(409).send({ error: "仓库别名已存在" });
+    const original = structuredClone(catalog);
+    try {
+      if (localPath) {
+        catalog.repos.push({ alias, path: path.resolve(localPath), subpath, lastFormBranch: "", lastFromMode: "worktree" });
+        saveCatalog(db, catalog);
+        context.reindex();
+        db.prepare("UPDATE repositories SET remote_url=?,review_enabled=?,updated_at=? WHERE alias=?").run(remoteUrl || null, reviewEnabled, now(), alias);
+      } else {
+        db.prepare("INSERT INTO repositories(id, alias, canonical_path, subpath, remote_url, source_hash, review_enabled, updated_at) VALUES (?, ?, '', ?, ?, 'manual', ?, ?)").run(randomUUID(), alias, subpath, remoteUrl, reviewEnabled, now());
+      }
+    } catch { if (localPath) saveCatalog(db, original); return reply.code(500).send({ error: "保存失败，已恢复仓库目录配置" }); }
+    return reply.code(201).send(db.prepare("SELECT id,alias,canonical_path AS path,subpath,remote_url AS remoteUrl,review_enabled AS reviewEnabled FROM repositories WHERE alias=?").get(alias));
   });
 
   app.patch("/api/repositories/:id", async (request, reply) => {
@@ -454,14 +552,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (body.reviewEnabled !== undefined && typeof body.reviewEnabled !== "boolean") return reply.code(400).send({ error: "审查开关格式无效" });
     const localPath = body.path.trim(), subpath = body.subpath.trim(), remoteUrl = (body.remoteUrl ?? row.remote_url ?? "").trim();
     if (!localPath && !remoteUrl) return reply.code(400).send({ error: "请配置本地路径或远程仓库地址" });
-    if (remoteUrl) {
-      let validRemote = false;
-      if (!/[\s\x00-\x1f\x7f]/.test(remoteUrl)) {
-        if (/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+:[^/].+/.test(remoteUrl) && !remoteUrl.includes("::")) validRemote = true;
-        else try { const url = new URL(remoteUrl); validRemote = ["https:", "ssh:"].includes(url.protocol) && Boolean(url.hostname) && url.pathname.length > 1 && !url.password && !url.search && !url.hash && (url.protocol === "ssh:" || !url.username); } catch {}
-      }
-      if (!validRemote) return reply.code(400).send({ error: "请填写 HTTPS 或 SSH 仓库地址，不要在地址中包含密码或令牌" });
-    }
+    if (!parseRemoteUrl(remoteUrl)) return reply.code(400).send({ error: "请填写 HTTPS 或 SSH 仓库地址，不要在地址中包含密码或令牌" });
     if ((localPath && !path.isAbsolute(localPath)) || path.isAbsolute(subpath) || subpath.split(/[\\/]/).includes("..")) return reply.code(400).send({ error: "请填写绝对本地路径和有效相对子目录" });
     if (localPath) try { if (!fs.statSync(localPath).isDirectory()) throw new Error(); } catch { return reply.code(400).send({ error: "本地仓库路径不存在或不是目录" }); }
     if (db.prepare("SELECT id FROM jobs WHERE state IN ('pending','running') LIMIT 1").get()) return reply.code(409).send({ error: "工作台有任务运行中，请完成后修改仓库配置" });
@@ -632,6 +723,25 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       return reply.code(409).send({ error: error instanceof Error ? error.message : String(error) });
     }
     return requirementDetail(db, id);
+  });
+
+  app.delete("/api/requirements/:id", async (request, reply) => {
+    const { db } = contexts.forWrite();
+    const { id } = request.params as { id: string };
+    const requirement = db.prepare("SELECT id, key FROM requirements WHERE id = ?").get(id) as { id: string; key: string } | undefined;
+    if (!requirement) return reply.code(404).send({ error: "需求不存在" });
+    if ((request.body as { confirmation?: string } | null)?.confirmation !== requirement.key) {
+      return reply.code(400).send({ error: "请输入完整需求编号确认删除" });
+    }
+    const published = publishedRequirementVersion(db, id);
+    if (published) return reply.code(409).send({ error: "已发布批次 " + published.name + " 不能删除需求" });
+    if (busyRequirementJob(db, id)) return reply.code(409).send({ error: "请等待后台任务结束后再删除" });
+    const localWorkspace = db.prepare("SELECT id FROM workspaces WHERE requirement_id = ? AND kind = 'local'").get(id) as { id: string } | undefined;
+    db.transaction(() => {
+      db.prepare("DELETE FROM workspaces WHERE requirement_id = ? AND kind = 'virtual'").run(id);
+      db.prepare("DELETE FROM requirements WHERE id = ?").run(id);
+    })();
+    return { deleted: true, workspaceRetained: Boolean(localWorkspace) };
   });
 
   app.post("/api/requirements/:id/virtual-workspace", async (request, reply) => {
@@ -870,7 +980,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.post("/api/launches", async (request, reply) => {
     const { db, parent } = contexts.forWrite();
     const body = request.body as { workspaceId?: string; mountIndex?: number; ide?: Ide; agent?: Agent };
-    if (!body.workspaceId || !["vscode", "cursor", "idea", "codex", "claude", "opencode", "codex-cli", "cursor-cli", "opencode-cli", "claudecode-cli"].includes(String(body.ide)) || !["none", "claude", "codex"].includes(String(body.agent))) {
+    if (!body.workspaceId || !["vscode", "cursor", "cursor-agent", "idea", "codex", "claude", "opencode", "codex-cli", "cursor-cli", "opencode-cli", "claudecode-cli"].includes(String(body.ide)) || !["none", "claude", "codex"].includes(String(body.agent))) {
       return reply.code(400).send({ error: "启动参数无效" });
     }
     if (body.agent !== "none") return reply.code(400).send({ error: "请直接选择独立工具打开项目", code: "AGENT_COMPANION_REMOVED" });
@@ -883,7 +993,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       if (!mount?.folder_path || !path.isAbsolute(mount.folder_path) || !fs.existsSync(mount.folder_path)) return reply.code(404).send({ error: "挂载仓库的本地目录不存在" });
       try {
         const settings = loadWorkbenchSettings(settingsFile, parent);
-        const toolKey = ({ "codex-cli": "codex", "cursor-cli": "cursorCli", "opencode-cli": "opencode", "claudecode-cli": "claude" } as Record<string, keyof typeof settings.tools>)[body.ide!] || body.ide as keyof typeof settings.tools;
+        const toolKey = ({ "codex-cli": "codex", "cursor-cli": "cursorCli", "cursor-agent": "cursor", "opencode-cli": "opencode", "claudecode-cli": "claude" } as Record<string, keyof typeof settings.tools>)[body.ide!] || body.ide as keyof typeof settings.tools;
         await launchIde(mount.folder_path, body.ide!, settings.tools[toolKey], "directory");
         return reply.code(202).send({ opened: true, ide: body.ide });
       } catch (error) {
@@ -894,7 +1004,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       if (body.agent !== "none") return reply.code(400).send({ error: "独立工具直接打开项目，不需要额外 Agent" });
       try {
         const settings = loadWorkbenchSettings(settingsFile, parent);
-        const toolKey = ({ "codex-cli": "codex", "cursor-cli": "cursorCli", "opencode-cli": "opencode", "claudecode-cli": "claude" } as Record<string, keyof typeof settings.tools>)[body.ide!] || body.ide as keyof typeof settings.tools;
+        const toolKey = ({ "codex-cli": "codex", "cursor-cli": "cursorCli", "cursor-agent": "cursor", "opencode-cli": "opencode", "claudecode-cli": "claude" } as Record<string, keyof typeof settings.tools>)[body.ide!] || body.ide as keyof typeof settings.tools;
         await launchIde(String(workspace.workspace_file), body.ide!, settings.tools[toolKey]);
         return reply.code(202).send({ opened: true, ide: body.ide });
       } catch (error) {

@@ -99,6 +99,46 @@ test("repository POST persists only to the active custom catalog", async () => {
   await app.close();
 });
 
+test("repository POST accepts a remote URL without a local path", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-settings-remote-only-post-"));
+  const parent = path.join(root, "managed");
+  const settingsFile = path.join(root, "settings.json");
+  fs.mkdirSync(parent);
+  fs.writeFileSync(settingsFile, `${JSON.stringify(settingsPayload(parent), null, 2)}\n`);
+  const app = await buildServer({ parent, projectRoot, settingsFile, auth: false, watch: false });
+
+  const missing = await app.inject({
+    method: "POST",
+    url: "/api/repositories",
+    payload: { alias: "ms-price" },
+  });
+  assert.equal(missing.statusCode, 400, missing.body);
+
+  const created = await app.inject({
+    method: "POST",
+    url: "/api/repositories",
+    payload: { alias: "ms-price", remoteUrl: "https://e.coding.net/baiguokeji/GDSPYDIEP/ms-price.git" },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const body = created.json();
+  assert.equal(body.alias, "ms-price");
+  assert.equal(body.path, "");
+  assert.equal(body.remoteUrl, "https://e.coding.net/baiguokeji/GDSPYDIEP/ms-price.git");
+  assert.equal(body.reviewEnabled, 1);
+
+  const listed = (await app.inject({ method: "GET", url: "/api/repositories" })).json();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].remoteUrl, body.remoteUrl);
+
+  const duplicate = await app.inject({
+    method: "POST",
+    url: "/api/repositories",
+    payload: { alias: "ms-price", remoteUrl: "https://e.coding.net/baiguokeji/GDSPYDIEP/ms-price.git" },
+  });
+  assert.equal(duplicate.statusCode, 409, duplicate.body);
+  await app.close();
+});
+
 test("repository PATCH persists only to the active custom catalog", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-settings-custom-catalog-patch-"));
   const parent = path.join(root, "managed");
