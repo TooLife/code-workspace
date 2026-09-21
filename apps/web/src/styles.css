@@ -131,10 +131,10 @@ dd.path { overflow-wrap: anywhere; font: 11px/1.6 "DM Mono", monospace; }
 .audit.FAIL { color: var(--red); background: #fce9eb; }
 .version-card h2 { margin-top: 32px; font-size: 24px; }
 .repository-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.repository-card { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; min-height: 118px; padding: 20px; transition: .18s; }
-.repository-card h2 { margin: 0 0 4px; }
-.repository-card p { max-width: 580px; }
-.repository-card code { display: inline-block; margin-top: 9px; }
+.repository-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; min-height: 118px; padding: 20px; overflow: hidden; transition: .18s; }
+.repository-card > div { min-width: 0; }
+.repository-card h2 { margin: 0 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repository-card code { display: block; margin-top: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo-cloud { display: flex; flex-wrap: wrap; gap: 8px; }
 .repo-cloud a { padding: 8px 10px; }
 .prose p { color: #445067; white-space: pre-wrap; line-height: 1.75; }

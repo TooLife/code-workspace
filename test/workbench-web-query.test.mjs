@@ -40,6 +40,13 @@ test("requirement detail exposes a confirmation delete dialog", () => {
   assert.match(source, /已发布批次 \{published.name\} 不能删除需求/);
 });
 
+test("repository card git address truncates inside the card", () => {
+  const styles = fs.readFileSync(path.join(root, "apps", "web", "src", "styles.css"), "utf8");
+  assert.match(styles, /\.repository-card \{[^}]*grid-template-columns: auto minmax\(0, 1fr\) auto/);
+  assert.match(styles, /\.repository-card > div \{ min-width: 0;/);
+  assert.doesNotMatch(styles, /\.repository-card p \{ max-width: 580px; \}/);
+});
+
 test("workspace create job logs stay collapsed inside the workspace card", () => {
   const source = fs.readFileSync(path.join(root, "apps", "web", "src", "App.tsx"), "utf8");
   const styles = fs.readFileSync(path.join(root, "apps", "web", "src", "styles.css"), "utf8");
