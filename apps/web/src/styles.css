@@ -475,6 +475,8 @@ legend { padding: 0 6px; color: #687388; font-size: 11px; }
 .we-picker-meta { display: flex; align-items: center; gap: 10px; }
 .we-recognize-toggle { min-height: 0; height: auto; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--blue); font-size: 12px; font-weight: 600; }
 .we-recognize-toggle:hover { border: 0; text-decoration: underline; }
+.dialog-overlay.we-nested-overlay { z-index: 40; }
+.dialog-content.we-nested-dialog { z-index: 41; }
 .dialog-overlay.we-recognize-overlay { z-index: 40; }
 .dialog-content.we-recognize-dialog { z-index: 41; width: min(520px, calc(100vw - 32px)); padding: 18px 20px 16px; }
 .we-recognize-dialog h2 { margin: 0 0 4px; font-size: 16px; }
