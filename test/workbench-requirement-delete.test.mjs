@@ -50,7 +50,8 @@ test("deletes a requirement after key confirmation, unlinks unpublished versions
 test("deletes virtual workspace records with the requirement", async () => {
   await withApp(async (app) => {
     const req = (await app.inject({ method: "POST", url: "/api/requirements", payload: { key: "REQ-DEL-VIRT", title: "Virtual delete" } })).json();
-    const created = await app.inject({ method: "POST", url: "/api/requirements/" + req.id + "/virtual-workspace", payload: { name: "virt-del", repositories: [{ alias: "demo-repo", branch: "main" }] } });
+    const repo = (await app.inject({ method: "POST", url: "/api/repositories", payload: { alias: "demo-repo", remoteUrl: "https://example.com/demo-repo.git" } })).json();
+    const created = await app.inject({ method: "POST", url: "/api/requirements/" + req.id + "/virtual-workspace", payload: { name: "virt-del", repositories: [{ repositoryId: repo.id, branch: "main" }] } });
     assert.equal(created.statusCode, 201, created.body);
     const workspaceId = created.json().workspace.id;
     const result = await app.inject({ method: "DELETE", url: "/api/requirements/" + req.id, payload: { confirmation: "REQ-DEL-VIRT" } });

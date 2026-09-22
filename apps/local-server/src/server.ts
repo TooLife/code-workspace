@@ -749,36 +749,33 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = request.params as { id: string };
     const requirement = requirementDetail(db, id);
     if (!requirement) return reply.code(404).send({ error: "需求不存在" });
-    const body = request.body as { name?: string; repositories?: Array<{ alias?: string; repositoryId?: string; branch?: string }> };
+    const body = request.body as { name?: string; description?: string; repositories?: Array<{ repositoryId?: string; branch?: string; mode?: string }> };
     if (!body?.name?.trim() || body.name.length > 160 || !Array.isArray(body.repositories) || !body.repositories.length || body.repositories.length > 100) return reply.code(400).send({ error: "请填写名称并选择 1 至 100 个仓库分支" });
+    if (body.description !== undefined && typeof body.description !== "string") return reply.code(400).send({ error: "Workspace 描述格式无效" });
     const linked = db.prepare("SELECT id, kind FROM workspaces WHERE requirement_id = ?").get(id) as { id: string; kind: string } | undefined;
     if (linked && linked.kind !== "virtual") return reply.code(409).send({ error: "需求已关联本地 Workspace，不能覆盖" });
     if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.requirementId') = ?").get(id)) return reply.code(409).send({ error: "Workspace 正在创建，请等待完成" });
-    const rows: Array<{ repositoryId?: string; alias: string; branch: string }> = [];
+    const rows: Array<{ repositoryId: string; alias: string; branch: string; mode: string }> = [];
     const seen = new Set<string>();
     for (const row of body.repositories) {
       const registered = row?.repositoryId ? db.prepare("SELECT id, alias FROM repositories WHERE id = ?").get(row.repositoryId) as { id: string; alias: string } | undefined : undefined;
-      const alias = registered?.alias || row?.alias?.trim() || "";
       const branch = row?.branch?.trim() || "";
-      if ((row?.repositoryId && !registered) || !/^[A-Za-z0-9._-]+$/.test(alias) || !validGitRef(branch)) return reply.code(400).send({ error: "仓库名称或分支无效" });
-      const key = alias + "\0" + branch;
+      const mode = row?.mode === "checkout" ? "checkout" : row?.mode && row.mode !== "worktree" ? "" : "worktree";
+      if (!registered || !/^[A-Za-z0-9._-]+$/.test(registered.alias) || !validGitRef(branch) || !mode) return reply.code(400).send({ error: "请从已有仓库中选择并填写有效分支" });
+      const key = registered.id + "\0" + branch;
       if (seen.has(key)) continue;
-      seen.add(key); rows.push({ repositoryId: registered?.id, alias, branch });
+      seen.add(key); rows.push({ repositoryId: registered.id, alias: registered.alias, branch, mode });
     }
     if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.requirementId') = ?").get(id)) return reply.code(409).send({ error: "Workspace 正在加载到本地，请等待完成后编辑" });
     const workspaceId = linked?.id || randomUUID();
     db.transaction(() => {
       const timestamp = now();
-      db.prepare("INSERT INTO workspaces(id, slug, workspace_file, description, mtime, requirement_id, snapshot_json, updated_at, kind) VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 'virtual') ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, mtime=excluded.mtime, updated_at=excluded.updated_at")
-        .run(workspaceId, body.name!.trim(), 'virtual:' + workspaceId, requirement.title, Date.now(), id, timestamp);
+      const description = typeof body.description === "string" ? body.description : requirement.title;
+      db.prepare("INSERT INTO workspaces(id, slug, workspace_file, description, mtime, requirement_id, snapshot_json, updated_at, kind) VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 'virtual') ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, description=excluded.description, mtime=excluded.mtime, updated_at=excluded.updated_at")
+        .run(workspaceId, body.name!.trim(), 'virtual:' + workspaceId, description, Date.now(), id, timestamp);
       db.prepare("DELETE FROM workspace_repositories WHERE workspace_id = ?").run(workspaceId);
       rows.forEach((row, index) => {
-        let repositoryId = row.repositoryId || (db.prepare("SELECT id FROM repositories WHERE alias = ?").get(row.alias) as { id: string } | undefined)?.id;
-        if (!repositoryId) {
-          repositoryId = randomUUID();
-          db.prepare("INSERT INTO repositories(id, alias, canonical_path, subpath, source_hash, updated_at) VALUES (?, ?, '', '', 'virtual', ?)").run(repositoryId, row.alias, timestamp);
-        }
-        db.prepare("INSERT INTO workspace_repositories(workspace_id, repository_id, mount_alias, folder_path, branch, from_ref, mode, path_exists, sort_order) VALUES (?, ?, ?, '', ?, '', 'worktree', 0, ?)").run(workspaceId, repositoryId, row.alias, row.branch, index);
+        db.prepare("INSERT INTO workspace_repositories(workspace_id, repository_id, mount_alias, folder_path, branch, from_ref, mode, path_exists, sort_order) VALUES (?, ?, ?, '', ?, '', ?, 0, ?)").run(workspaceId, row.repositoryId, row.alias, row.branch, row.mode, index);
       });
       db.prepare("UPDATE requirements SET updated_at = ? WHERE id = ?").run(timestamp, id);
     })();
