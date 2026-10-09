@@ -24,7 +24,9 @@ test('virtual workspaces preserve database bindings across indexing and restart 
     assert.equal(ws.kind, 'virtual'); assert.equal(ws.filePath, ''); assert.equal(ws.repositories.length, 2);
     assert.deepEqual(fs.readdirSync(parent), beforeFiles);
     app.workbench.contexts.current().reindex();
-    assert.equal((await request('GET', '/requirements')).json()[0].repositoryCount, 2);
+    const listed = (await request('GET', '/requirements')).json()[0];
+    assert.equal(listed.repositoryCount, 2);
+    assert.deepEqual(listed.workspaceRepositories, ['dayhandle-ms', 'supply-goods-ms']);
     assert.equal((await request('POST', '/launches', { workspaceId: ws.id, ide: 'vscode', agent: 'none' })).statusCode, 409);
     const plan = { operation: 'create', releaseDate: '2026-12-01', requirementIds: [req.id] };
     const preview = await request('POST', '/release-plans/preview', plan);
@@ -38,7 +40,9 @@ test('virtual workspaces preserve database bindings across indexing and restart 
     assert.equal(repo.requirements[0].id, req.id);
     const update = await request('POST', '/requirements/' + req.id + '/virtual-workspace', { ...body, repositories: [body.repositories[0], { ...body.repositories[0], branch: 'feature/second' }] });
     assert.equal(update.statusCode, 200); assert.equal(update.json().workspace.id, ws.id);
-    assert.equal((await request('GET', '/requirements')).json()[0].repositoryCount, 1);
+    const updatedList = (await request('GET', '/requirements')).json()[0];
+    assert.equal(updatedList.repositoryCount, 1);
+    assert.deepEqual(updatedList.workspaceRepositories, ['dayhandle-ms']);
     assert.deepEqual((await request('GET', '/versions/' + version.id)).json().repositories[0].branches, ['feature/second', 'prod_zhh_20260904']);
     await app.close(); app = await buildServer(options);
     assert.equal((await request('GET', '/workspaces/' + ws.id)).json().kind, 'virtual');

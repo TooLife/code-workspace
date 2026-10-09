@@ -71,6 +71,8 @@ main { max-width: 1480px; margin: 0 auto; padding: 44px 40px 72px; }
 
 .page-heading, .detail-hero { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .page-heading { margin-bottom: 18px; }
+.requirement-list-page > .page-heading > .search { flex: 1; width: auto; min-width: 0; height: var(--action-height); border-radius: 10px; box-shadow: none; font-size: 13px; }
+.requirement-list-page > .page-heading > .search input { width: 0; }
 .repository-list-page > .page-heading { align-items: center; }
 .page-heading h1, .detail-hero h1 { margin: 5px 0 6px; font-size: clamp(32px, 4vw, 50px); line-height: 1.05; letter-spacing: -.055em; }
 .page-heading p, .detail-hero p { margin: 0; color: var(--muted); line-height: 1.6; }
@@ -231,6 +233,7 @@ legend { padding: 0 6px; color: #687388; font-size: 11px; }
   .workspace-grid, .version-grid, .repository-grid { grid-template-columns: 1fr; }
   .workspace-card { min-height: 220px; }
   .page-heading, .detail-hero { align-items: stretch; flex-direction: column; }
+  .requirement-list-page > .page-heading > .search { flex-basis: 100%; }
   .detail-hero { min-height: 0; padding: 25px 22px; }
   .detail-hero h1 { font-size: 34px; }
   .launch-box { justify-content: stretch; }
@@ -430,7 +433,14 @@ legend { padding: 0 6px; color: #687388; font-size: 11px; }
 .workspace-file-section dt { font-size: 11px; color: #8d97a6; margin-top: 15px; }
 .workspace-file-section dd { margin: 7px 0 0; font-size: 12px; color: #637188; }
 .workspace-file-section .workspace-file-path { font: 10px/1.65 'DM Mono', monospace; overflow-wrap: normal; word-break: normal; }
-.workspace-unlinked p, .workspace-repositories-empty { color: var(--muted); font-size: 12px; }
+.workspace-unlinked p, .workspace-repositories-empty, .workspace-session-empty { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.workspace-session-empty { margin: 14px 0 0; }
+.workspace-sessions { margin: 10px 0 0; display: flex; flex-direction: column; gap: 2px; }
+.workspace-sessions > button.workspace-session { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-height: 0; height: auto; margin: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: inherit; font-weight: 400; text-align: left; line-height: 1.4; transition: background .14s ease, box-shadow .14s ease; }
+.workspace-sessions > button.workspace-session:hover, .workspace-sessions > button.workspace-session:focus-visible { background: var(--blue-soft); border-color: transparent; box-shadow: inset 0 0 0 1px #d3e2fb; }
+.workspace-sessions > button.workspace-session > span:last-child { min-width: 0; }
+.workspace-sessions strong { display: block; font-size: 12px; font-weight: 600; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-sessions small { display: block; margin-top: 3px; color: #8d97a6; font-size: 10px; }
 .workspace-repositories-empty { padding: 24px 20px; }
 .open-control { position: relative; flex-shrink: 0; }
 .open-split { display: inline-flex; align-items: stretch; background: #fff; border: 1px solid #d8dfe8; border-radius: 10px; box-shadow: 0 2px 4px #18243b05; }

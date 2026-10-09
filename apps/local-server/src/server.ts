@@ -11,7 +11,9 @@ import { registerWorkspaceDeletion } from "./workspace-delete.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { agentSessionTarget, listAgentSessions, openAgentSession, type AgentSessionRecord } from "./agent-sessions.ts";
 import Fastify, { type FastifyInstance } from "fastify";
 import cookie from "@fastify/cookie";
 import fastifyStatic from "@fastify/static";
@@ -152,6 +154,14 @@ function requirementDetail(db: WorkbenchDatabase, id: string): JsonObject | unde
       repositories: workspaceRepositories(db, String(workspace.id)),
     } : null,
   };
+}
+
+function workspaceAgentSessions(db: WorkbenchDatabase, id: string): { linked: boolean; sessions: AgentSessionRecord[] } | { error: { status: number; body: { error: string } } } {
+  const row = db.prepare("SELECT kind, workspace_file FROM workspaces WHERE id = ?").get(id) as { kind: string; workspace_file: string } | undefined;
+  if (!row) return { error: { status: 404, body: { error: "Workspace 不存在" } } };
+  if (row.kind === "virtual" || !row.workspace_file) return { linked: false, sessions: [] };
+  const mounts = db.prepare("SELECT folder_path FROM workspace_repositories WHERE workspace_id = ?").all(id) as Array<{ folder_path: string }>;
+  return { linked: true, sessions: listAgentSessions(os.homedir(), { containerDir: path.dirname(row.workspace_file), workspaceFile: row.workspace_file, mountPaths: mounts.map((mount) => mount.folder_path) }) };
 }
 
 function workspaceRepositories(db: WorkbenchDatabase, workspaceId: string): JsonObject[] {
@@ -463,6 +473,34 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return reply.code(202).send({ jobId });
   });
 
+  app.get("/api/workspaces/:id/agent-sessions", async (request, reply) => {
+    const { db } = contexts.current();
+    const { id } = request.params as { id: string };
+    const listed = workspaceAgentSessions(db, id);
+    if ("error" in listed) return reply.code(listed.error.status).send(listed.error.body);
+    return listed;
+  });
+
+  app.post("/api/workspaces/:id/agent-sessions/open", async (request, reply) => {
+    const { db } = contexts.current();
+    const { id } = request.params as { id: string };
+    const body = request.body as { tool?: string; id?: string };
+    const listed = workspaceAgentSessions(db, id);
+    if ("error" in listed) return reply.code(listed.error.status).send(listed.error.body);
+    if (!listed.linked) return reply.code(409).send({ error: "虚拟 Workspace 没有本地目录，不能打开 Agent 会话" });
+    const session = listed.sessions.find((item) => item.tool === body.tool && item.id === body.id);
+    if (!session) return reply.code(404).send({ error: "会话不存在或不属于这个 Workspace" });
+    const target = agentSessionTarget(session);
+    if (!target) return reply.code(400).send({ error: "这个会话不能在应用里打开" });
+    if (process.platform !== "darwin") return reply.code(400).send({ error: "目前只支持在 macOS 上打开 Agent 应用" });
+    try {
+      await openAgentSession(target);
+      return reply.code(202).send({ opened: true, tool: session.tool });
+    } catch (error) {
+      return reply.code(503).send({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
   app.get("/api/workspaces/:id", async (request, reply) => {
     const { db } = contexts.current();
     const { id } = request.params as { id: string };
@@ -591,6 +629,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.get("/api/requirements", async (request) => {
     const { db } = contexts.current();
+    const aliasesByRequirement = new Map<string, string[]>();
+    for (const mount of db.prepare("SELECT w.requirement_id AS requirementId, wr.mount_alias AS alias FROM workspace_repositories wr JOIN workspaces w ON w.id = wr.workspace_id WHERE w.requirement_id IS NOT NULL ORDER BY wr.sort_order, wr.mount_alias").all() as Array<{ requirementId: string; alias: string }>) {
+      const aliases = aliasesByRequirement.get(mount.requirementId) ?? [];
+      if (mount.alias && !aliases.includes(mount.alias)) aliases.push(mount.alias);
+      aliasesByRequirement.set(mount.requirementId, aliases);
+    }
     return db.prepare(`
       SELECT r.id, r.key, r.title, r.content_md AS contentMd, r.updated_at AS updatedAt, r.created_at AS createdAt,
         w.id AS workspaceId, w.slug AS workspaceSlug, w.kind AS workspaceKind,
@@ -599,7 +643,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       FROM requirements r LEFT JOIN workspaces w ON w.requirement_id = r.id
       WHERE r.id NOT IN (SELECT id FROM archived_requirements)
       ORDER BY r.created_at ASC, r.rowid ASC
-    `).all().map((row) => { const requirement = row as JsonObject; return { ...requirement, versions: requirementVersions(db, String(requirement.id)) }; }).sort((a, b) => {
+    `).all().map((row) => { const requirement = row as JsonObject; return { ...requirement, workspaceRepositories: aliasesByRequirement.get(String(requirement.id)) ?? [], versions: requirementVersions(db, String(requirement.id)) }; }).sort((a, b) => {
       const left = a.versions[0];
       const right = b.versions[0];
       if (!left || !right) return left ? -1 : right ? 1 : 0;
