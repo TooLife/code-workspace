@@ -10,12 +10,14 @@ export function archiveState(db: WorkbenchDatabase, kind: "versions" | "requirem
 function impact(db: WorkbenchDatabase, id: string) {
   const version = db.prepare("SELECT id, name, archived_at AS archivedAt FROM versions WHERE id = ?").get(id) as Row | undefined;
   if (!version) return null;
-  const requirements = db.prepare(`SELECT r.id, r.key, r.title, w.id AS workspaceId, w.slug AS workspaceSlug,
+  const requirements = db.prepare(`SELECT r.id, r.key, r.title,
+    (SELECT group_concat(w.slug, '、') FROM workspaces w WHERE w.requirement_id = r.id) AS workspaceSlug,
+    (SELECT group_concat(w.id) FROM workspaces w WHERE w.requirement_id = r.id) AS workspaceIds,
     NOT EXISTS (SELECT 1 FROM version_requirements other JOIN versions v ON v.id = other.version_id
       WHERE other.requirement_id = r.id AND v.id != ? AND v.archived_at IS NULL) AS affected
     FROM version_requirements vr JOIN requirements r ON r.id = vr.requirement_id
-    LEFT JOIN workspaces w ON w.requirement_id = r.id WHERE vr.version_id = ? ORDER BY vr.sort_order, r.key`).all(id, id) as Row[];
-  const ids = new Set([id, ...requirements.flatMap(r => [r.id, r.workspaceId].filter(Boolean))]);
+    WHERE vr.version_id = ? ORDER BY vr.sort_order, r.key`).all(id, id) as Row[];
+  const ids = new Set([id, ...requirements.flatMap(r => [r.id, ...String(r.workspaceIds || "").split(",").filter(Boolean)])]);
   // Include audits of shared versions: those jobs also consume the same requirements.
   for (const row of db.prepare(`SELECT DISTINCT other.version_id AS id FROM version_requirements own
     JOIN version_requirements other ON other.requirement_id = own.requirement_id WHERE own.version_id = ?`).all(id) as Row[]) ids.add(row.id);
@@ -25,9 +27,9 @@ function impact(db: WorkbenchDatabase, id: string) {
   }
   const busyJobs = (db.prepare("SELECT id, kind, input_json FROM jobs WHERE state IN ('pending', 'running')").all() as Row[])
     .filter(job => { try { return refers(JSON.parse(job.input_json)); } catch { return true; } }).map(({ id, kind }) => ({ id, kind }));
-  return { version, requirements: requirements.map(r => ({ ...r, affected: Boolean(r.affected) })), busyJobs,
+  return { version, requirements: requirements.map(({ workspaceIds, ...r }) => ({ ...r, affected: Boolean(r.affected) })), busyJobs,
     requirementCount: requirements.filter(r => r.affected).length,
-    workspaceCount: requirements.filter(r => r.affected && r.workspaceId).length,
+    workspaceCount: requirements.filter(r => r.affected && r.workspaceIds).reduce((sum, r) => sum + String(r.workspaceIds).split(",").filter(Boolean).length, 0),
     retainedCount: requirements.filter(r => !r.affected).length };
 }
 export function registerArchives(app: FastifyInstance, contexts: WorkbenchContextManager) {
@@ -76,13 +78,16 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
       (SELECT COUNT(*) FROM version_requirements vr WHERE vr.version_id = v.id) AS requirementCount,
       (SELECT COUNT(*) FROM version_requirements vr JOIN workspaces w ON w.requirement_id = vr.requirement_id WHERE vr.version_id = v.id) AS workspaceCount
       FROM versions v WHERE v.archived_at IS NOT NULL ORDER BY v.release_date IS NULL, v.release_date DESC, v.name`).all();
-    const requirements = (db.prepare(`SELECT r.id, r.key, r.title, w.id AS workspaceId, w.slug AS workspaceSlug, ar.archived_at AS archivedAt,
+    const requirements = (db.prepare(`SELECT r.id, r.key, r.title, ar.archived_at AS archivedAt,
       (SELECT MAX(v.release_date) FROM version_requirements vr JOIN versions v ON v.id = vr.version_id WHERE vr.requirement_id = r.id) AS releaseDate
-      FROM archived_requirements ar JOIN requirements r ON r.id = ar.id LEFT JOIN workspaces w ON w.requirement_id = r.id
-      ORDER BY releaseDate IS NULL, releaseDate DESC, r.key`).all() as Row[]).map(r => ({ ...r,
-        versions: db.prepare("SELECT v.id, v.name, v.release_date AS releaseDate FROM version_requirements vr JOIN versions v ON v.id = vr.version_id WHERE vr.requirement_id = ? ORDER BY v.release_date DESC, v.name").all(r.id),
-        repositories: db.prepare("SELECT DISTINCT repo.id, repo.alias FROM effective_requirement_repositories er JOIN repositories repo ON repo.id = er.repository_id WHERE er.requirement_id = ? ORDER BY repo.alias").all(r.id),
-      }));
+      FROM archived_requirements ar JOIN requirements r ON r.id = ar.id
+      ORDER BY releaseDate IS NULL, releaseDate DESC, r.key`).all() as Row[]).map(r => {
+        const workspaces = db.prepare("SELECT id, slug FROM workspaces WHERE requirement_id = ? ORDER BY slug").all(r.id) as Array<{ id: string; slug: string }>;
+        return { ...r, workspaces, workspaceId: workspaces[0]?.id || null, workspaceSlug: workspaces.map(workspace => workspace.slug).join("、"),
+          versions: db.prepare("SELECT v.id, v.name, v.release_date AS releaseDate FROM version_requirements vr JOIN versions v ON v.id = vr.version_id WHERE vr.requirement_id = ? ORDER BY v.release_date DESC, v.name").all(r.id),
+          repositories: db.prepare("SELECT DISTINCT repo.id, repo.alias FROM effective_requirement_repositories er JOIN repositories repo ON repo.id = er.repository_id WHERE er.requirement_id = ? ORDER BY repo.alias").all(r.id),
+        };
+      });
     return { versions, requirements };
   });
 }

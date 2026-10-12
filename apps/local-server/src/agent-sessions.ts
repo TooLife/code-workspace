@@ -178,7 +178,10 @@ function listCursorComposers(home: string, scope: SessionScope): AgentSessionRec
     const database = new Database(databaseFile, { readonly: true, fileMustExist: true });
     try {
       const query = database.prepare("SELECT composerId, lastUpdatedAt, value FROM composerHeaders WHERE workspaceId = ? AND isSubagent = 0");
-      return workspaceIds.flatMap((workspaceId) => (query.all(workspaceId) as Array<{ composerId: string; lastUpdatedAt: number; value: string }>).map((row) => composerRecord(row, scope.containerDir)));
+      return workspaceIds.flatMap((workspaceId) => (query.all(workspaceId) as Array<{ composerId: string; lastUpdatedAt: number | null; value: string }>).flatMap((row) => {
+        const session = composerRecord(row, scope.containerDir);
+        return session ? [session] : [];
+      }));
     } finally {
       database.close();
     }
@@ -208,13 +211,16 @@ function fileUriPath(value: string): string {
   try { return decodeURIComponent(new URL(value).pathname); } catch { return ""; }
 }
 
-function composerRecord(row: { composerId: string; lastUpdatedAt: number; value: string }, cwd: string): AgentSessionRecord {
+function composerRecord(row: { composerId: string; lastUpdatedAt: number | null; value: string }, cwd: string): AgentSessionRecord | undefined {
   let title = "";
+  let createdAt = 0;
   try {
-    const parsed = JSON.parse(row.value) as { name?: string; subtitle?: string };
+    const parsed = JSON.parse(row.value) as { name?: string; subtitle?: string; createdAt?: number };
     title = parsed.name || parsed.subtitle || "";
+    createdAt = typeof parsed.createdAt === "number" ? parsed.createdAt : 0;
   } catch { title = ""; }
-  return { id: row.composerId, tool: "cursor", title: clipTitle(title), cwd, updatedAt: isoTime(row.lastUpdatedAt, Date.now()) };
+  if (!row.lastUpdatedAt && !title.trim()) return undefined;
+  return { id: row.composerId, tool: "cursor", title: clipTitle(title), cwd, updatedAt: isoTime(row.lastUpdatedAt || createdAt, 0) };
 }
 
 function listClaudeSessions(home: string, directories: string[]): AgentSessionRecord[] {

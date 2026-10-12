@@ -3,7 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { renumber } from "./release-planning.ts";
 
-const MIGRATIONS = [
+const MIGRATIONS: Array<string | ((db: Database.Database) => void)> = [
   `
   CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -136,7 +136,42 @@ const MIGRATIONS = [
    ALTER TABLE versions ADD COLUMN schedule_order INTEGER NOT NULL DEFAULT 0;
    CREATE TABLE release_numbering (id INTEGER PRIMARY KEY CHECK(id=1), baseline TEXT NOT NULL);
    INSERT INTO release_numbering VALUES (1, 'V1.9.12');`,
+  dropRequirementWorkspaceUnique,
 ];
+
+function dropRequirementWorkspaceUnique(db: Database.Database) {
+  db.exec(`
+    DROP VIEW IF EXISTS archived_workspaces;
+    DROP VIEW IF EXISTS effective_requirement_repositories;
+    CREATE TABLE workspaces_next (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL,
+      workspace_file TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      mtime REAL NOT NULL,
+      requirement_id TEXT REFERENCES requirements(id) ON DELETE SET NULL,
+      snapshot_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'local' CHECK(kind IN ('local', 'virtual'))
+    );
+    INSERT INTO workspaces_next(id, slug, workspace_file, description, mtime, requirement_id, snapshot_json, updated_at, kind)
+      SELECT id, slug, workspace_file, description, mtime, requirement_id, snapshot_json, updated_at, kind FROM workspaces;
+    DROP TABLE workspaces;
+    ALTER TABLE workspaces_next RENAME TO workspaces;
+    CREATE INDEX idx_workspaces_mtime ON workspaces(mtime DESC);
+    CREATE INDEX idx_workspaces_requirement ON workspaces(requirement_id);
+    CREATE VIEW effective_requirement_repositories AS
+      SELECT w.requirement_id, wr.repository_id, wr.branch, wr.from_ref, wr.mode, wr.folder_path
+      FROM workspaces w JOIN workspace_repositories wr ON wr.workspace_id = w.id
+      WHERE w.requirement_id IS NOT NULL
+      UNION ALL
+      SELECT rr.requirement_id, rr.repository_id, rr.branch, rr.from_ref, rr.mode, r.canonical_path
+      FROM requirement_repositories rr JOIN repositories r ON r.id = rr.repository_id
+      WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.requirement_id = rr.requirement_id);
+    CREATE VIEW archived_workspaces AS
+      SELECT w.id, ar.archived_at FROM workspaces w JOIN archived_requirements ar ON ar.id = w.requirement_id;
+  `);
+}
 
 export type WorkbenchDatabase = Database.Database;
 
@@ -156,14 +191,23 @@ export function openDatabase(dataDirectory: string): WorkbenchDatabase {
     fs.mkdirSync(backupDirectory, { recursive: true });
     db.prepare("VACUUM INTO ?").run(path.join(backupDirectory, "before-migration-" + Date.now() + ".sqlite"));
   }
-  MIGRATIONS.forEach((sql, index) => {
+  MIGRATIONS.forEach((migration, index) => {
     const version = index + 1;
     const exists = db.prepare("SELECT 1 FROM schema_migrations WHERE version = ?").get(version);
-    if (!exists) db.transaction(() => {
-      db.exec(sql);
+    if (exists) return;
+    const apply = () => {
+      if (typeof migration === "function") migration(db);
+      else db.exec(migration);
+      const issues = db.pragma("foreign_key_check");
+      if (Array.isArray(issues) && issues.length) throw new Error("迁移后外键检查失败");
       db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)")
         .run(version, new Date().toISOString());
-    })();
+    };
+    if (typeof migration === "function") {
+      db.pragma("foreign_keys = OFF");
+      try { db.transaction(apply)(); }
+      finally { db.pragma("foreign_keys = ON"); }
+    } else db.transaction(apply)();
   });
   db.prepare("UPDATE jobs SET state = 'interrupted', finished_at = ? WHERE state IN ('pending', 'running')")
     .run(new Date().toISOString());

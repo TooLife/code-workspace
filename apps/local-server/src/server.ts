@@ -6,6 +6,7 @@ import { registerAiSettings } from "./ai-settings.ts";
 import { registerRequirementScheduling } from "./requirement-schedule.ts";
 import { registerVersionSplitting } from "./version-split.ts";
 import { archiveState, registerArchives } from "./archive.ts";
+import { ensureRepositorySource } from "./repository-source.ts";
 import { registerWorkspaceEditing } from "./workspace-edit.ts";
 import { registerWorkspaceDeletion } from "./workspace-delete.ts";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -90,13 +91,13 @@ function parseSelectedRepositories(db: WorkbenchDatabase, selected: Array<{ repo
   if (!Array.isArray(selected) || !selected.length || new Set(selected.map((row) => row.repositoryId)).size !== selected.length) return { error: "仓库选择无效或重复" };
   const repositories: Array<JsonObject> = [];
   for (const item of selected) {
-    const repo = db.prepare("SELECT id, alias, canonical_path AS path FROM repositories WHERE id = ?").get(item.repositoryId ?? "") as JsonObject | undefined;
+    const repo = db.prepare("SELECT id, alias, canonical_path AS path, remote_url AS remoteUrl FROM repositories WHERE id = ?").get(item.repositoryId ?? "") as JsonObject | undefined;
     const mode = item.mode ?? "worktree";
     const branch = (item.branch || (mode === "checkout" ? item.fromRef : "") || "").trim();
     const fromRef = (item.fromRef || "").trim();
     const subpath = (item.subpath || "").trim();
     if (!repo || !validGitRef(branch) || (fromRef && !validGitRef(fromRef)) || !["worktree", "checkout"].includes(mode) || subpath.split(/[\\/]/).includes("..") || path.isAbsolute(subpath) || path.win32.isAbsolute(subpath) || subpath.includes("\0")) return { error: "请选择有效仓库、分支、From 和相对 Subpath" };
-    if (!repo.path || !fs.existsSync(String(repo.path))) return { error: "部分仓库没有有效的本地来源，请先在仓库管理中配置路径" };
+    if ((!repo.path || !fs.existsSync(String(repo.path))) && !String(repo.remoteUrl || "").trim()) return { error: "部分仓库没有本地来源，也没有远程地址" };
     repositories.push({ ...repo, repositoryId: item.repositoryId, branch, fromRef, mode, subpath });
   }
   return { repositories };
@@ -105,14 +106,39 @@ function parseSelectedRepositories(db: WorkbenchDatabase, selected: Array<{ repo
 function requirementBindError(db: WorkbenchDatabase, requirementId: string) {
   if (!db.prepare("SELECT id FROM requirements WHERE id=?").get(requirementId)) return { status: 404, error: "需求不存在" };
   if (archiveState(db, "requirements", requirementId)) return { status: 409, error: "已归档需求不能关联" };
-  if (db.prepare("SELECT id FROM workspaces WHERE requirement_id=?").get(requirementId)) return { status: 409, error: "该需求已关联 Workspace" };
+}
+
+function requirementWorkspaceList(db: WorkbenchDatabase, requirementId: string) {
+  return (db.prepare("SELECT * FROM workspaces WHERE requirement_id = ? ORDER BY kind = 'virtual', slug").all(requirementId) as JsonObject[]).map((workspace) => ({
+    id: workspace.id,
+    archivedAt: archiveState(db, "workspaces", String(workspace.id)),
+    slug: workspace.slug,
+    description: String(workspace.description || ""),
+    filePath: workspace.kind === "virtual" ? "" : workspace.workspace_file,
+    kind: workspace.kind,
+    repositories: workspaceRepositories(db, String(workspace.id)),
+  }));
+}
+
+function attachRequirementWorkspaces<T extends JsonObject>(db: WorkbenchDatabase, rows: T[]) {
+  const grouped = new Map<string, Array<{ id: string; slug: string; kind: string }>>();
+  for (const link of db.prepare("SELECT id, requirement_id AS requirementId, slug, kind FROM workspaces WHERE requirement_id IS NOT NULL ORDER BY kind = 'virtual', slug").all() as Array<{ id: string; requirementId: string; slug: string; kind: string }>) {
+    const links = grouped.get(link.requirementId) ?? [];
+    links.push({ id: link.id, slug: link.slug, kind: link.kind });
+    grouped.set(link.requirementId, links);
+  }
+  return rows.map((row) => {
+    const workspaces = grouped.get(String(row.id)) ?? [];
+    const primary = workspaces.find((item) => item.kind === "local") || workspaces[0];
+    return { ...row, workspaces, workspaceId: primary?.id ?? null, workspaceSlug: workspaces.map((item) => item.slug).join("、"), workspaceKind: primary?.kind ?? null };
+  });
 }
 
 function requirementDetail(db: WorkbenchDatabase, id: string): JsonObject | undefined {
   const requirement = db.prepare("SELECT * FROM requirements WHERE id = ?").get(id) as JsonObject | undefined;
   if (!requirement) return undefined;
   const repositories = db.prepare(`
-    SELECT rr.*, r.alias, r.canonical_path AS path
+    SELECT rr.*, r.alias, r.canonical_path AS path, r.remote_url AS remoteUrl
     FROM requirement_repositories rr
     JOIN repositories r ON r.id = rr.repository_id
     WHERE rr.requirement_id = ? ORDER BY r.alias
@@ -120,7 +146,7 @@ function requirementDetail(db: WorkbenchDatabase, id: string): JsonObject | unde
   const acceptanceItems = db.prepare(
     "SELECT * FROM acceptance_items WHERE requirement_id = ? ORDER BY sort_order, id",
   ).all(id) as JsonObject[];
-  const workspace = db.prepare("SELECT * FROM workspaces WHERE requirement_id = ?").get(id) as JsonObject | undefined;
+  const workspaces = requirementWorkspaceList(db, id);
   return {
     id: requirement.id,
     archivedAt: archiveState(db, "requirements", id),
@@ -134,6 +160,7 @@ function requirementDetail(db: WorkbenchDatabase, id: string): JsonObject | unde
       repositoryId: repo.repository_id,
       alias: repo.alias,
       path: repo.path,
+      remoteUrl: repo.remoteUrl,
       branch: repo.branch,
       fromRef: repo.from_ref,
       mode: repo.mode,
@@ -145,14 +172,8 @@ function requirementDetail(db: WorkbenchDatabase, id: string): JsonObject | unde
       checkedAt: item.checked_at,
       checkedBy: item.checked_by,
     })),
-    workspace: workspace ? {
-      id: workspace.id,
-      archivedAt: archiveState(db, "workspaces", String(workspace.id)),
-      slug: workspace.slug,
-      filePath: workspace.kind === "virtual" ? "" : workspace.workspace_file,
-      kind: workspace.kind,
-      repositories: workspaceRepositories(db, String(workspace.id)),
-    } : null,
+    workspaces,
+    workspace: workspaces[0] ?? null,
   };
 }
 
@@ -454,10 +475,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.slug') = ?").get(slug)) return reply.code(409).send({ error: "该 Workspace 正在创建，请等待完成" });
     if (db.prepare("SELECT id FROM workspaces WHERE slug = ?").get(slug) || fs.existsSync(path.join(parent, "cw-" + slug))) return reply.code(409).send({ error: "该 Workspace 名称已存在，请换一个名称" });
     const jobId = queue.create("workspace.create", { slug, requirementId: requirementId || undefined }, async (log) => {
+      const repositories = [];
+      for (const repo of parsed.repositories) repositories.push({ ...repo, sourcePath: await ensureRepositorySource(parent, { id: String(repo.id), alias: String(repo.alias), path: String(repo.path || ""), remoteUrl: String(repo.remoteUrl || "") }, log) });
       const result = await createWorkspace({
         parent, slug, description: String(body.description || ""),
-        repositories: parsed.repositories.map((repo) => ({
-          alias: String(repo.alias), sourcePath: String(repo.path), branch: String(repo.branch),
+        repositories: repositories.map((repo) => ({
+          alias: String(repo.alias), sourcePath: String(repo.sourcePath), branch: String(repo.branch),
           fromBranch: String(repo.fromRef || ""), mode: String(repo.mode || "worktree") as RepositoryMode, subpath: String(repo.subpath || ""),
         })),
       }, log);
@@ -635,15 +658,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       if (mount.alias && !aliases.includes(mount.alias)) aliases.push(mount.alias);
       aliasesByRequirement.set(mount.requirementId, aliases);
     }
-    return db.prepare(`
+    return attachRequirementWorkspaces(db, db.prepare(`
       SELECT r.id, r.key, r.title, r.content_md AS contentMd, r.updated_at AS updatedAt, r.created_at AS createdAt,
-        w.id AS workspaceId, w.slug AS workspaceSlug, w.kind AS workspaceKind,
         (SELECT COUNT(DISTINCT er.repository_id) FROM effective_requirement_repositories er WHERE er.requirement_id = r.id) AS repositoryCount,
         (SELECT COUNT(*) FROM acceptance_items ai WHERE ai.requirement_id = r.id) AS acceptanceCount
-      FROM requirements r LEFT JOIN workspaces w ON w.requirement_id = r.id
+      FROM requirements r
       WHERE r.id NOT IN (SELECT id FROM archived_requirements)
       ORDER BY r.created_at ASC, r.rowid ASC
-    `).all().map((row) => { const requirement = row as JsonObject; return { ...requirement, workspaceRepositories: aliasesByRequirement.get(String(requirement.id)) ?? [], versions: requirementVersions(db, String(requirement.id)) }; }).sort((a, b) => {
+    `).all() as JsonObject[]).map((requirement) => ({ ...requirement, workspaceRepositories: aliasesByRequirement.get(String(requirement.id)) ?? [], versions: requirementVersions(db, String(requirement.id)) })).sort((a, b) => {
       const left = a.versions[0];
       const right = b.versions[0];
       if (!left || !right) return left ? -1 : right ? 1 : 0;
@@ -796,8 +818,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const body = request.body as { name?: string; description?: string; repositories?: Array<{ repositoryId?: string; branch?: string; mode?: string }> };
     if (!body?.name?.trim() || body.name.length > 160 || !Array.isArray(body.repositories) || !body.repositories.length || body.repositories.length > 100) return reply.code(400).send({ error: "请填写名称并选择 1 至 100 个仓库分支" });
     if (body.description !== undefined && typeof body.description !== "string") return reply.code(400).send({ error: "Workspace 描述格式无效" });
-    const linked = db.prepare("SELECT id, kind FROM workspaces WHERE requirement_id = ?").get(id) as { id: string; kind: string } | undefined;
-    if (linked && linked.kind !== "virtual") return reply.code(409).send({ error: "需求已关联本地 Workspace，不能覆盖" });
+    const sameName = db.prepare("SELECT id, kind, requirement_id FROM workspaces WHERE slug = ?").get(body.name.trim()) as { id: string; kind: string; requirement_id: string | null } | undefined;
+    if (sameName && !(sameName.kind === "virtual" && sameName.requirement_id === id)) return reply.code(409).send({ error: "该 Workspace 名称已存在，请换一个名称" });
     if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.requirementId') = ?").get(id)) return reply.code(409).send({ error: "Workspace 正在创建，请等待完成" });
     const rows: Array<{ repositoryId: string; alias: string; branch: string; mode: string }> = [];
     const seen = new Set<string>();
@@ -811,7 +833,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       seen.add(key); rows.push({ repositoryId: registered.id, alias: registered.alias, branch, mode });
     }
     if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.requirementId') = ?").get(id)) return reply.code(409).send({ error: "Workspace 正在加载到本地，请等待完成后编辑" });
-    const workspaceId = linked?.id || randomUUID();
+    const workspaceId = sameName?.id || randomUUID();
     db.transaction(() => {
       const timestamp = now();
       const description = typeof body.description === "string" ? body.description : requirement.title;
@@ -823,7 +845,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       });
       db.prepare("UPDATE requirements SET updated_at = ? WHERE id = ?").run(timestamp, id);
     })();
-    return reply.code(linked ? 200 : 201).send(requirementDetail(db, id));
+    return reply.code(sameName ? 200 : 201).send(requirementDetail(db, id));
   });
 
   app.put("/api/requirements/:id/workspace", async (request, reply) => {
@@ -833,8 +855,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (!requirementDetail(db, id)) return reply.code(404).send({ error: "需求不存在" });
     const workspace = db.prepare("SELECT * FROM workspaces WHERE id = ?").get(workspaceId ?? "") as JsonObject | undefined;
     if (!workspace) return reply.code(404).send({ error: "Workspace 不存在，请先导入" });
-    const existing = db.prepare("SELECT id FROM workspaces WHERE requirement_id = ?").get(id) as JsonObject | undefined;
-    if ((existing && existing.id !== workspaceId) || (workspace.requirement_id && workspace.requirement_id !== id)) return reply.code(409).send({ error: "需求或 Workspace 已有关联，不能覆盖已有关系" });
+    if (workspace.requirement_id && workspace.requirement_id !== id) return reply.code(409).send({ error: "该 Workspace 已关联其他需求" });
     if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.requirementId') = ?").get(id)) return reply.code(409).send({ error: "该需求正在创建 Workspace，请等待完成" });
     db.prepare("UPDATE workspaces SET requirement_id = ? WHERE id = ?").run(id, workspaceId);
     return requirementDetail(db, id);
@@ -846,21 +867,18 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = request.params as { id: string };
     const requirement = requirementDetail(db, id) as JsonObject | undefined;
     if (!requirement) return reply.code(404).send({ error: "需求不存在" });
-    const body = request.body as { materialize?: boolean; slug?: string; description?: string; repositories?: Array<{ repositoryId: string; branch: string; fromRef?: string; mode?: RepositoryMode; subpath?: string }> };
-    const linkedWorkspace = requirement.workspace as JsonObject | null;
-    const materialize = linkedWorkspace?.kind === "virtual" && body.materialize === true;
-    if (linkedWorkspace?.kind === "virtual" && !materialize) return reply.code(409).send({ error: "请使用加载到本地入口" });
-    if (linkedWorkspace && !materialize && body.slug && body.slug !== linkedWorkspace.slug) {
-      return reply.code(409).send({ error: "一个需求只能关联一个 Workspace；更新时不能更换 slug" });
-    }
-    const slug = String((!materialize && linkedWorkspace?.slug) || body.slug || String(requirement.key).toLowerCase());
+    const body = request.body as { materialize?: boolean; sourceWorkspaceId?: string; slug?: string; description?: string; repositories?: Array<{ repositoryId: string; branch: string; fromRef?: string; mode?: RepositoryMode; subpath?: string }> };
+    const linked = db.prepare("SELECT id, slug, kind FROM workspaces WHERE requirement_id = ?").all(id) as Array<{ id: string; slug: string; kind: string }>;
+    const source = body.sourceWorkspaceId ? linked.find((item) => item.id === body.sourceWorkspaceId) : body.materialize ? linked.find((item) => item.kind === "virtual") : undefined;
+    if (body.materialize && (!source || source.kind !== "virtual")) return reply.code(409).send({ error: "请选择要加载的虚拟 Workspace" });
+    const slug = String(body.slug || source?.slug || String(requirement.key).toLowerCase());
     if (!validateWorkspaceSlug(slug)) return reply.code(400).send({ error: "Workspace slug 无效" });
     let repositories = requirement.repositories as Array<JsonObject>;
     if (body.repositories) {
       if (!Array.isArray(body.repositories) || new Set(body.repositories.map((r) => r.repositoryId)).size !== body.repositories.length) return reply.code(400).send({ error: "仓库选择无效或重复" });
       repositories = [];
       for (const selected of body.repositories) {
-        const repo = db.prepare("SELECT id, alias, canonical_path AS path FROM repositories WHERE id = ?").get(selected.repositoryId) as JsonObject | undefined;
+        const repo = db.prepare("SELECT id, alias, canonical_path AS path, remote_url AS remoteUrl FROM repositories WHERE id = ?").get(selected.repositoryId) as JsonObject | undefined;
         const mode = selected.mode ?? "worktree";
         const branch = (selected.branch || (mode === "checkout" ? selected.fromRef : "") || "").trim();
         const fromRef = (selected.fromRef || "").trim();
@@ -871,15 +889,15 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
     if (db.prepare("SELECT id FROM jobs WHERE kind = 'workspace.create' AND state IN ('pending', 'running') AND json_extract(input_json, '$.requirementId') = ?").get(id)) return reply.code(409).send({ error: "该需求已有创建任务，请等待完成" });
     if (!repositories.length) return reply.code(400).send({ error: "创建 Workspace 前至少关联一个仓库" });
-    const occupied = db.prepare("SELECT requirement_id FROM workspaces WHERE slug = ?").get(slug) as { requirement_id: string | null } | undefined;
-    if (occupied && (!linkedWorkspace || occupied.requirement_id !== id)) {
-      return reply.code(409).send({ error: "该 Workspace 已关联其他需求" });
-    }
-    if (materialize && repositories.some((repo) => !repo.path || !fs.existsSync(String(repo.path)))) return reply.code(400).send({ error: "部分仓库没有有效的本地来源，请先在仓库管理中配置路径，或选择已有仓库" });
+    const occupied = db.prepare("SELECT id, requirement_id FROM workspaces WHERE slug = ?").get(slug) as { id: string; requirement_id: string | null } | undefined;
+    if (occupied && occupied.id !== source?.id) return reply.code(409).send({ error: occupied.requirement_id && occupied.requirement_id !== id ? "该 Workspace 已关联其他需求" : "该 Workspace 名称已存在，请换一个名称" });
+    if (repositories.some((repo) => (!repo.path || !fs.existsSync(String(repo.path))) && !String(repo.remoteUrl || "").trim())) return reply.code(400).send({ error: "部分仓库没有本地来源，也没有远程地址" });
+    const materialize = body.materialize === true;
     const targetDirectory = path.join(parent, "cw-" + slug);
     if (materialize && fs.existsSync(targetDirectory)) return reply.code(409).send({ error: "目标目录已存在，请换一个 Workspace 名称，避免覆盖现有资源" });
     const input = { requirementId: id, slug };
     const jobId = queue.create("workspace.create", input, async (log) => {
+      for (const repo of repositories) repo.path = await ensureRepositorySource(parent, { id: String(repo.repositoryId), alias: String(repo.alias), path: String(repo.path || ""), remoteUrl: String(repo.remoteUrl || "") }, log);
       if (materialize) {
         if (fs.existsSync(targetDirectory)) throw new Error("目标目录已存在，请更换名称后重试");
         const git = (cwd: string, args: string[]) => new Promise<string>((resolve, reject) => {
@@ -919,13 +937,16 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       const indexed = context.reindex().workspaces.find((workspace) => workspace.slug === slug);
       if (!indexed) throw new Error("Workspace 已创建，但重新索引未发现对应文件");
       db.transaction(() => {
-        db.prepare("DELETE FROM requirement_repositories WHERE requirement_id = ?").run(id);
-        for (const repo of repositories) db.prepare("INSERT INTO requirement_repositories(requirement_id, repository_id, branch, from_ref, mode, subpath) VALUES (?, ?, ?, ?, ?, ?)").run(id, repo.repositoryId, repo.branch, repo.fromRef || "", repo.mode || "worktree", repo.subpath || "");
-        if (materialize) {
-          const current = db.prepare("SELECT requirement_id, kind FROM workspaces WHERE id = ?").get(linkedWorkspace!.id) as JsonObject | undefined;
+        const others = db.prepare("SELECT id FROM workspaces WHERE requirement_id = ? AND id != ?").all(id, source?.id || "") as Array<{ id: string }>;
+        if (!others.length) {
+          db.prepare("DELETE FROM requirement_repositories WHERE requirement_id = ?").run(id);
+          for (const repo of repositories) db.prepare("INSERT INTO requirement_repositories(requirement_id, repository_id, branch, from_ref, mode, subpath) VALUES (?, ?, ?, ?, ?, ?)").run(id, repo.repositoryId, repo.branch, repo.fromRef || "", repo.mode || "worktree", repo.subpath || "");
+        }
+        if (materialize && source) {
+          const current = db.prepare("SELECT requirement_id, kind FROM workspaces WHERE id = ?").get(source.id) as JsonObject | undefined;
           if (!current || current.kind !== "virtual" || current.requirement_id !== id) throw new Error("虚拟 Workspace 关联已变化，请重新绑定生成的本地 Workspace");
-          db.prepare("DELETE FROM workspace_repositories WHERE workspace_id = ?").run(linkedWorkspace!.id);
-          db.prepare("DELETE FROM workspaces WHERE id = ?").run(linkedWorkspace!.id);
+          db.prepare("DELETE FROM workspace_repositories WHERE workspace_id = ?").run(source.id);
+          db.prepare("DELETE FROM workspaces WHERE id = ?").run(source.id);
         }
         db.prepare("UPDATE workspaces SET requirement_id = ? WHERE id = ?").run(id, indexed.id);
       })();

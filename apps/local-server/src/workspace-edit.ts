@@ -4,12 +4,13 @@ import fs from "node:fs";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { createWorkspace } from "@code-workspace/runtime";
+import { ensureRepositorySource } from "./repository-source.ts";
 import type { RepositoryMode } from "@code-workspace/contracts";
 import type { WorkbenchContextManager } from "./context.ts";
 
 type Selection = { repositoryId: string; branch: string; branchAction?: "existing" | "create"; mode?: RepositoryMode; fromRef?: string };
 type Mount = { repository_id: string; mount_alias: string; folder_path: string; branch: string; mode: string };
-type Repository = { id: string; alias: string; canonical_path: string; subpath: string };
+type Repository = { id: string; alias: string; canonical_path: string; subpath: string; remote_url: string | null };
 
 function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => execFile("git", ["-C", cwd, ...args], {
@@ -37,7 +38,7 @@ export function registerWorkspaceEditing(app: FastifyInstance, contexts: Workben
       if (!item || typeof item.branch !== "string" || !item.branch.trim()) return reply.code(400).send({ error: "请选择仓库并填写分支" });
       if (item.branchAction && !["existing", "create"].includes(item.branchAction)) return reply.code(400).send({ error: "无效的分支操作" });
       if (item.branchAction === "create" && (typeof item.fromRef !== "string" || !item.fromRef.trim())) return reply.code(400).send({ error: "创建新分支必须填写 From Branch" });
-      const repo = db.prepare("SELECT id, alias, canonical_path, subpath FROM repositories WHERE id = ?").get(item.repositoryId) as Repository | undefined;
+      const repo = db.prepare("SELECT id, alias, canonical_path, subpath, remote_url FROM repositories WHERE id = ?").get(item.repositoryId) as Repository | undefined;
       if (!repo || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo.alias)) return reply.code(400).send({ error: "仓库不存在或名称不适用于本地挂载" });
       if (item.mode && !["checkout", "worktree"].includes(item.mode)) return reply.code(400).send({ error: "无效的创建模式" });
       const mount = mounts.find((m) => m.repository_id === repo.id);
@@ -85,8 +86,13 @@ export function registerWorkspaceEditing(app: FastifyInstance, contexts: Workben
         ensureUnchanged();
         // Validate every selection before changing any branch or creating resources.
         for (const item of selected) {
-          const source = item.mount?.folder_path || item.repo.canonical_path;
-          if (!source || !fs.existsSync(source)) throw new Error(item.repo.alias + " 缺少有效本地仓库路径，请先配置仓库来源");
+          let source = item.mount?.folder_path || "";
+          if (item.mount) {
+            if (!source || !fs.existsSync(source)) throw new Error(item.repo.alias + " 的挂载目录不存在");
+          } else {
+            source = await ensureRepositorySource(parent, { id: item.repo.id, alias: item.repo.alias, path: item.repo.canonical_path, remoteUrl: item.repo.remote_url }, log);
+            item.repo.canonical_path = source;
+          }
           await git(source, ["check-ref-format", "--branch", item.branch]);
           if (item.branchAction) {
             if ((await git(source, ["remote"])).split("\n").includes("origin")) { log("刷新远端分支：" + item.repo.alias); await git(source, ["fetch", "origin"]); }

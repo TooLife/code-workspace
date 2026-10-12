@@ -24,7 +24,10 @@ test('existing workspace binds bidirectionally without overwriting other links o
     assert.equal(detail.requirement.id, req.id);
     const listed = (await app.inject({ method: 'GET', url: '/api/requirements' })).json();
     assert.equal(listed.find((r) => r.id === req.id).repositoryCount, 3);
-    const version = await app.inject({ method: 'POST', url: '/api/versions', payload: { name: 'v-binding', requirementIds: [req.id] } });
+    const plan = { operation: 'create', releaseDate: '2026-12-01', requirementIds: [req.id] };
+    const preview = await app.inject({ method: 'POST', url: '/api/release-plans/preview', payload: plan });
+    assert.equal(preview.statusCode, 200, preview.body);
+    const version = await app.inject({ method: 'POST', url: '/api/versions', payload: { ...plan, token: preview.json().token } });
     assert.equal(version.statusCode, 201, version.body);
     assert.equal(version.json().repositories.length, 3);
     const versionDetail = (await app.inject({ method: 'GET', url: '/api/versions/' + version.json().id })).json();

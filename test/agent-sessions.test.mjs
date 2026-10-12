@@ -41,6 +41,18 @@ test("agent sessions attach by workspace directory and ignore the canonical repo
   assert.equal(agentSessionTarget(opencode), "opencode://open-project?directory=" + encodeURIComponent(mount));
 });
 
+test("empty cursor composer shells are omitted", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-empty-"));
+  const container = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-empty-ws-"));
+  const workspaceFile = path.join(container, "demo.code-workspace");
+  fs.writeFileSync(workspaceFile, "{}");
+  writeCursorComposer(home, workspaceFile, "cursor-empty", "", null);
+  writeCursorComposer(home, workspaceFile, "cursor-real", "有内容的会话", 1760000000000);
+
+  const sessions = listAgentSessions(home, { containerDir: container, workspaceFile, mountPaths: [] });
+  assert.deepEqual(sessions.map((session) => session.id), ["cursor-real"]);
+});
+
 function writeClaude(home, directory, id, title) {
   const slug = path.resolve(directory).split(path.sep).join("-");
   const folder = path.join(home, ".claude", "projects", slug);
@@ -64,15 +76,15 @@ function writeCursorTranscript(home, directory, id, title) {
   fs.writeFileSync(path.join(folder, id + ".jsonl"), JSON.stringify({ role: "user", message: { content: [{ type: "text", text: title }] } }) + "\n");
 }
 
-function writeCursorComposer(home, workspaceFile, id, title) {
+function writeCursorComposer(home, workspaceFile, id, title, updatedAt = 1760000000000) {
   const storage = path.join(home, "Library", "Application Support", "Cursor", "User", "workspaceStorage", "ws-hash");
   fs.mkdirSync(storage, { recursive: true });
   fs.writeFileSync(path.join(storage, "workspace.json"), JSON.stringify({ workspace: "file://" + workspaceFile }));
   const databaseFile = path.join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb");
   fs.mkdirSync(path.dirname(databaseFile), { recursive: true });
   const database = new Database(databaseFile);
-  database.exec("CREATE TABLE composerHeaders (composerId TEXT, workspaceId TEXT, lastUpdatedAt INTEGER, value TEXT, isSubagent INTEGER)");
-  database.prepare("INSERT INTO composerHeaders VALUES (?, 'ws-hash', 1760000000000, ?, 0)").run(id, JSON.stringify({ name: title }));
+  database.exec("CREATE TABLE IF NOT EXISTS composerHeaders (composerId TEXT, workspaceId TEXT, lastUpdatedAt INTEGER, value TEXT, isSubagent INTEGER)");
+  database.prepare("INSERT INTO composerHeaders VALUES (?, 'ws-hash', ?, ?, 0)").run(id, updatedAt, JSON.stringify({ name: title, type: "head" }));
   database.close();
 }
 
