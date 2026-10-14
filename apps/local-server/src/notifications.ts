@@ -1,5 +1,5 @@
 import { getConfig,setConfig } from "./config-store.ts";
-import { readSecret,writeSecret,type StoredNotifications } from "./credential-store.ts";
+import { readSecret,writeSecret,credentialStorage,type StoredNotifications } from "./credential-store.ts";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -29,7 +29,7 @@ async function deliver(c: Channel, content: string): Promise<{ state: string; me
 export function registerNotifications(app: FastifyInstance, contexts: WorkbenchContextManager) {
   const stored=()=>getConfig<StoredNotifications>(contexts.current().db,"notifications")!;
   const load=()=>Object.fromEntries(Object.entries(stored()).map(([key,c])=>[key,{platform:c.platform,webhook:readSecret(c.webhookRef),secret:readSecret(c.secretRef)}])) as Record<string,Channel>;
-  const publicConfig=()=>Object.fromEntries(Object.entries(stored()).map(([key,c])=>[key,{platform:c.platform,configured:Boolean(c.webhookRef),hasSecret:Boolean(c.secretRef),credentialStorage:"macos-keychain"}]));
+  const publicConfig=()=>Object.fromEntries(Object.entries(stored()).map(([key,c])=>[key,{platform:c.platform,configured:Boolean(c.webhookRef),hasSecret:Boolean(c.secretRef),credentialStorage:credentialStorage()}]));
   const ensure = () => { const {db}=contexts.forWrite(); db.exec("CREATE TABLE IF NOT EXISTS notification_deliveries (id TEXT PRIMARY KEY, report_id TEXT, purpose TEXT NOT NULL, fingerprint TEXT NOT NULL, content TEXT NOT NULL, state TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL)"); return db; };
   app.get("/api/settings/notifications",async (_req,reply)=>{reply.header("Cache-Control","no-store");return publicConfig();});
   app.patch("/api/settings/notifications/:purpose",async (request,reply)=>{

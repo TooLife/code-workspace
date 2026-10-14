@@ -137,6 +137,23 @@ const MIGRATIONS: Array<string | ((db: Database.Database) => void)> = [
    CREATE TABLE release_numbering (id INTEGER PRIMARY KEY CHECK(id=1), baseline TEXT NOT NULL);
    INSERT INTO release_numbering VALUES (1, 'V1.9.12');`,
   dropRequirementWorkspaceUnique,
+  `CREATE TABLE agent_session_statuses (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    tool TEXT NOT NULL CHECK(tool IN ('cursor', 'claude', 'codex', 'opencode')),
+    session_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('unmarked', 'processing', 'completed')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(workspace_id, tool, session_id)
+  );`,
+  // Retire the earlier manual labels; Agent state is now read directly from each tool.
+  `DROP TABLE IF EXISTS agent_session_statuses;`,
+  // Retained for migration compatibility and historical records; web Codex control is retired.
+  `CREATE TABLE workspace_codex_sessions (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    snapshot_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `ALTER TABLE repositories ADD COLUMN commit_compare_branch TEXT NOT NULL DEFAULT 'production';`,
 ];
 
 function dropRequirementWorkspaceUnique(db: Database.Database) {
@@ -178,6 +195,7 @@ export type WorkbenchDatabase = Database.Database;
 export function openDatabase(dataDirectory: string): WorkbenchDatabase {
   fs.mkdirSync(dataDirectory, { recursive: true });
   const db = new Database(path.join(dataDirectory, "workbench.sqlite"));
+  try { fs.chmodSync(db.name, 0o600); } catch { /* Windows uses directory ACLs. */ }
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import chokidar, { type FSWatcher } from "chokidar";
 import {
+  resolvePortablePath,
   scanWorkspaces,
   scanWorkspacePaths,
 } from "@code-workspace/runtime";
@@ -32,6 +33,7 @@ export interface WorkbenchContext {
 export interface CreateWorkbenchContextOptions {
   settings: WorkbenchContextSettings;
   watch?: boolean;
+  shared?: boolean;
   openDatabase?: typeof openDatabase;
   backupDatabase?: typeof backupDatabase;
   watcherFactory?: typeof chokidar.watch;
@@ -61,24 +63,28 @@ export async function createWorkbenchContext(
     await (options.backupDatabase ?? backupDatabase)(db, dataDirectory);
     ensureConfig(db);
     if(!getConfig(db,"workbench"))setConfig(db,"workbench",settings);
-    initializeCatalog(db,parent,settings.catalogFile);
-    migrateCredentials(db);
+    if (!options.shared) {
+      initializeCatalog(db,parent,settings.catalogFile);
+      migrateCredentials(db);
+    }
     const queue = new JobQueue(db);
 
     const reindex = () => {
+      if (options.shared) return { catalog: { parent, base: parent, repos: [] }, workspaces: [] };
       const catalog = loadCatalog(db, parent);
       const indexed = [...scanWorkspaces(parent), ...scanWorkspacePaths(settings.workspaceSources)];
       const workspaces = [...new Map(indexed.map((workspace) => [workspace.id, workspace])).values()];
       db.transaction(() => {
         const timestamp = now();
         for (const repo of catalog.repos) {
-          const repositoryId = idFor(`${repo.alias}\0${path.resolve(repo.path)}`);
+          const repoPath = resolvePortablePath(repo.path);
+          const repositoryId = idFor(`${repo.alias}\0${repoPath}`);
           db.prepare(`
             INSERT INTO repositories(id, alias, canonical_path, subpath, source_hash, updated_at)
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(alias) DO UPDATE SET canonical_path=excluded.canonical_path,
               subpath=excluded.subpath, source_hash=excluded.source_hash, updated_at=excluded.updated_at
-          `).run(repositoryId, repo.alias, path.resolve(repo.path), repo.subpath, idFor(JSON.stringify(repo)), timestamp);
+          `).run(repositoryId, repo.alias, repoPath, repo.subpath, idFor(JSON.stringify(repo)), timestamp);
         }
         for (const workspace of workspaces) {
           db.prepare(`
@@ -109,20 +115,14 @@ export async function createWorkbenchContext(
             db.prepare("INSERT INTO workspace_repositories(workspace_id, repository_id, mount_alias, folder_path, branch, from_ref, mode, path_exists, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(workspace.id, repository.id, mounted.alias, folderPath, mounted.branch || "", mounted.fromBranch || "", mounted.fromMode || "worktree", mounted.pathExists ? 1 : 0, index);
           });
         }
-        if (workspaces.length) {
-          const placeholders = workspaces.map(() => "?").join(",");
-          db.prepare(`DELETE FROM workspaces WHERE kind = 'local' AND id NOT IN (${placeholders})`)
-            .run(...workspaces.map((workspace) => workspace.id));
-        } else {
-          db.prepare("DELETE FROM workspaces WHERE kind = 'local'").run();
-        }
+        // 当前系统扫不到的本地 Workspace 保留下来，另一台系统上的目录记录还要用。
       })();
       return { catalog, workspaces };
     };
 
     reindex();
 
-    if (options.watch !== false) {
+    if (!options.shared && options.watch !== false) {
       watcher = (options.watcherFactory ?? chokidar.watch)(parent, {
         depth: 2,
         ignoreInitial: true,

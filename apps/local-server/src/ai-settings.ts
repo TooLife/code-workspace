@@ -2,10 +2,10 @@ import type { FastifyInstance } from "fastify";
 import type { WorkbenchDatabase } from "./database.ts";
 import type { WorkbenchContextManager } from "./context.ts";
 import { getConfig,setConfig } from "./config-store.ts";
-import { readSecret,writeSecret,type StoredAi } from "./credential-store.ts";
+import { readSecret,writeSecret,credentialStorage,type StoredAi } from "./credential-store.ts";
 type AiSettings={baseUrl:string;model:string;apiKey:string};
 export function loadAiSettings(db:WorkbenchDatabase):AiSettings{const value=getConfig<StoredAi>(db,"ai")!;return {baseUrl:value.baseUrl,model:value.model,apiKey:readSecret(value.apiKeyRef)};}
-function publicSettings(value:StoredAi){return {baseUrl:value.baseUrl,model:value.model,hasApiKey:Boolean(value.apiKeyRef),protocol:"openai-chat-completions",credentialStorage:"macos-keychain"};}
+function publicSettings(value:StoredAi){return {baseUrl:value.baseUrl,model:value.model,hasApiKey:Boolean(value.apiKeyRef),protocol:"openai-chat-completions",credentialStorage:credentialStorage()};}
 function endpoint(baseUrl: string, route: string) {
   const base = baseUrl.replace(/\/+$/, "");
   return base + (base.endsWith("/v1") ? "" : "/v1") + route;

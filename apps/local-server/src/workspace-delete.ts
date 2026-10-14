@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import type { FastifyInstance } from "fastify";
+import { localWorkspaceMounted } from "@code-workspace/runtime";
 import type { WorkbenchContextManager } from "./context.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 15000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -18,7 +19,7 @@ export function registerWorkspaceDeletion(app: FastifyInstance, contexts: Workbe
     const discardChanges = (request.body as { discardChanges?: unknown }).discardChanges === true;
     if (db.prepare("SELECT id FROM jobs WHERE state IN ('pending','running') LIMIT 1").get()) return reply.code(409).send({ error: "请等待后台任务结束后再删除" });
     try {
-      if (row.kind !== "virtual") {
+      if (localWorkspaceMounted(row.workspace_file)) {
         const parent = fs.realpathSync(context.parent);
         const file = path.resolve(row.workspace_file);
         const root = path.dirname(file);

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { createWorkspace } from "@code-workspace/runtime";
+import { createWorkspace, localWorkspaceMounted } from "@code-workspace/runtime";
 import { ensureRepositorySource } from "./repository-source.ts";
 import type { RepositoryMode } from "@code-workspace/contracts";
 import type { WorkbenchContextManager } from "./context.ts";
@@ -18,6 +18,17 @@ function git(cwd: string, args: string[]): Promise<string> {
   }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout.trim())));
 }
 
+async function resolveFromRef(source: string, alias: string, value: string): Promise<string> {
+  const ref = value.trim();
+  const candidates = [ref];
+  if (!ref.startsWith("origin/") && !ref.startsWith("refs/")) candidates.push("origin/" + ref);
+  for (const candidate of candidates) {
+    try { await git(source, ["rev-parse", "--verify", "--end-of-options", candidate + "^{commit}"]); return candidate; }
+    catch { /* Try the remote-tracking form of a bare branch name. */ }
+  }
+  throw new Error(alias + " 的 From Branch「" + ref + "」不存在，请填写有效的本地分支、origin/远端分支或提交");
+}
+
 export function registerWorkspaceEditing(app: FastifyInstance, contexts: WorkbenchContextManager) {
   app.put("/api/workspaces/:id/repositories", async (request, reply) => {
     const context = contexts.forWrite();
@@ -26,7 +37,8 @@ export function registerWorkspaceEditing(app: FastifyInstance, contexts: Workben
     const workspace = db.prepare("SELECT * FROM workspaces WHERE id = ?").get(id) as { workspace_file: string; kind: string; requirement_id: string | null; slug: string; description: string } | undefined;
     if (!workspace) return reply.code(404).send({ error: "Workspace 不存在" });
     const body = request.body as { repositories?: Selection[]; slug?: string; description?: string };
-    if (body?.slug !== undefined && (typeof body.slug !== "string" || (workspace.kind === "virtual" ? !body.slug.trim() || body.slug.trim().length > 80 : !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(body.slug.trim())))) return reply.code(400).send({ error: "Workspace 名称格式无效" });
+    const recordOnly = !localWorkspaceMounted(workspace.workspace_file);
+    if (body?.slug !== undefined && (typeof body.slug !== "string" || (recordOnly ? !body.slug.trim() || body.slug.trim().length > 80 : !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(body.slug.trim())))) return reply.code(400).send({ error: "Workspace 名称格式无效" });
     if (body?.description !== undefined && typeof body.description !== "string") return reply.code(400).send({ error: "Workspace 描述格式无效" });
     if (!Array.isArray(body?.repositories) || body.repositories.length > 100 || new Set(body.repositories.map((r) => r?.repositoryId)).size !== body.repositories.length) return reply.code(400).send({ error: "仓库清单无效或重复" });
     const busy = db.prepare("SELECT id FROM jobs WHERE state IN ('pending', 'running') AND (json_extract(input_json, '$.workspaceId') = ? OR (? IS NOT NULL AND json_extract(input_json, '$.requirementId') = ?))").get(id, workspace.requirement_id, workspace.requirement_id);
@@ -37,6 +49,7 @@ export function registerWorkspaceEditing(app: FastifyInstance, contexts: Workben
     for (const item of body.repositories) {
       if (!item || typeof item.branch !== "string" || !item.branch.trim()) return reply.code(400).send({ error: "请选择仓库并填写分支" });
       if (item.branchAction && !["existing", "create"].includes(item.branchAction)) return reply.code(400).send({ error: "无效的分支操作" });
+      if (item.fromRef !== undefined && typeof item.fromRef !== "string") return reply.code(400).send({ error: "From Branch 格式无效" });
       if (item.branchAction === "create" && (typeof item.fromRef !== "string" || !item.fromRef.trim())) return reply.code(400).send({ error: "创建新分支必须填写 From Branch" });
       const repo = db.prepare("SELECT id, alias, canonical_path, subpath, remote_url FROM repositories WHERE id = ?").get(item.repositoryId) as Repository | undefined;
       if (!repo || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo.alias)) return reply.code(400).send({ error: "仓库不存在或名称不适用于本地挂载" });
@@ -44,14 +57,15 @@ export function registerWorkspaceEditing(app: FastifyInstance, contexts: Workben
       const mount = mounts.find((m) => m.repository_id === repo.id);
       selected.push({ ...item, branch: item.branch.trim(), repo, mount });
     }
-    if (workspace.kind === "virtual") {
+    if (recordOnly) {
       const jobId = queue.create("workspace.update", { workspaceId: id, requirementId: workspace.requirement_id }, async (log) => {
         db.transaction(() => {
-          const current = db.prepare("SELECT kind FROM workspaces WHERE id = ?").get(id) as { kind: string } | undefined;
-          if (current?.kind !== "virtual") throw new Error("Workspace 状态已变化，请刷新后重试");
+          const current = db.prepare("SELECT workspace_file FROM workspaces WHERE id = ?").get(id) as { workspace_file: string } | undefined;
+          if (!current || localWorkspaceMounted(current.workspace_file)) throw new Error("Workspace 状态已变化，请刷新后重试");
           db.prepare("DELETE FROM workspace_repositories WHERE workspace_id = ?").run(id);
           selected.forEach((item, index) => {
-            db.prepare("INSERT INTO workspace_repositories(workspace_id, repository_id, mount_alias, folder_path, branch, from_ref, mode, path_exists, sort_order) VALUES (?, ?, ?, '', ?, ?, ?, 0, ?)").run(id, item.repo.id, item.repo.alias, item.branch, item.fromRef?.trim() || "", item.mode || "worktree", index);
+            const folderPath = workspace.kind === "local" ? item.mount?.folder_path || "" : "";
+            db.prepare("INSERT INTO workspace_repositories(workspace_id, repository_id, mount_alias, folder_path, branch, from_ref, mode, path_exists, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)").run(id, item.repo.id, item.repo.alias, folderPath, item.branch, item.fromRef?.trim() || "", item.mode || "worktree", index);
           });
           db.prepare("UPDATE workspaces SET slug = ?, description = ?, mtime = ?, updated_at = ? WHERE id = ?").run(body.slug?.trim() ?? workspace.slug, body.description ?? workspace.description, Date.now(), new Date().toISOString(), id);
         })();
@@ -103,7 +117,7 @@ export function registerWorkspaceEditing(app: FastifyInstance, contexts: Workben
             if (item.branchAction === "create" && exists) throw new Error(item.repo.alias + " 的目标分支已存在，请选择使用已有分支");
             if (item.branchAction === "existing" && !exists) throw new Error(item.repo.alias + " 不存在目标分支，请选择创建新分支并指定 From Branch");
           }
-          if (item.fromRef) await git(source, ["rev-parse", "--verify", "--end-of-options", item.fromRef + "^{commit}"]);
+          if (item.fromRef) item.fromRef = await resolveFromRef(source, item.repo.alias, item.fromRef);
           if (item.mount) {
             const actual = await git(source, ["branch", "--show-current"]);
             if ((actual !== item.branch || changingMode(item)) && await git(source, ["status", "--porcelain"])) throw new Error(item.repo.alias + " 有未提交改动，请提交或暂存后再切换分支");

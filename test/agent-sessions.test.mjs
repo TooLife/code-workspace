@@ -1,10 +1,11 @@
+import {pathToFileURL} from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { agentSessionTarget, listAgentSessions } from "../apps/local-server/src/agent-sessions.ts";
+import { agentSessionTarget, listAgentSessions, agentStoragePaths } from "../apps/local-server/src/agent-sessions.ts";
 
 test("agent sessions attach by workspace directory and ignore the canonical repository", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-home-"));
@@ -53,8 +54,26 @@ test("empty cursor composer shells are omitted", () => {
   assert.deepEqual(sessions.map((session) => session.id), ["cursor-real"]);
 });
 
+test("Codex titles use the native prompt after large App Server instructions", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-native-codex-"));
+  const cwd = path.join(home, "workspace");fs.mkdirSync(cwd);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const folder = path.join(home, ".codex", "sessions", "2026", "10", "12");fs.mkdirSync(folder, { recursive: true });
+  const rows = [
+    { type: "session_meta", payload: { id: "native-thread", cwd } },
+    { type: "response_item", payload: { type: "message", role: "developer", content: [{ type: "input_text", text: "instructions".repeat(6500) }] } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions\ncontext" }, { type: "input_text", text: "<environment_context>cwd</environment_context>" }] } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "评估接口迁移并生成计划" }] } },
+    { type: "event_msg", payload: { type: "task_complete" } },
+  ];
+  fs.writeFileSync(path.join(folder, "rollout-native-thread.jsonl"), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  const sessions = listAgentSessions(home, { containerDir: cwd, workspaceFile: "", mountPaths: [] });
+  assert.equal(sessions[0].title, "评估接口迁移并生成计划");
+  assert.equal(sessions[0].status, "completed");
+});
+
 function writeClaude(home, directory, id, title) {
-  const slug = path.resolve(directory).split(path.sep).join("-");
+  const slug = path.resolve(directory).split(path.sep).join("-").replace(/:/g,"-");
   const folder = path.join(home, ".claude", "projects", slug);
   fs.mkdirSync(folder, { recursive: true });
   const line = JSON.stringify({ type: "user", sessionId: id, cwd: directory, message: { content: [{ type: "text", text: title }] } });
@@ -70,17 +89,17 @@ function writeCodex(home, cwd, id, timestamp, title) {
 }
 
 function writeCursorTranscript(home, directory, id, title) {
-  const slug = path.resolve(directory).split(path.sep).filter(Boolean).join("-");
+  const slug = path.resolve(directory).split(path.sep).filter(Boolean).join("-").replace(/:/g,"-");
   const folder = path.join(home, ".cursor", "projects", slug, "agent-transcripts", id);
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, id + ".jsonl"), JSON.stringify({ role: "user", message: { content: [{ type: "text", text: title }] } }) + "\n");
 }
 
 function writeCursorComposer(home, workspaceFile, id, title, updatedAt = 1760000000000) {
-  const storage = path.join(home, "Library", "Application Support", "Cursor", "User", "workspaceStorage", "ws-hash");
+  const storage = path.join(agentStoragePaths(home).cursorUser, "workspaceStorage", "ws-hash");
   fs.mkdirSync(storage, { recursive: true });
-  fs.writeFileSync(path.join(storage, "workspace.json"), JSON.stringify({ workspace: "file://" + workspaceFile }));
-  const databaseFile = path.join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb");
+  fs.writeFileSync(path.join(storage, "workspace.json"), JSON.stringify({ workspace: pathToFileURL(workspaceFile).href }));
+  const databaseFile = path.join(agentStoragePaths(home).cursorUser, "globalStorage", "state.vscdb");
   fs.mkdirSync(path.dirname(databaseFile), { recursive: true });
   const database = new Database(databaseFile);
   database.exec("CREATE TABLE IF NOT EXISTS composerHeaders (composerId TEXT, workspaceId TEXT, lastUpdatedAt INTEGER, value TEXT, isSubagent INTEGER)");

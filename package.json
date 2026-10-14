@@ -16,7 +16,10 @@
     "typecheck": "tsc --noEmit",
     "workbench": "npm --workspace @code-workspace/local-server run dev -- --open",
     "test": "node --import tsx --test test/*.test.mjs",
-    "start": "npm --workspace @code-workspace/local-server run start -- --open"
+    "start": "npm --workspace @code-workspace/local-server run start -- --open",
+    "shared": "npm --workspace @code-workspace/shared-server run dev",
+    "agent": "npm --workspace @code-workspace/local-agent run dev",
+    "shared:import": "tsx apps/shared-server/src/import-cli.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",

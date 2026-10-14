@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { isForeignAbsolutePath } from "@code-workspace/runtime";
 
 function git(args: string[], cwd?: string): Promise<string> {
   const command = cwd ? ["-C", cwd, ...args] : args;
@@ -22,11 +23,12 @@ function cloneable(value: string) {
 /** Use the configured directory, or clone the remote into the workbench cache. */
 export async function ensureRepositorySource(parent: string, repo: { id: string; alias: string; path?: string | null; remoteUrl?: string | null }, log: (line: string) => void): Promise<string> {
   const local = String(repo.path || "").trim();
-  if (local && fs.existsSync(local)) return local;
+  if (local && !isForeignAbsolutePath(local) && fs.existsSync(local)) return local;
   const remote = String(repo.remoteUrl || "").trim();
   if (!cloneable(remote) || !/^[A-Za-z0-9._-]+$/.test(repo.id)) throw new Error(repo.alias + " 没有可用的本地来源或远程地址");
   const cache = path.join(parent, ".workbench", "remote-sources", repo.id);
   if (fs.existsSync(path.join(cache, ".git"))) {
+    if (await git(["remote", "get-url", "origin"], cache) !== remote) throw new Error(repo.alias + " 的本机缓存来源与共享远端配置不同，请先在本机核对缓存，不会复用其他来源");
     log("拉取远程：" + repo.alias);
     await git(["fetch", "origin", "--prune"], cache);
   } else {

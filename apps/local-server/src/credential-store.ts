@@ -1,3 +1,4 @@
+import { Entry } from "@napi-rs/keyring";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -6,9 +7,12 @@ import os from "node:os";
 import type { WorkbenchDatabase } from "./database.ts";
 import { getConfig,setConfig,atomicConfigFile,migratedConfig } from "./config-store.ts";
 const service="com.code-workspace-manager.credentials";
-function supported(){if(process.platform!=="darwin")throw new Error("当前凭证存储需要 macOS 钥匙串；未将密钥写入数据库或明文文件");}
-export function readSecret(ref?:string):string{if(!ref)return "";supported();if(!/^[a-f0-9-]{36}$/.test(ref))throw new Error("凭证引用无效");try{return Buffer.from(execFileSync("/usr/bin/security",["find-generic-password","-s",service,"-a",ref,"-w"],{encoding:"utf8",timeout:15000,stdio:["ignore","pipe","pipe"]}).trim(),"base64").toString("utf8");}catch{throw new Error("无法读取系统钥匙串，请解锁登录钥匙串并允许访问");}}
+function nativeEntry(ref:string){return new Entry(service,ref,{linux:{store:"secret-service"}});}
+export const credentialStorage = () => process.platform === "darwin" ? "macos-keychain" : process.platform === "win32" ? "windows-credential-manager" : "linux-secret-service";
+function supported(){}
+export function readSecret(ref?:string):string{if(!ref)return "";supported();if(!/^[a-f0-9-]{36}$/.test(ref))throw new Error("凭证引用无效");if(process.platform!=="darwin")return nativeEntry(ref).getPassword()||"";try{return Buffer.from(execFileSync("/usr/bin/security",["find-generic-password","-s",service,"-a",ref,"-w"],{encoding:"utf8",timeout:15000,stdio:["ignore","pipe","pipe"]}).trim(),"base64").toString("utf8");}catch{throw new Error("无法读取系统钥匙串，请解锁登录钥匙串并允许访问");}}
 export function writeSecret(value:string):string{if(!value)return "";supported();const ref=randomUUID(),encoded=Buffer.from(value,"utf8").toString("base64");
+  if(process.platform!=="darwin"){const entry=nativeEntry(ref);entry.setPassword(value);if(entry.getPassword()!==value)throw new Error("系统凭证库写入失败");return ref;}
   // Feed the credential through stdin, never shell arguments, logs, or environment variables.
   const result=spawnSync("/usr/bin/security",["-i"],{input:`add-generic-password -s ${service} -a ${ref} -w ${encoded}\n`,encoding:"utf8",timeout:15000,stdio:["pipe","pipe","pipe"]});
   if(result.error||result.status!==0)throw new Error("系统钥匙串写入失败，原配置保持不变");

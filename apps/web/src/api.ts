@@ -1,3 +1,8 @@
+let sharedMode = false;
+let device = "";
+export const isSharedMode = () => sharedMode;
+export const selectedDevice = () => device;
+export const setDevice = (value:string) => {device=value;};
 let recovery: Promise<void> | undefined;
 let sessionGeneration = 0;
 
@@ -18,6 +23,9 @@ function recoverSession(): Promise<void> {
 }
 
 export async function bootstrapSession(): Promise<void> {
+  const health = await fetch("/api/health").then(response=>response.json());
+  sharedMode = health.mode === "shared";
+  if(sharedMode)return;
   const url = new URL(window.location.href);
   const token = url.searchParams.get("bootstrap");
   if (!token) return recoverSession();
@@ -39,12 +47,13 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const send = () => fetch(`/api${url}`, {
     ...init,
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    headers: { "Content-Type": "application/json", ...(sharedMode && device ? {"X-Cwm-Device":device} : {}), ...(init?.headers ?? {}) },
   });
   let response = await send();
   if (response.status === 401) {
     const error = await response.clone().json().catch(() => ({}));
-    if (error.code === "UNAUTHORIZED") {
+    if(error.code === "LOGIN_REQUIRED") {window.dispatchEvent(new Event("cwm-login-required"));}
+    if (!sharedMode && error.code === "UNAUTHORIZED") {
       // Auth is rejected before route execution, so replaying the request cannot duplicate a write.
       // A late 401 from a concurrent request reuses the session already recovered by its peer.
       if (generation === sessionGeneration) await recoverSession();

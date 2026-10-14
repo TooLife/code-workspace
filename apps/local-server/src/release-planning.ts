@@ -56,7 +56,7 @@ function mergeVersionIntoDate(db:WorkbenchDatabase,source:Row,destination:Row,no
   db.prepare("DELETE FROM versions WHERE id=?").run(source.id);
   return {requirementCount:reqs.length,fromId:source.id,fromName:source.name,toId:dest.id};
 }
-export function createBatch(db:WorkbenchDatabase,body:{releaseDate?:string|null;scheduleOrder?:number;notesMd?:string},id=randomUUID()){
+export function createBatch(db:WorkbenchDatabase,body:{releaseDate?:string|null;scheduleOrder?:number;notesMd?:string},id:string=randomUUID()){
   const date=releaseDate(body.releaseDate); assertDateFree(db,date); assertNotBeforePublished(db,date);
   const order=0;if(!Number.isSafeInteger(order)||order<0)throw new Error("同日顺序须为非负整数");
   if(body.notesMd!==undefined&&typeof body.notesMd!=="string")throw new Error("说明格式无效");

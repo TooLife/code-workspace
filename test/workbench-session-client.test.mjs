@@ -22,11 +22,12 @@ test('plain settings URL establishes a session automatically', async t => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     calls++;
+    if(url === '/api/health')return Response.json({mode:'local'});
     assert.equal(url, '/api/session'); assert.equal(init.method, 'POST');
     assert.equal(init.credentials, 'same-origin'); assert.equal(init.headers['X-Workbench-Session'], 'recover');
     return Response.json({ ok: true });
   });
-  await bootstrapSession(); assert.equal(calls, 1);
+  await bootstrapSession(); assert.equal(calls, 2);
 });
 
 test('expired startup links recover and remove only the bootstrap query parameter', async t => {
@@ -37,7 +38,7 @@ test('expired startup links recover and remove only the bootstrap query paramete
     return url === '/api/bootstrap' ? Response.json({ error: 'expired' }, { status: 401 }) : Response.json({ ok: true });
   });
   await bootstrapSession();
-  assert.deepEqual(urls, ['/api/bootstrap', '/api/session']);
+  assert.deepEqual(urls, ['/api/health', '/api/bootstrap', '/api/session']);
   assert.equal(replaced(), '/settings?tab=tools#paths');
 });
 
@@ -103,4 +104,14 @@ test('a repeated 401 stops after one replay; unrelated errors do not trigger rec
     });
     await assert.rejects(api('/settings'), /original error/);
   }
+});
+
+
+test('shared mode uses account authentication and never recovers a global local session',async t=>{
+  browser(t,'https://work.example/workspaces');
+  const urls=[];
+  let events=0;window.dispatchEvent=()=>{events++;};
+  t.mock.method(globalThis,'fetch',async url=>{urls.push(url);return url==='/api/health'?Response.json({mode:'shared'}):Response.json({code:'LOGIN_REQUIRED',error:'请登录'},{status:401});});
+  await bootstrapSession();await assert.rejects(api('/settings'),/请登录/);
+  assert.deepEqual(urls,['/api/health','/api/settings']);assert.equal(events,1);
 });

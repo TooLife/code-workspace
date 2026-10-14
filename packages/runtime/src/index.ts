@@ -1,5 +1,6 @@
+import { openPlatformUri } from "./platform.ts";
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +25,29 @@ export interface WorkbenchSettings {
   catalogFile: string;
   workspaceSources: string[];
   tools: { vscode: string; cursor: string; idea: string; claude: string; codex: string; cursorCli: string; opencode: string };
+}
+
+const WINDOWS_ABSOLUTE = /^[A-Za-z]:[\\/]/;
+
+export function isForeignAbsolutePath(stored: string): boolean {
+  if (!stored) return false;
+  const windows = WINDOWS_ABSOLUTE.test(stored) || stored.startsWith("\\\\");
+  const posix = stored.startsWith("/") && !stored.startsWith("//");
+  return process.platform === "win32" ? posix : windows;
+}
+
+export function resolvePortablePath(stored: string): string {
+  if (!stored || isForeignAbsolutePath(stored)) return stored;
+  return path.resolve(stored);
+}
+
+export function localWorkspaceMounted(workspaceFile: string): boolean {
+  if (!workspaceFile || workspaceFile.startsWith("virtual:") || isForeignAbsolutePath(workspaceFile)) return false;
+  try {
+    return fs.existsSync(workspaceFile);
+  } catch {
+    return false;
+  }
 }
 
 export function defaultWorkbenchSettingsFile(home = os.homedir()): string {
@@ -315,7 +339,8 @@ export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "
   const workingDirectory = targetKind === "directory" ? workspaceFile : path.dirname(workspaceFile);
   const cliCommands: Partial<Record<Ide, string>> = { "codex-cli": "codex", "cursor-cli": "cursor-agent", "opencode-cli": "opencode", "claudecode-cli": "claude" };
   if (cliCommands[ide]) {
-    if (process.platform !== "darwin") return Promise.reject(new Error("系统默认终端启动目前仅接入 macOS"));
+    if (process.platform === "win32") return launchWindowsCli(ide, configuredCommand, cliCommands[ide]!, workingDirectory);
+    if (process.platform !== "darwin") return Promise.reject(new Error("系统默认终端启动目前仅接入 macOS 和 Windows"));
     const command = ide === "cursor-cli" ? resolveCursorAgent(configuredCommand) : (configuredCommand || cliCommands[ide]!);
     const quote = (value: string) => "'" + value.replace(/'/g, "'\"'\"'") + "'";
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-launch-"));
@@ -334,7 +359,10 @@ export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "
     });
   }
   if (ide === "claude" || ide === "opencode") {
-    if (process.platform !== "darwin") return Promise.reject(new Error("桌面应用启动目前仅接入 macOS"));
+    if (process.platform === "win32") return launchWindowsDesktopApp(ide, workingDirectory);
+    if (process.platform !== "darwin") {
+      return openPlatformUri((ide === "opencode" ? "opencode://open-project?directory=" : "claude://code/new?folder=") + encodeURIComponent(workingDirectory));
+    }
     const url = (ide === "opencode" ? "opencode://open-project?directory=" : "claude://code/new?folder=") + encodeURIComponent(workingDirectory);
     return new Promise((resolve, reject) => {
       const child = spawn("/usr/bin/open", [url], { stdio: ["ignore", "ignore", "pipe"] });
@@ -354,8 +382,13 @@ export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "
     const candidates = [path.join("/Applications", app, "Contents/Resources/app/bin", binary), path.join(os.homedir(), "Applications", app, "Contents/Resources/app/bin", binary)];
     command = candidates.find((candidate) => fs.existsSync(candidate)) || "";
   }
+  if (!command && process.platform === "win32" && (cursorLike || ide === "vscode" || ide === "codex")) {
+    command = ide === "codex" ? windowsCodexExecutable() : windowsCliShim(cursorLike ? "cursor" : "vscode");
+    if (!command) return Promise.reject(new Error("未找到 " + (ide === "codex" ? "Codex" : cursorLike ? "Cursor" : "VS Code") + "。请安装，或在设置中填写启动命令的完整路径"));
+  }
   command ||= ide === "codex" ? "codex" : cursorLike ? "cursor" : "code";
   const args = ide === "codex" ? ["app", workingDirectory] : ide === "cursor-agent" ? [workingDirectory] : ["--new-window", workspaceFile];
+  if (process.platform === "win32") return spawnIdeCommand(command, args, ide);
   return new Promise((resolve, reject) => {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -376,12 +409,107 @@ export function launchIde(workspaceFile: string, ide: Ide, configuredCommand = "
   });
 }
 
+function quoteWindows(value: string): string {
+  if (!/[\s"&|<>^]/.test(value)) return value;
+  return "\"" + value.replace(/"/g, "\"\"") + "\"";
+}
+
+function windowsCommandAvailable(command: string): boolean {
+  if (!command) return false;
+  if (path.win32.isAbsolute(command) || command.includes("\\") || command.includes("/")) return fs.existsSync(command);
+  const directories = (process.env.PATH || "").split(";").filter(Boolean);
+  const extensions = ["", ".exe", ".cmd", ".bat", ".com"];
+  return directories.some((directory) => extensions.some((extension) => fs.existsSync(path.join(directory, command + extension))));
+}
+
+function windowsProtocolRegistered(scheme: string): boolean {
+  for (const root of ["HKCU\\Software\\Classes\\", "HKLM\\Software\\Classes\\"]) {
+    try {
+      execFileSync("reg", ["query", root + scheme], { stdio: "ignore" });
+      return true;
+    } catch {
+      // Try the next registry hive.
+    }
+  }
+  return false;
+}
+
+function windowsIdeaExecutable(): string {
+  const roots = [
+    path.join(process.env.ProgramFiles || "", "JetBrains"),
+    path.join(process.env["ProgramFiles(x86)"] || "", "JetBrains"),
+    path.join(process.env.LOCALAPPDATA || "", "JetBrains", "Toolbox", "apps"),
+  ];
+  const found: string[] = [];
+  const walk = (directory: string, depth: number) => {
+    if (depth < 0 || !fs.existsSync(directory)) return;
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const target = path.join(directory, entry.name);
+      if (entry.isFile() && /^idea64\.exe$/i.test(entry.name)) found.push(target);
+      else if (entry.isDirectory()) walk(target, depth - 1);
+    }
+  };
+  for (const root of roots) walk(root, 5);
+  return found.sort((left, right) => fs.statSync(right).mtimeMs - fs.statSync(left).mtimeMs)[0] || "";
+}
+
+function windowsCodexExecutable(): string {
+  const root = path.join(process.env.LOCALAPPDATA || "", "OpenAI", "Codex", "bin");
+  if (!fs.existsSync(root)) return "";
+  const matches = fs.readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(root, entry.name, "codex.exe"))
+    .filter((candidate) => fs.existsSync(candidate))
+    .sort((left, right) => fs.statSync(right).mtimeMs - fs.statSync(left).mtimeMs);
+  return matches[0] || "";
+}
+
+function windowsCliShim(ide: "cursor" | "vscode"): string {
+  const local = process.env.LOCALAPPDATA || "";
+  const programFiles = process.env.ProgramFiles || "";
+  const programFilesX86 = process.env["ProgramFiles(x86)"] || "";
+  const candidates = ide === "cursor"
+    ? [
+      path.join(local, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd"),
+      path.join(local, "Programs", "Cursor", "resources", "app", "bin", "cursor.cmd"),
+    ]
+    : [
+      path.join(local, "Programs", "Microsoft VS Code", "bin", "code.cmd"),
+      path.join(programFiles, "Microsoft VS Code", "bin", "code.cmd"),
+      path.join(programFilesX86, "Microsoft VS Code", "bin", "code.cmd"),
+    ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) || "";
+}
+
+function launchWindowsCli(ide: Ide, configuredCommand: string, fallbackName: string, workingDirectory: string): Promise<void> {
+  const fallback = configuredCommand || fallbackName;
+  const command = ide === "cursor-cli"
+    ? resolveCursorAgent(configuredCommand)
+    : ide === "codex-cli" && !configuredCommand
+      ? windowsCodexExecutable() || fallback
+      : fallback;
+  if (!windowsCommandAvailable(command)) return Promise.reject(new Error("未找到 " + (configuredCommand || fallbackName) + "。请安装，或在设置中填写完整路径"));
+  const comspec = process.env.ComSpec || "cmd.exe";
+  const script = "cd /d " + quoteWindows(workingDirectory) + " && " + quoteWindows(command);
+  return spawnIdeCommand(comspec, ["/d", "/s", "/c", "start", quoteWindows(ide), "cmd", "/k", script], ide);
+}
+
+function launchWindowsDesktopApp(ide: "claude" | "opencode", workingDirectory: string): Promise<void> {
+  const url = (ide === "opencode" ? "opencode://open-project?directory=" : "claude://code/new?folder=") + encodeURIComponent(workingDirectory);
+  const scheme = ide === "opencode" ? "opencode" : "claude";
+  if (!windowsProtocolRegistered(scheme)) return Promise.reject(new Error("未找到 " + (ide === "opencode" ? "OpenCode" : "Claude Code") + " 桌面应用。请先安装，或确认系统已注册对应的打开协议"));
+  return spawnIdeCommand(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "start", "", url], ide);
+}
+
 function spawnIdeCommand(command: string, args: string[], label: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
-    const child = spawn(command, args, { env, stdio: ["ignore", "ignore", "pipe"] });
+    const windowsShim = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
+    const file = windowsShim ? (process.env.ComSpec || "cmd.exe") : command;
+    const argv = windowsShim ? ["/d", "/s", "/c", [quoteWindows(command), ...args.map(quoteWindows)].join(" ")] : args;
+    const child = spawn(file, argv, { env, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     const timeout = setTimeout(() => {
       child.kill();
@@ -424,6 +552,11 @@ function launchIntelliJIdea(target: string, configuredCommand = ""): Promise<voi
     const apps = ["IntelliJ IDEA.app", "IntelliJ IDEA CE.app", "IntelliJ IDEA Community Edition.app"];
     const found = apps.flatMap((name) => [path.join("/Applications", name), path.join(os.homedir(), "Applications", name)]).find((candidate) => fs.existsSync(candidate));
     return spawnIdeCommand("/usr/bin/open", ["-na", found || "IntelliJ IDEA.app", "--args", target], "IntelliJ IDEA");
+  }
+  if (process.platform === "win32") {
+    const found = windowsIdeaExecutable();
+    if (!found) return Promise.reject(new Error("未找到 IntelliJ IDEA。请安装，或在设置中填写 idea64.exe 的完整路径"));
+    return spawnIdeCommand(found, [target], "IntelliJ IDEA");
   }
   return spawnIdeCommand("idea", [target], "IntelliJ IDEA");
 }
