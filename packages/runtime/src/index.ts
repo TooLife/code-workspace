@@ -491,7 +491,10 @@ function launchWindowsCli(ide: Ide, configuredCommand: string, fallbackName: str
   if (!windowsCommandAvailable(command)) return Promise.reject(new Error("未找到 " + (configuredCommand || fallbackName) + "。请安装，或在设置中填写完整路径"));
   const comspec = process.env.ComSpec || "cmd.exe";
   const script = "cd /d " + quoteWindows(workingDirectory) + " && " + quoteWindows(command);
-  return spawnIdeCommand(comspec, ["/d", "/s", "/c", "start", quoteWindows(ide), "cmd", "/k", script], ide);
+  const child = spawn(comspec, ["/d", "/c", "start", "\"\"", "cmd", "/k", script], { detached: true, stdio: "ignore", windowsHide: false });
+  child.once("error", () => {});
+  child.unref();
+  return Promise.resolve();
 }
 
 function launchWindowsDesktopApp(ide: "claude" | "opencode", workingDirectory: string): Promise<void> {
