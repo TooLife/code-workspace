@@ -1,6 +1,8 @@
 # 跨平台工作台改动
 
-同一份工作台数据库会在 macOS、Windows、Linux 上使用。这次改动让别的系统上的绝对路径保持原样，并让当前系统能打开已安装的开发工具。
+当前产品正式支持 macOS 和 Windows。“本机”指用户当前使用工作台网页的浏览器所在电脑，适用于任意浏览器；运行 API、数据库和后台任务的电脑称为“服务端机器”。本机操作必须真实作用于浏览器所在电脑，两个系统须具备一致的功能与完成标准。Linux 不属于当前正式支持范围。
+
+下文是历史路径兼容改动记录，其中“当前系统”指执行服务进程的系统。保留其他系统路径、登记挂载信息或在服务端打开工具，不代表已实现跨电脑的本机能力。当前跨电脑执行缺口已纳入项目任务，尚未完成双系统验收。
 
 ## 路径
 
@@ -27,14 +29,14 @@ Windows 上以 `/` 开头的路径视为 POSIX 绝对路径，macOS 和 Linux �
 
 Windows 上不再直接 `spawn` 一个不在 PATH 里的命令名。`.cmd` 和 `.bat` 通过 `cmd.exe /d /s /c` 启动。
 
-| 工具 | Windows 上的查找方式 |
-| --- | --- |
-| Cursor、Cursor Agent | `%LOCALAPPDATA%\Programs\cursor\resources\app\bin\cursor.cmd` |
-| VS Code | 用户目录或 Program Files 下的 `code.cmd` |
-| Codex、Codex CLI | `%LOCALAPPDATA%\OpenAI\Codex\bin\<版本>\codex.exe`，取修改时间最新的一份 |
-| IntelliJ IDEA | `Program Files\JetBrains` 或 Toolbox 下的 `idea64.exe` |
-| Claude Code、OpenCode 桌面版 | 先确认系统注册了 `claude` 或 `opencode` 协议，再用 `start` 打开 |
-| 其余 CLI | 在 PATH 或已解析出的绝对路径中查找，找到后用新的 `cmd /k` 窗口运行 |
+| 工具                         | Windows 上的查找方式                                                     |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| Cursor、Cursor Agent         | `%LOCALAPPDATA%\Programs\cursor\resources\app\bin\cursor.cmd`            |
+| VS Code                      | 用户目录或 Program Files 下的 `code.cmd`                                 |
+| Codex、Codex CLI             | `%LOCALAPPDATA%\OpenAI\Codex\bin\<版本>\codex.exe`，取修改时间最新的一份 |
+| IntelliJ IDEA                | `Program Files\JetBrains` 或 Toolbox 下的 `idea64.exe`                   |
+| Claude Code、OpenCode 桌面版 | 先确认系统注册了 `claude` 或 `opencode` 协议，再用 `start` 打开          |
+| 其余 CLI                     | 在 PATH 或已解析出的绝对路径中查找，找到后用新的 `cmd /k` 窗口运行       |
 
 未找到时返回明确的安装或设置路径提示。Linux 上的终端和桌面协议启动仍未接入。
 
@@ -61,7 +63,7 @@ index dfe8896..69ed341 100644
 @@ -26,6 +26,29 @@ export interface WorkbenchSettings {
    tools: { vscode: string; cursor: string; idea: string; claude: string; codex: string; cursorCli: string; opencode: string };
  }
- 
+
 +const WINDOWS_ABSOLUTE = /^[A-Za-z]:[\\/]/;
 +
 +export function isForeignAbsolutePath(stored: string): boolean {
@@ -226,7 +228,7 @@ index dfe8896..69ed341 100644
 +    ];
 +  return candidates.find((candidate) => fs.existsSync(candidate)) || "";
  }
- 
+
  function spawnIdeCommand(command: string, args: string[], label: string): Promise<void> {
 @@ -381,7 +480,10 @@ function spawnIdeCommand(command: string, args: string[], label: string): Promis
      const env = { ...process.env };
@@ -253,13 +255,13 @@ index dfe8896..69ed341 100644
  }
 ```
 
-### `apps/local-server/src/context.ts`
+### `apps/app-server/src/context.ts`
 
 ```diff
-diff --git a/apps/local-server/src/context.ts b/apps/local-server/src/context.ts
+diff --git a/apps/app-server/src/context.ts b/apps/app-server/src/context.ts
 index 8012619..7d958fa 100644
---- a/apps/local-server/src/context.ts
-+++ b/apps/local-server/src/context.ts
+--- a/apps/app-server/src/context.ts
++++ b/apps/app-server/src/context.ts
 @@ -5,6 +5,7 @@ import fs from "node:fs";
  import path from "node:path";
  import chokidar, { type FSWatcher } from "chokidar";
@@ -302,13 +304,13 @@ index 8012619..7d958fa 100644
      };
 ```
 
-### `apps/local-server/src/server.ts`
+### `apps/app-server/src/server.ts`
 
 ```diff
-diff --git a/apps/local-server/src/server.ts b/apps/local-server/src/server.ts
+diff --git a/apps/app-server/src/server.ts b/apps/app-server/src/server.ts
 index 9864593..f3d8d6c 100644
---- a/apps/local-server/src/server.ts
-+++ b/apps/local-server/src/server.ts
+--- a/apps/app-server/src/server.ts
++++ b/apps/app-server/src/server.ts
 @@ -20,7 +20,9 @@ import cookie from "@fastify/cookie";
  import fastifyStatic from "@fastify/static";
  import { auditVersion, validateWorkspaceSlug } from "@code-workspace/core";
@@ -332,7 +334,7 @@ index 9864593..f3d8d6c 100644
 @@ -108,23 +111,27 @@ function requirementBindError(db: WorkbenchDatabase, requirementId: string) {
    if (archiveState(db, "requirements", requirementId)) return { status: 409, error: "已归档需求不能关联" };
  }
- 
+
 +function presentedWorkspace(kind: string, workspaceFile: string): { kind: "local" | "virtual"; filePath: string } {
 +  const mounted = kind === "local" && localWorkspaceMounted(workspaceFile);
 +  return { kind: mounted ? "local" : "virtual", filePath: mounted ? workspaceFile : "" };
@@ -350,7 +352,7 @@ index 9864593..f3d8d6c 100644
      repositories: workspaceRepositories(db, String(workspace.id)),
    }));
  }
- 
+
  function attachRequirementWorkspaces<T extends JsonObject>(db: WorkbenchDatabase, rows: T[]) {
    const grouped = new Map<string, Array<{ id: string; slug: string; kind: string }>>();
 -  for (const link of db.prepare("SELECT id, requirement_id AS requirementId, slug, kind FROM workspaces WHERE requirement_id IS NOT NULL ORDER BY kind = 'virtual', slug").all() as Array<{ id: string; requirementId: string; slug: string; kind: string }>) {
@@ -370,7 +372,7 @@ index 9864593..f3d8d6c 100644
    const mounts = db.prepare("SELECT folder_path FROM workspace_repositories WHERE workspace_id = ?").all(id) as Array<{ folder_path: string }>;
    return { linked: true, sessions: listAgentSessions(os.homedir(), { containerDir: path.dirname(row.workspace_file), workspaceFile: row.workspace_file, mountPaths: mounts.map((mount) => mount.folder_path) }) };
  }
- 
+
  function workspaceRepositories(db: WorkbenchDatabase, workspaceId: string): JsonObject[] {
    return (db.prepare("SELECT repository_id AS repositoryId, mount_alias AS alias, folder_path AS folderPath, branch, from_ref AS fromBranch, mode AS fromMode, path_exists AS pathExists FROM workspace_repositories WHERE workspace_id = ? ORDER BY sort_order").all(workspaceId) as JsonObject[])
 -    .map((repo) => ({ ...repo, pathExists: Boolean(repo.pathExists) }));
@@ -380,7 +382,7 @@ index 9864593..f3d8d6c 100644
 +      return { ...repo, pathExists };
 +    });
  }
- 
+
  function validReleaseDate(value: unknown): boolean {
 @@ -448,8 +459,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
        id: row.id,
@@ -456,19 +458,19 @@ index 9864593..f3d8d6c 100644
        const mount = db.prepare("SELECT folder_path FROM workspace_repositories WHERE workspace_id = ? AND sort_order = ?").get(body.workspaceId, body.mountIndex) as { folder_path: string } | undefined;
 ```
 
-### `apps/local-server/src/repository-source.ts`
+### `apps/app-server/src/repository-source.ts`
 
 ```diff
-diff --git a/apps/local-server/src/repository-source.ts b/apps/local-server/src/repository-source.ts
+diff --git a/apps/app-server/src/repository-source.ts b/apps/app-server/src/repository-source.ts
 index 4d9394f..bc3484e 100644
---- a/apps/local-server/src/repository-source.ts
-+++ b/apps/local-server/src/repository-source.ts
+--- a/apps/app-server/src/repository-source.ts
++++ b/apps/app-server/src/repository-source.ts
 @@ -1,6 +1,7 @@
  import { execFile } from "node:child_process";
  import fs from "node:fs";
  import path from "node:path";
 +import { isForeignAbsolutePath } from "@code-workspace/runtime";
- 
+
  function git(args: string[], cwd?: string): Promise<string> {
    const command = cwd ? ["-C", cwd, ...args] : args;
 @@ -22,7 +23,7 @@ function cloneable(value: string) {
@@ -482,13 +484,13 @@ index 4d9394f..bc3484e 100644
    const cache = path.join(parent, ".workbench", "remote-sources", repo.id);
 ```
 
-### `apps/local-server/src/workspace-edit.ts`
+### `apps/app-server/src/workspace-edit.ts`
 
 ```diff
-diff --git a/apps/local-server/src/workspace-edit.ts b/apps/local-server/src/workspace-edit.ts
+diff --git a/apps/app-server/src/workspace-edit.ts b/apps/app-server/src/workspace-edit.ts
 index 7e67f15..b7f83f6 100644
---- a/apps/local-server/src/workspace-edit.ts
-+++ b/apps/local-server/src/workspace-edit.ts
+--- a/apps/app-server/src/workspace-edit.ts
++++ b/apps/app-server/src/workspace-edit.ts
 @@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
  import fs from "node:fs";
  import path from "node:path";
@@ -529,20 +531,20 @@ index 7e67f15..b7f83f6 100644
          })();
 ```
 
-### `apps/local-server/src/workspace-delete.ts`
+### `apps/app-server/src/workspace-delete.ts`
 
 ```diff
-diff --git a/apps/local-server/src/workspace-delete.ts b/apps/local-server/src/workspace-delete.ts
+diff --git a/apps/app-server/src/workspace-delete.ts b/apps/app-server/src/workspace-delete.ts
 index e216c4f..6a5d44e 100644
---- a/apps/local-server/src/workspace-delete.ts
-+++ b/apps/local-server/src/workspace-delete.ts
+--- a/apps/app-server/src/workspace-delete.ts
++++ b/apps/app-server/src/workspace-delete.ts
 @@ -2,6 +2,7 @@ import fs from "node:fs";
  import path from "node:path";
  import { execFileSync } from "node:child_process";
  import type { FastifyInstance } from "fastify";
 +import { localWorkspaceMounted } from "@code-workspace/runtime";
  import type { WorkbenchContextManager } from "./context.ts";
- 
+
  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 15000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).trim();
 @@ -18,7 +19,7 @@ export function registerWorkspaceDeletion(app: FastifyInstance, contexts: Workbe
      const discardChanges = (request.body as { discardChanges?: unknown }).discardChanges === true;
@@ -588,12 +590,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { buildServer } from "../apps/local-server/src/server.ts";
-import { isForeignAbsolutePath, localWorkspaceMounted, resolvePortablePath } from "../packages/runtime/src/index.ts";
+import { buildServer } from "../apps/app-server/src/server.ts";
+import {
+  isForeignAbsolutePath,
+  localWorkspaceMounted,
+  resolvePortablePath,
+} from "../packages/runtime/src/index.ts";
 
-const foreignWorkspace = process.platform === "win32"
-  ? "/Users/jason/Documents/code-workspace/cw-goods-notify-wms-v2/cw-goods-notify-wms-v2.code-workspace"
-  : "C:\\Users\\jason\\Documents\\code-workspace\\cw-goods-notify-wms-v2\\cw-goods-notify-wms-v2.code-workspace";
+const foreignWorkspace =
+  process.platform === "win32"
+    ? "/Users/jason/Documents/code-workspace/cw-goods-notify-wms-v2/cw-goods-notify-wms-v2.code-workspace"
+    : "C:\\Users\\jason\\Documents\\code-workspace\\cw-goods-notify-wms-v2\\cw-goods-notify-wms-v2.code-workspace";
 
 test("absolute paths from another operating system are not rewritten or treated as mounted", () => {
   assert.equal(isForeignAbsolutePath(foreignWorkspace), true);
@@ -614,26 +621,65 @@ test("absolute paths from another operating system are not rewritten or treated 
 
 test("a local workspace missing on this platform is presented as virtual and kept across indexing", async () => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-platform-server-"));
-  const app = await buildServer({ parent, projectRoot: process.cwd(), settingsFile: path.join(parent, "settings.json"), auth: false, watch: false });
+  const app = await buildServer({
+    parent,
+    projectRoot: process.cwd(),
+    settingsFile: path.join(parent, "settings.json"),
+    auth: false,
+    watch: false,
+  });
   try {
     const db = app.workbench.contexts.current().db;
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO workspaces(id, slug, workspace_file, description, mtime, snapshot_json, updated_at, kind) VALUES (?, ?, ?, ?, ?, '{}', ?, 'local')")
-      .run("foreign-local", "goods-notify-wms-v2", foreignWorkspace, "商品推送wms收尾", Date.now(), now);
+    db.prepare(
+      "INSERT INTO workspaces(id, slug, workspace_file, description, mtime, snapshot_json, updated_at, kind) VALUES (?, ?, ?, ?, ?, '{}', ?, 'local')",
+    ).run(
+      "foreign-local",
+      "goods-notify-wms-v2",
+      foreignWorkspace,
+      "商品推送wms收尾",
+      Date.now(),
+      now,
+    );
     app.workbench.contexts.current().reindex();
     const listed = (await app.inject({ method: "GET", url: "/api/workspaces" })).json();
     const workspace = listed.find((item) => item.id === "foreign-local");
     assert.equal(workspace.kind, "virtual");
     assert.equal(workspace.filePath, "");
-    assert.equal(db.prepare("SELECT kind, workspace_file FROM workspaces WHERE id = ?").get("foreign-local").kind, "local");
-    assert.equal(db.prepare("SELECT workspace_file FROM workspaces WHERE id = ?").get("foreign-local").workspace_file, foreignWorkspace);
-    const launch = await app.inject({ method: "POST", url: "/api/launches", payload: { workspaceId: "foreign-local", ide: "cursor", agent: "none" } });
+    assert.equal(
+      db.prepare("SELECT kind, workspace_file FROM workspaces WHERE id = ?").get("foreign-local")
+        .kind,
+      "local",
+    );
+    assert.equal(
+      db.prepare("SELECT workspace_file FROM workspaces WHERE id = ?").get("foreign-local")
+        .workspace_file,
+      foreignWorkspace,
+    );
+    const launch = await app.inject({
+      method: "POST",
+      url: "/api/launches",
+      payload: { workspaceId: "foreign-local", ide: "cursor", agent: "none" },
+    });
     assert.equal(launch.statusCode, 409);
     assert.equal(launch.json().code, "VIRTUAL_WORKSPACE");
 
-    db.prepare("INSERT INTO requirements(id, key, title, content_md, created_at, updated_at) VALUES (?, ?, ?, '', ?, ?)").run("req-foreign", "#90001", "跨平台加载", now, now);
-    db.prepare("UPDATE workspaces SET requirement_id = ? WHERE id = ?").run("req-foreign", "foreign-local");
-    db.prepare("INSERT INTO repositories(id, alias, canonical_path, subpath, source_hash, updated_at) VALUES (?, ?, ?, '', ?, ?)").run("repo-foreign", "ms-dayhandle", "/Users/jason/Documents/bgkj/DIEP/ms-dayhandle", "import", now);
+    db.prepare(
+      "INSERT INTO requirements(id, key, title, content_md, created_at, updated_at) VALUES (?, ?, ?, '', ?, ?)",
+    ).run("req-foreign", "#90001", "跨平台加载", now, now);
+    db.prepare("UPDATE workspaces SET requirement_id = ? WHERE id = ?").run(
+      "req-foreign",
+      "foreign-local",
+    );
+    db.prepare(
+      "INSERT INTO repositories(id, alias, canonical_path, subpath, source_hash, updated_at) VALUES (?, ?, ?, '', ?, ?)",
+    ).run(
+      "repo-foreign",
+      "ms-dayhandle",
+      "/Users/jason/Documents/bgkj/DIEP/ms-dayhandle",
+      "import",
+      now,
+    );
     const materialize = await app.inject({
       method: "POST",
       url: "/api/requirements/req-foreign/workspace",
@@ -646,7 +692,11 @@ test("a local workspace missing on this platform is presented as virtual and kep
     });
     assert.equal(materialize.statusCode, 400, materialize.body);
     assert.match(materialize.json().error, /远程地址/);
-    assert.equal(db.prepare("SELECT workspace_file FROM workspaces WHERE id = ?").get("foreign-local").workspace_file, foreignWorkspace);
+    assert.equal(
+      db.prepare("SELECT workspace_file FROM workspaces WHERE id = ?").get("foreign-local")
+        .workspace_file,
+      foreignWorkspace,
+    );
   } finally {
     await app.close();
     fs.rmSync(parent, { recursive: true, force: true });

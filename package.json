@@ -1,6 +1,6 @@
 {
   "name": "code-workspace-manager",
-  "description": "Local web workbench for managing repositories, workspaces, requirements, and releases.",
+  "description": "Web project workbench for macOS and Windows; local operations target the computer running the user's browser.",
   "version": "0.1.93",
   "engines": {
     "node": ">=22.12.0"
@@ -11,19 +11,21 @@
   ],
   "scripts": {
     "dev:web": "npm --workspace @code-workspace/web run dev",
-    "dev:server": "npm --workspace @code-workspace/local-server run dev",
+    "dev:server": "npm --workspace @code-workspace/app-server run dev",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "tsc --noEmit",
-    "workbench": "npm --workspace @code-workspace/local-server run dev -- --open",
+    "workbench": "npm --workspace @code-workspace/app-server run dev -- --open",
     "test": "node --import tsx --test test/*.test.mjs",
-    "start": "npm --workspace @code-workspace/local-server run start -- --open",
-    "shared": "npm --workspace @code-workspace/shared-server run dev",
-    "agent": "npm --workspace @code-workspace/local-agent run dev",
-    "shared:import": "tsx apps/shared-server/src/import-cli.ts"
+    "start": "npm --workspace @code-workspace/app-server run start -- --open",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "structure:check": "node scripts/check-structure.mjs",
+    "check": "npm run format:check && npm run structure:check && npm run typecheck && npm run build && npm test"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^24.5.2",
+    "prettier": "3.9.10",
     "tsup": "^8.5.0",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2"

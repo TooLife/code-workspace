@@ -1,6 +1,10 @@
 # Code Workspace Web 工作台
 
-Web 工作台是需求、版本、仓库与 Code Workspace 的本地主入口，直接通过浏览器使用。
+Web 工作台面向 macOS 和 Windows，通过浏览器管理需求、版本、仓库与 Code Workspace。
+
+“本机”指用户当前使用工作台网页的浏览器所在电脑，适用于该电脑上的任意浏览器；运行 API、数据库和后台任务的电脑称为“服务端机器”。两者可以是不同电脑。所有本机功能必须在 macOS 和 Windows 上具有一致的操作流程与完成标准，真实操作浏览器所在电脑。Linux 不属于当前正式支持范围。
+
+当前实现尚有跨电脑执行、配置隔离和本地状态判断缺口，不能将下述服务端运行机制视为本机功能已经完成双系统验收。
 
 ## 运行要求与启动
 
@@ -12,7 +16,7 @@ npm run build
 npm start -- --parent /absolute/path/to/workspaces
 ```
 
-`npm start` 运行构建后的本地服务并自动打开浏览器。`npm run workbench` 使用源码启动服务并打开浏览器，页面资源仍需先构建。
+`npm start` 在执行命令的机器上运行构建后的服务并自动打开浏览器。`npm run workbench` 使用源码启动服务并打开浏览器，页面资源仍需先构建。
 
 开发时分别运行：
 
@@ -21,27 +25,29 @@ npm run dev:server -- --parent /absolute/path/to/workspaces
 npm run dev:web
 ```
 
-开发页面默认位于 `http://127.0.0.1:4173`，Vite 将 `/api` 代理到 `127.0.0.1:46321`。直接访问页面即可自动建立本机会话，无需账号或启动参数。
+开发页面默认位于 `http://127.0.0.1:4173`，Vite 将 `/api` 代理到 `127.0.0.1:46321`。首次使用创建账号，后续输入用户名和密码登录；新增账号需要邀请码。
 
 服务支持 `--parent`、`--port`、`--settings-file` 和 `--open`。端口默认为 46321；改变服务端口后需同步调整开发代理。也可使用 `CWM_PARENT` 和 `CWM_PORT` 环境变量。
 
-首次启动请明确指定工作台根目录。后续启动从保存的设置读取根目录，设置页支持切换工作台；切换不复制业务数据，切回原路径即可访问原工作台。
+首次启动请明确指定服务端工作台根目录。后续启动从保存的服务端设置读取根目录。账号设置中的本机根目录用于浏览器所在电脑的本地资源；保存个人路径不代表服务端数据库已经迁移，也不代表本机文件已创建。
 
-## 数据边界
+## 当前服务端数据边界
+
+以下文件路径均相对于服务端机器，`<parent>` 指服务端工作台根目录。本机目录、工具与会话的实际执行位置须遵守上述产品定义。
 
 - `~/.code-workspace-manager/settings.json` 是全局启动文件，记录配置数据库位置。
 - `<parent>/.workbench/workbench.sqlite` 保存设置、仓库目录、需求、版本、验收项、关系、任务和审查历史。
 - `repos.yaml` 用于首次迁移已有仓库目录；迁移后的配置以数据库为准。
 - `.code-workspace` 文件记录 Workspace 实际挂载内容，保留已有 Workspace 数据格式兼容性。
-- `<parent>/.workbench/reports/` 保存版本审查的 Markdown 与 JSON 快照。
+- `<parent>/.workbench/version-reviews/<versionId>/runs/<runId>/` 保存发布完整性审查的 Markdown 与 JSON 快照。
 - `<parent>/.workbench/backups/` 保存数据库备份。
 - 设置中的外部 Workspace 路径可以引用 `.code-workspace` 文件或目录；导入不会复制、移动或改写原文件。
 
-文件索引刷新挂载快照，不覆盖需求绑定或人工验收数据。Workspace 创建和编辑使用 `packages/runtime/src/workspace.ts`；Git 操作通过 `git.ts` 直接传递参数执行。
+文件索引刷新挂载快照，不覆盖需求绑定或人工验收数据。Workspace 创建使用 `packages/runtime/src/workspaces/create.ts`，编辑逻辑位于 `apps/app-server/src/modules/workspaces/edit.ts`；Git 操作通过 `packages/runtime/src/git/commands.ts` 直接传递参数执行。完整模块映射见 [项目结构与代码规范](project-structure.md)。
 
 ## Agent 会话状态
 
-需求详情和 Workspace 详情中的 Agent 会话自动读取各工具的最新状态，并在页面可见时每 5 秒刷新。状态包括处理中、已完成、等待操作、已中断、失败和未知，不提供手动修改入口。
+需求详情和 Workspace 详情中的 Agent 会话应读取浏览器所在电脑上各工具的最新状态，并在页面可见时每 5 秒刷新。当前读取与打开逻辑仍在服务端运行，跨电脑使用尚待修复。状态包括处理中、已完成、等待操作、已中断、失败和未知，不提供手动修改入口。
 
 Cursor 读取本地 composer 状态，并比较最新消息与总状态的时间，识别中断后恢复、思考和工具执行中的会话；Claude Code 读取会话日志中的回复结束原因；Codex 读取最新一轮的开始、完成和中断事件；OpenCode 读取最新消息的完成时间、结束原因和错误。已完成表示最新一轮 Agent 回复结束，不代表需求已经验收。缺失、损坏或不支持的状态记录显示未知；日志只有未结束活动且超过 5 分钟未更新时也显示未知，不通过时间推断已完成。工具日志更新可能稍晚于应用中的实时状态。
 
@@ -53,18 +59,18 @@ Cursor 读取本地 composer 状态，并比较最新消息与总状态的时间
 
 ## 安全与工具启动
 
-Workspace 详情展示本机各 Agent 的会话与自动状态，可点击会话在对应应用中打开。页面不托管 Codex 执行，也不提供网页内发送指令或停止执行。
+Workspace 详情应展示本机各 Agent 的会话与自动状态，并在本机对应应用中打开会话；当前跨电脑执行缺口见上文。页面不托管 Codex 执行，也不提供网页内发送指令或停止执行。
 
-- HTTP 服务只绑定 `127.0.0.1`，拒绝非 loopback Host 和 Origin。
-- 页面自动通过同源请求建立 `HttpOnly`、`SameSite=Strict` Cookie；服务重启导致会话失效时，前端自动恢复并最多重试原请求一次。并发请求共用一次恢复。
-- 会话恢复接口只接受 loopback 客户端、与 Host 完全匹配的 Origin、同源 Fetch Metadata 和专用请求头；不向跨站页面开放。带 bootstrap 参数的旧启动链接仍兼容。
-- Web 页面直接调用服务打开已配置的 IDE 或独立工具。VS Code/Cursor 通过命令行打开 Workspace；桌面应用和系统终端集成依工具和操作系统支持而定。
+- HTTP 服务监听服务端机器的全部网卡。允许的 Host 和 Origin 只包括 localhost 以及服务端机器自己的地址，例如虚拟机网卡 `192.168.64.1` 和局域网地址。
+- 账号登录通过同源请求建立 `HttpOnly`、`SameSite=Strict` Cookie，登录会话存储在数据库中；会话无效时页面返回登录界面。
+- 登录及注册接口要求 Origin 与 Host 完全一致。旧启动链接的 bootstrap 参数不能绕过账号登录。
+- 打开 IDE、CLI 或独立工具的完成标准是在浏览器所在电脑打开正确项目。当前 Web 页面仍调用服务端命令执行；该实现不能满足跨电脑启动要求，需按 macOS 和 Windows 分别验收。
 - Workspace 创建使用结构化仓库、分支和模式参数。
 - 写任务串行执行；失败后保留 Git/文件现场，不自动删除或重试。
 
 ## 版本审查与验证
 
-结构审查检查 Workspace、预期仓库、路径、分支与人工验收状态，并保存不可变快照。历史报告不会随 Workspace 后续变化而漂移。
+当前发布完整性审查在服务端建立隔离仓库快照，检查 staging 是否包含版本内分支及提交、是否多出清单外变更、合入 production 是否冲突。历史报告保存不可变快照；这类明确的服务端任务不等同于本机挂载操作。
 
 ```bash
 npm test
@@ -72,4 +78,4 @@ npm run typecheck
 npm run build
 ```
 
-统一网站和本地助手模式的账号、设备、迁移及启动方式见 [shared-workbench.md](shared-workbench.md)。单机模式继续独立可用。
+产品由网页和服务端组成，保留单机运行能力；不新增桌面客户端或独立本地助手。网页访问成功与服务端测试通过，不能替代浏览器所在电脑的本机功能验收。

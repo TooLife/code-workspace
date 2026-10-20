@@ -1,0 +1,123 @@
+.settings-field-wide {
+  grid-column: 1 / -1;
+}
+.settings-fields .credential-clear {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.settings-fields .credential-clear input {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  margin: 0;
+}
+
+.notification-feature {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+.notification-feature h3 {
+  margin: 0;
+}
+.notification-feature label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.integrity-panel {
+  min-width: 0;
+}
+.integrity-report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.8 monospace;
+  max-height: 520px;
+  overflow: auto;
+  padding: 16px;
+  background: #f6f8fb;
+  border-radius: 8px;
+}
+.integrity-path {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: #788398;
+}
+
+.audit-progress-dialog {
+  width: min(680px, calc(100vw - 32px));
+}
+.audit-progress-steps {
+  list-style: none;
+  margin: 22px 0;
+  padding: 0;
+}
+.audit-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 12px 0;
+}
+.audit-step-number {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #edf1f6;
+  color: #8493a8;
+  font-size: 12px;
+}
+.audit-step strong {
+  font-size: 13px;
+}
+.audit-step p {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #7a8aa1;
+}
+.audit-step.done .audit-step-number {
+  background: #e6f4ed;
+  color: #168058;
+}
+.audit-step.active .audit-step-number {
+  background: #e8efff;
+  color: #155eef;
+  box-shadow: 0 0 0 4px #f3f6ff;
+}
+.audit-step.warning .audit-step-number {
+  background: #fff2dd;
+  color: #a86a11;
+}
+.audit-progress-log {
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: #f6f8fb;
+  border-radius: 8px;
+  font: 11px/1.8 monospace;
+}
+
+button.repository-delete {
+  color: #b23c3c;
+  border-color: #e8caca;
+  background: #fff;
+}
+button.repository-delete:hover {
+  background: #fff5f5;
+  border-color: #dbaaaa;
+}
+
+/* Compact workspace overview cards. */
+.workspace-grid .workspace-card {
+  min-height: 0;
+  padding: 18px;
+  gap: 8px;
+}

@@ -1,0 +1,128 @@
+import type { Agent } from "@code-workspace/contracts";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { type WorkbenchSettings } from "../settings/workbench-settings.ts";
+import { resolveCursorAgent } from "./cursor-agent.ts";
+import { spawnIdeCommand } from "./process.ts";
+import { windowsCliShim, windowsCodexExecutable, windowsIdeaExecutable } from "./windows.ts";
+
+export function toolboxIdeaScript(preferred = ""): string {
+  const directory = path.join(
+    os.homedir(),
+    "Library/Application Support/JetBrains/Toolbox/scripts",
+  );
+  if (!fs.existsSync(directory)) return "";
+  const names = fs.readdirSync(directory).filter((name) => /^idea(?:\d+)?$/i.test(name));
+  if (preferred) {
+    if (names.includes(preferred)) return path.join(directory, preferred);
+    if (preferred.toLowerCase() !== "idea") return "";
+  }
+  const match = names.find((name) => name.toLowerCase() === "idea") || names[0];
+  return match ? path.join(directory, match) : "";
+}
+
+export function launchIntelliJIdea(target: string, configuredCommand = ""): Promise<void> {
+  const command = configuredCommand || process.env.CWM_IDEA_PATH || "";
+  if (command) {
+    if (process.platform === "darwin" && command.endsWith(".app")) {
+      return spawnIdeCommand("/usr/bin/open", ["-na", command, "--args", target], "IntelliJ IDEA");
+    }
+    const resolved = path.isAbsolute(command) ? command : toolboxIdeaScript(command) || command;
+    return spawnIdeCommand(resolved, [target], "IntelliJ IDEA");
+  }
+  if (process.platform === "darwin") {
+    const script =
+      toolboxIdeaScript() ||
+      ["/usr/local/bin/idea", "/opt/homebrew/bin/idea"].find((candidate) =>
+        fs.existsSync(candidate),
+      ) ||
+      "";
+    if (script) return spawnIdeCommand(script, [target], "IntelliJ IDEA");
+    const apps = [
+      "IntelliJ IDEA.app",
+      "IntelliJ IDEA CE.app",
+      "IntelliJ IDEA Community Edition.app",
+    ];
+    const found = apps
+      .flatMap((name) => [
+        path.join("/Applications", name),
+        path.join(os.homedir(), "Applications", name),
+      ])
+      .find((candidate) => fs.existsSync(candidate));
+    return spawnIdeCommand(
+      "/usr/bin/open",
+      ["-na", found || "IntelliJ IDEA.app", "--args", target],
+      "IntelliJ IDEA",
+    );
+  }
+  if (process.platform === "win32") {
+    const found = windowsIdeaExecutable();
+    if (!found)
+      return Promise.reject(
+        new Error("未找到 IntelliJ IDEA。请安装，或在设置中填写 idea64.exe 的完整路径"),
+      );
+    return spawnIdeCommand(found, [target], "IntelliJ IDEA");
+  }
+  return spawnIdeCommand("idea", [target], "IntelliJ IDEA");
+}
+
+export function agentCommand(agent: Agent): string | null {
+  if (agent === "none") return null;
+  return agent === "claude"
+    ? process.env.CWM_CLAUDE_PATH || "claude"
+    : process.env.CWM_CODEX_PATH || "codex";
+}
+
+export function commandOnPath(name: string): string {
+  if (!name) return "";
+  try {
+    const command = process.platform === "win32" ? "where" : "/usr/bin/which";
+    const found = execFileSync(command, [name], {
+      encoding: "utf8",
+      timeout: 4000,
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean);
+    return found || "";
+  } catch {
+    return "";
+  }
+}
+
+export function macApplication(name: string): string {
+  return (
+    [path.join("/Applications", name), path.join(os.homedir(), "Applications", name)].find(
+      (candidate) => fs.existsSync(candidate),
+    ) || ""
+  );
+}
+
+export function detectToolCommands(): WorkbenchSettings["tools"] {
+  if (process.platform === "win32") {
+    return {
+      vscode: windowsCliShim("vscode") || commandOnPath("code"),
+      cursor: windowsCliShim("cursor") || commandOnPath("cursor"),
+      idea: windowsIdeaExecutable() || commandOnPath("idea64"),
+      claude: commandOnPath("claude"),
+      codex: windowsCodexExecutable() || commandOnPath("codex"),
+      cursorCli: commandOnPath("cursor-agent"),
+      opencode: commandOnPath("opencode"),
+    };
+  }
+  return {
+    vscode: commandOnPath("code") || macApplication("Visual Studio Code.app"),
+    cursor: commandOnPath("cursor") || macApplication("Cursor.app"),
+    idea: toolboxIdeaScript() || commandOnPath("idea") || macApplication("IntelliJ IDEA.app"),
+    claude: commandOnPath("claude"),
+    codex: commandOnPath("codex"),
+    cursorCli:
+      resolveCursorAgent("") === "cursor-agent"
+        ? commandOnPath("cursor-agent")
+        : resolveCursorAgent(""),
+    opencode: commandOnPath("opencode"),
+  };
+}

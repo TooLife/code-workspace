@@ -17,7 +17,15 @@ test("global settings persist paths and tool overrides outside the workspace roo
     parentFolder: path.join(home, "workspaces"),
     catalogFile: path.join(home, "catalogs", "repos.yaml"),
     workspaceSources: [path.join(home, "legacy")],
-    tools: { vscode: "/opt/bin/code", cursor: "", idea: "", claude: "claude", codex: "codex", cursorCli: "", opencode: "" },
+    tools: {
+      vscode: "/opt/bin/code",
+      cursor: "",
+      idea: "",
+      claude: "claude",
+      codex: "codex",
+      cursorCli: "",
+      opencode: "",
+    },
   };
 
   saveWorkbenchSettings(settingsFile, value);
@@ -32,10 +40,13 @@ test("external workspace scan accepts arbitrary names and resolves relative fold
   const repo = path.join(nested, "repo-core");
   fs.mkdirSync(repo, { recursive: true });
   const workspaceFile = path.join(nested, "payment-platform.code-workspace");
-  fs.writeFileSync(workspaceFile, JSON.stringify({
-    folders: [{ name: "repo-core", path: "repo-core" }],
-    settings: { "codeWorkspace.description": "Imported workspace" },
-  }));
+  fs.writeFileSync(
+    workspaceFile,
+    JSON.stringify({
+      folders: [{ name: "repo-core", path: "repo-core" }],
+      settings: { "codeWorkspace.description": "Imported workspace" },
+    }),
+  );
 
   const records = scanWorkspacePaths([path.join(root, "legacy")], 3);
 

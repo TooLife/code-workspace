@@ -23,7 +23,12 @@ test("runtime indexes repos.yaml and legacy workspace files without modifying th
       settings: {
         "codeWorkspace.description": "Legacy workspace",
         "codeWorkspace.repos": [
-          { alias: "repo-core", branch: "feature/legacy", from_branch: "origin/main", from_mode: "worktree" },
+          {
+            alias: "repo-core",
+            branch: "feature/legacy",
+            from_branch: "origin/main",
+            from_mode: "worktree",
+          },
         ],
       },
     }),

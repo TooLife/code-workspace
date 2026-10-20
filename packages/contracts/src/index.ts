@@ -1,6 +1,18 @@
 import { Type, type Static } from "@sinclair/typebox";
 
-export const IdeSchema = Type.Union([Type.Literal("vscode"), Type.Literal("cursor"), Type.Literal("cursor-agent"), Type.Literal("idea"), Type.Literal("codex"), Type.Literal("claude"), Type.Literal("opencode"), Type.Literal("codex-cli"), Type.Literal("cursor-cli"), Type.Literal("opencode-cli"), Type.Literal("claudecode-cli")]);
+export const IdeSchema = Type.Union([
+  Type.Literal("vscode"),
+  Type.Literal("cursor"),
+  Type.Literal("cursor-agent"),
+  Type.Literal("idea"),
+  Type.Literal("codex"),
+  Type.Literal("claude"),
+  Type.Literal("opencode"),
+  Type.Literal("codex-cli"),
+  Type.Literal("cursor-cli"),
+  Type.Literal("opencode-cli"),
+  Type.Literal("claudecode-cli"),
+]);
 export const AgentSchema = Type.Union([
   Type.Literal("none"),
   Type.Literal("claude"),
@@ -15,7 +27,9 @@ export const AuditResultSchema = Type.Union([
   Type.Literal("WARN"),
   Type.Literal("FAIL"),
 ]);
-export const EntityIdParamsSchema = Type.Object({ id: Type.String({ minLength: 1, maxLength: 128 }) });
+export const EntityIdParamsSchema = Type.Object({
+  id: Type.String({ minLength: 1, maxLength: 128 }),
+});
 export const ErrorSchema = Type.Object({
   error: Type.String(),
   code: Type.Optional(Type.String()),

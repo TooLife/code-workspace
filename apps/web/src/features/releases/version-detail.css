@@ -1,0 +1,776 @@
+.version-owner-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 10px;
+  color: #929eb0;
+  font-weight: 400;
+  line-height: 1.6;
+}
+.simple-option:has(input:disabled) {
+  color: #8d99ab;
+}
+
+.unscheduled-version-card {
+  background: linear-gradient(125deg, #f1f5fc, #fcfdff);
+  border-color: #d4dfef;
+}
+.unscheduled-status {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #e3ebf8;
+  color: #6883ab;
+}
+.unscheduled-detail .panel-heading {
+  flex-wrap: wrap;
+}
+.unscheduled-detail .panel-heading h3 small {
+  margin-left: 7px;
+  color: #95a2b4;
+  font-weight: 400;
+  font-size: 11px;
+}
+.unscheduled-search {
+  width: min(320px, 100%);
+  min-height: 34px;
+  font-size: 11px;
+  padding: 8px 10px;
+}
+.unscheduled-requirement > div {
+  min-width: 0;
+  flex: 1;
+}
+.unscheduled-requirement > div > span {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.unscheduled-requirement strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.unscheduled-requirement small {
+  font-size: 10px;
+  color: #94a0b2;
+}
+.requirement-release-unlinked {
+  text-decoration: none;
+}
+.requirement-release-unlinked:hover {
+  color: var(--blue);
+}
+
+.unscheduled-detail .unscheduled-search {
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: #f4f6f9;
+  color: #52647f;
+  padding: 9px 12px;
+  outline: none;
+  box-shadow: none;
+}
+.unscheduled-detail .unscheduled-search::placeholder {
+  color: #97a3b4;
+}
+.unscheduled-detail .unscheduled-search:hover {
+  background: #eef2f7;
+}
+.unscheduled-detail .unscheduled-search:focus {
+  background: #f8faff;
+  border-color: #c5d5ee;
+  box-shadow: 0 0 0 2px #1763ee0a;
+}
+
+.version-list-page > .page-heading {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.version-list-page > .page-heading > div:first-child {
+  display: flex;
+  align-items: center;
+}
+.version-list-page > .page-heading .eyebrow {
+  margin: 0;
+  line-height: 1;
+}
+.version-list-page > .page-heading .workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.version-list-page > .page-heading .workspace-actions > a,
+.version-list-page > .page-heading .workspace-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 38px;
+  min-height: 38px;
+  margin: 0;
+  padding: 0 14px;
+  font-size: 13px;
+  line-height: 1;
+}
+@media (max-width: 420px) {
+  .version-list-page > .page-heading {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .version-list-page > .page-heading .workspace-actions {
+    gap: 8px;
+  }
+}
+
+.version-list-page > .page-heading .workspace-actions > a,
+.version-list-page > .page-heading .workspace-actions > button {
+  width: 80px;
+  min-width: 80px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0;
+  flex: 0 0 80px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.version-list-page > .page-heading .workspace-actions > button > .icon {
+  display: none;
+}
+
+.unscheduled-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  border-top: 1px solid #edf1f5;
+}
+.unscheduled-row > .unscheduled-requirement {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+}
+.unscheduled-row .schedule-trigger {
+  flex-shrink: 0;
+  min-height: 30px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: #627b9e;
+  border: 1px solid #e1e7f0;
+  border-radius: 7px;
+  background: #f8fafd;
+  box-shadow: none;
+}
+.unscheduled-row .schedule-trigger:hover {
+  background: #edf3ff;
+  border-color: #c6d7f1;
+  color: var(--blue);
+}
+.schedule-dialog {
+  width: min(500px, calc(100vw - 32px));
+}
+.schedule-dialog > p {
+  font-size: 12px;
+  line-height: 1.8;
+  color: #8492a6;
+}
+.schedule-mode {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: #edf1f6;
+  border-radius: 9px;
+  margin: 20px 0;
+}
+.schedule-mode button {
+  flex: 1;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: #8694a8;
+  font-size: 12px;
+  padding: 9px;
+}
+.schedule-mode button[aria-pressed="true"] {
+  background: #fff;
+  color: #40597e;
+  box-shadow: 0 1px 4px #2436530c;
+}
+.schedule-dialog .schedule-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.schedule-fields label {
+  font-size: 12px;
+}
+.schedule-fields select,
+.schedule-fields input,
+.schedule-fields textarea {
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+}
+.schedule-help {
+  font-size: 11px;
+  color: #98a4b5;
+  line-height: 1.8;
+}
+.schedule-success {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  border-radius: 8px;
+  background: #edf5f1;
+  color: #548471;
+  font-size: 12px;
+}
+.schedule-success a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #4b7792;
+}
+.schedule-success .icon {
+  width: 14px;
+  height: 14px;
+}
+@media (max-width: 600px) {
+  .unscheduled-row {
+    flex-wrap: wrap;
+    gap: 0;
+    padding-bottom: 14px;
+  }
+  .unscheduled-row > .unscheduled-requirement {
+    flex-basis: 100%;
+  }
+  .unscheduled-row .schedule-trigger {
+    margin-left: auto;
+  }
+  .schedule-success {
+    flex-wrap: wrap;
+  }
+}
+
+/* Shared creation/editing workspace dialog. */
+.dialog-content.workspace-editor.workspace-creator {
+  height: min(740px, calc(100dvh - 48px));
+  width: min(840px, calc(100vw - 32px));
+  border-radius: 14px;
+}
+.workspace-creator .we-header {
+  padding: 14px 20px 12px;
+}
+.workspace-creator .we-header h2 {
+  margin: 0 0 3px;
+  font-size: 16px;
+}
+.workspace-editor .we-basics {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr);
+  gap: 18px;
+  margin: 0;
+  padding: 16px 24px;
+  border: 0;
+  border-bottom: 1px solid #e7ecf3;
+  flex-shrink: 0;
+}
+.workspace-editor .we-basics label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+}
+.workspace-editor .we-basics input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 8px 11px;
+  border: 1px solid #dce3ed;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.workspace-editor .we-basics small {
+  font-size: 10px;
+  color: #8191a9;
+}
+.workspace-creator .we-basics {
+  gap: 12px;
+  padding: 10px 20px 12px;
+}
+.workspace-creator .we-basics input {
+  min-height: 32px;
+  padding: 6px 10px;
+}
+.workspace-editor .we-requirement-link {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  min-width: 0;
+  padding: 12px 24px 0;
+}
+.workspace-creator .we-requirement-link {
+  padding: 8px 20px 0;
+}
+.workspace-editor .we-requirement-link button {
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 600;
+}
+.workspace-editor .we-requirement-link button:hover {
+  border: 0;
+  text-decoration: underline;
+}
+.workspace-editor .we-requirement-link button:disabled {
+  cursor: default;
+  text-decoration: none;
+}
+.workspace-editor .we-requirement-link button + button {
+  color: var(--muted);
+  font-weight: 500;
+}
+.dialog-overlay.we-requirement-overlay {
+  z-index: 40;
+}
+.dialog-content.we-requirement-dialog {
+  z-index: 41;
+  width: min(460px, calc(100vw - 32px));
+  padding: 16px 18px 14px;
+  border-radius: 14px;
+}
+.we-requirement-dialog h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  letter-spacing: -0.03em;
+}
+.we-requirement-dialog > p {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.we-requirement-dialog input {
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.we-requirement-dialog .binding-options {
+  max-height: 220px;
+}
+.we-requirement-dialog .simple-option {
+  gap: 8px;
+  padding: 4px 0;
+}
+.workspace-editor .we-advanced summary {
+  cursor: pointer;
+  color: #657997;
+  font-size: 12px;
+}
+.workspace-editor .we-advanced label {
+  margin-top: 12px;
+}
+.workspace-creator .we-selection-preview {
+  padding: 8px 20px;
+}
+.workspace-creator .we-preview-heading {
+  margin-bottom: 4px;
+}
+.workspace-creator .we-preview-list {
+  max-height: 88px;
+}
+.workspace-creator .we-preview-row {
+  margin-top: 3px;
+}
+.workspace-creator .we-body {
+  grid-template-columns: 240px minmax(0, 1fr);
+}
+.workspace-creator .we-picker {
+  padding: 12px 10px;
+}
+.workspace-creator .we-picker-heading {
+  padding: 0 6px 8px;
+}
+.workspace-creator .we-search {
+  min-height: 30px;
+  margin-bottom: 6px;
+}
+.workspace-creator .we-repo-option {
+  padding: 2px 8px;
+  margin-bottom: 2px;
+}
+.workspace-creator .we-repo-option button {
+  padding: 5px 0;
+  gap: 2px;
+}
+.workspace-creator .we-config {
+  padding: 16px 20px;
+}
+.workspace-creator .we-config-heading {
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+}
+.workspace-creator .we-fields {
+  gap: 12px;
+}
+.workspace-creator .we-fields input,
+.workspace-creator .we-fields select {
+  min-height: 34px;
+}
+.workspace-creator .we-empty {
+  padding: 36px 10px;
+}
+.workspace-creator .we-footer {
+  padding: 10px 20px;
+}
+@media (max-width: 640px) {
+  .workspace-editor .we-basics {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 12px 16px;
+  }
+  .workspace-editor .we-requirement-link {
+    padding: 10px 16px 0;
+  }
+  .workspace-creator .we-requirement-link {
+    padding: 8px 16px 0;
+  }
+  .workspace-creator .we-picker {
+    height: 148px;
+  }
+}
+
+.workspace-editor .we-basics + .we-selection-preview {
+  border-top: 0;
+  border-bottom: 1px solid #e7ecf3;
+}
+.dialog-content.workspace-editor:has(.we-basics) {
+  height: min(860px, calc(100dvh - 48px));
+}
+.dialog-content.workspace-editor.workspace-creator:has(.we-basics) {
+  height: min(740px, calc(100dvh - 48px));
+}
+
+/* Consistent action sizing across pages and dialogs. */
+:root {
+  --action-height: 38px;
+}
+:root
+  body
+  :is(
+    .page-heading,
+    .detail-hero,
+    .workspace-actions,
+    .panel-heading,
+    .workspace-section-heading,
+    .dialog-actions,
+    .we-footer,
+    .settings-save,
+    .archive-filters,
+    .archive-version-list,
+    .unscheduled-row
+  )
+  button,
+:root body :is(.button-link, .secondary-link),
+:root body button.primary,
+:root body .path-picker button,
+:root body .open-control .open-split button {
+  box-sizing: border-box;
+  height: var(--action-height);
+  min-height: var(--action-height);
+  padding-top: 0;
+  padding-bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.version-split-dialog {
+  width: min(720px, calc(100vw - 32px));
+}
+.split-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.split-requirements {
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}
+.split-requirements > label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+}
+.split-requirements input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.split-requirements b {
+  margin-right: 10px;
+  color: var(--blue);
+}
+.split-preview {
+  padding: 16px;
+  background: #f6f8fb;
+  border-radius: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.split-change {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.split-change small {
+  margin-left: auto;
+}
+@media (max-width: 640px) {
+  .split-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+.requirement-schedule-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.version-requirement-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.version-requirement-row:last-child {
+  border-bottom: 0;
+}
+.version-requirement-row > .relation-card {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+.version-requirement-row .schedule-trigger,
+.requirement-schedule-actions .schedule-trigger {
+  flex-shrink: 0;
+  height: var(--action-height);
+  min-height: var(--action-height);
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .version-requirement-row {
+    flex-wrap: wrap;
+    padding-bottom: 12px;
+  }
+  .version-requirement-row > .relation-card {
+    flex-basis: 100%;
+  }
+  .version-requirement-row > .schedule-trigger {
+    margin-left: auto;
+  }
+  .requirement-schedule-actions {
+    justify-content: flex-start;
+  }
+}
+
+.requirement-schedule-actions .schedule-tag-trigger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+  font-weight: 400;
+}
+.schedule-tag-trigger .requirement-version-meta {
+  margin-top: 0;
+}
+.schedule-tag-trigger:hover .requirement-version-tag {
+  border-color: #99b7eb;
+  background: #f1f6ff;
+}
+.schedule-tag-trigger:hover .version-meta-empty {
+  color: var(--blue);
+}
+.schedule-tag-trigger:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+.schedule-tag-trigger .version-meta-empty {
+  padding: 4px 8px;
+}
+
+.version-detail .version-requirement-row {
+  position: relative;
+  display: block;
+  padding: 18px 0;
+  border-bottom: 1px solid #edf0f5;
+}
+.version-detail .version-requirement-row:last-child {
+  border-bottom: 0;
+}
+.version-requirement-link {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+.version-requirement-link > b {
+  padding-right: 90px;
+  color: #6e819f;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.version-requirement-link > strong {
+  color: #233047;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.version-requirement-link:hover > strong {
+  color: var(--blue);
+}
+.version-detail .version-requirement-row > .schedule-inline-trigger {
+  position: absolute;
+  top: 9px;
+  right: 0;
+  height: 38px;
+  min-height: 38px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 6px;
+  color: #7b8ba3;
+  font-size: 11px;
+  font-weight: 500;
+}
+.version-detail .version-requirement-row > .schedule-inline-trigger:hover {
+  color: var(--blue);
+  background: #f2f6fc;
+}
+.version-detail .version-requirement-row > .schedule-inline-trigger:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* Align both detail columns and use an in-flow action row. */
+.version-detail .unified-main > .panel > .panel-heading,
+.version-detail .version-repositories-column > .panel > .panel-heading {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  margin: 0 0 16px;
+  padding: 0;
+}
+.version-detail .panel-heading > h3 {
+  margin: 0;
+  line-height: 1.5;
+}
+.version-detail .version-requirement-row {
+  padding: 10px 0 16px;
+}
+.version-detail .version-requirement-row:first-of-type {
+  padding-top: 0;
+}
+.version-requirement-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  margin-bottom: 2px;
+}
+.version-requirement-key {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #6e819f;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.version-requirement-uncovered {
+  flex-shrink: 0;
+  color: #b54d3e;
+  font-size: 11px;
+  font-weight: 500;
+}
+.version-requirement-title {
+  display: block;
+  color: #233047;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.version-requirement-title:hover {
+  color: var(--blue);
+}
+.version-detail .version-requirement-heading > .schedule-inline-trigger {
+  position: static;
+  flex-shrink: 0;
+  height: 38px;
+  min-height: 38px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: #7b8ba3;
+  font-size: 11px;
+  font-weight: 500;
+}
+.version-detail .version-requirement-heading > .schedule-inline-trigger:hover {
+  color: var(--blue);
+}
+.version-detail .version-requirement-heading > .schedule-inline-trigger:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}

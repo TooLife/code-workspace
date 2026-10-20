@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildServer } from "../apps/local-server/src/server.ts";
+import { buildServer } from "./helpers/server.mjs";
+import { createVersion } from "./helpers/releases.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -32,25 +34,66 @@ function readJobEvents(port, jobId, onData) {
       finish(reject, new Error(`SSE response did not close for job ${jobId}`));
       request?.destroy();
     }, 1000);
-    request = http.get({ host: "127.0.0.1", port, path: `/api/jobs/${jobId}/events` }, (response) => {
-      response.setEncoding("utf8");
-      response.on("data", (chunk) => {
-        body += chunk;
-        onData?.(body);
-      });
-      response.on("end", () => finish(resolve, { statusCode: response.statusCode, body }));
-      response.on("error", (error) => finish(reject, error));
-    });
+    request = http.get(
+      { host: "127.0.0.1", port, path: `/api/jobs/${jobId}/events` },
+      (response) => {
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => {
+          body += chunk;
+          onData?.(body);
+        });
+        response.on("end", () => finish(resolve, { statusCode: response.statusCode, body }));
+        response.on("error", (error) => finish(reject, error));
+      },
+    );
     request.on("error", (error) => finish(reject, error));
   });
 }
 
-test("local API persists a requirement and produces an immutable FAIL version report", async () => {
+test("local API persists an immutable BLOCKED integrity report for conflicting release branches", async (t) => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-api-"));
+  let app;
+  t.after(async () => {
+    await app?.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
   const repoPath = path.join(parent, "repo-core");
   fs.mkdirSync(repoPath);
-  fs.writeFileSync(path.join(parent, "repos.yaml"), `parent: "${parent}"\nbase: main\nrepos:\n  repo-core:\n    path: "${repoPath}"\n`);
-  const app = await buildServer({ parent, projectRoot, auth: false, watch: false });
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@localhost",
+        "-C",
+        repoPath,
+        ...args,
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+  git("init", "-b", "production");
+  fs.writeFileSync(path.join(repoPath, "README"), "base\n");
+  git("add", "README");
+  git("commit", "-m", "base");
+  git("checkout", "-b", "feature/201");
+  fs.writeFileSync(path.join(repoPath, "README"), "feature\n");
+  git("commit", "-am", "feature");
+  git("branch", "staging");
+  git("checkout", "production");
+  fs.writeFileSync(path.join(repoPath, "README"), "production\n");
+  git("commit", "-am", "production");
+  git("remote", "add", "origin", repoPath);
+  fs.writeFileSync(
+    path.join(parent, "repos.yaml"),
+    `parent: "${parent}"\nbase: main\nrepos:\n  repo-core:\n    path: "${repoPath}"\n`,
+  );
+  app = await buildServer({ parent, projectRoot, auth: false, watch: false });
 
   const repositories = (await app.inject({ method: "GET", url: "/api/repositories" })).json();
   assert.equal(repositories.length, 1);
@@ -68,40 +111,83 @@ test("local API persists a requirement and produces an immutable FAIL version re
   assert.equal(requirementResponse.statusCode, 201);
   const requirement = requirementResponse.json();
 
-  const versionResponse = await app.inject({
+  const unconfirmed = await app.inject({
     method: "POST",
     url: "/api/versions",
     payload: { name: "v2.1.0", requirementIds: [requirement.id] },
   });
-  assert.equal(versionResponse.statusCode, 201);
-  const version = versionResponse.json();
+  assert.equal(unconfirmed.statusCode, 409, unconfirmed.body);
+  assert.match(unconfirmed.json().error, /重新预览/);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/api/versions" })).json(), []);
+  const version = await createVersion(app, {
+    releaseDate: "2026-10-20",
+    requirementIds: [requirement.id],
+  });
 
-  const auditResponse = await app.inject({ method: "POST", url: `/api/versions/${version.id}/audits`, payload: {} });
-  assert.equal(auditResponse.statusCode, 202);
+  const auditResponse = await app.inject({
+    method: "POST",
+    url: `/api/versions/${version.id}/audits`,
+    payload: {},
+  });
+  assert.equal(auditResponse.statusCode, 202, auditResponse.body);
   const { jobId } = auditResponse.json();
-  let job;
-  for (let index = 0; index < 50; index += 1) {
-    job = (await app.inject({ method: "GET", url: `/api/jobs/${jobId}` })).json();
-    if (job.state === "succeeded" || job.state === "failed") break;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.equal(job.state, "succeeded");
+  await app.workbench.contexts.current().queue.whenIdle();
+  const job = (await app.inject({ method: "GET", url: `/api/jobs/${jobId}` })).json();
+  assert.equal(job.state, "succeeded", JSON.stringify(job));
 
-  const reportResponse = await app.inject({ method: "GET", url: `/api/versions/${version.id}/report` });
+  const reportResponse = await app.inject({
+    method: "GET",
+    url: `/api/versions/${version.id}/report`,
+  });
   assert.equal(reportResponse.statusCode, 200);
   const report = reportResponse.json();
-  assert.equal(report.result, "FAIL");
-  assert.deepEqual(report.findings.map((finding) => finding.kind), ["missing_workspace", "unchecked_acceptance"]);
-  assert.match(report.reportMd, /版本报告：v2\.1\.0/);
-  assert.ok(fs.readdirSync(path.join(parent, ".workbench", "reports")).some((name) => name.endsWith(".json")));
+  assert.equal(report.result, "BLOCKED");
+  assert.equal(report.snapshot.type, "release-integrity");
+  assert.equal(report.snapshot.results.length, 1);
+  const reviewed = report.snapshot.results[0];
+  assert.equal(reviewed.status, "CONFLICT");
+  assert.equal(reviewed.refs.production, git("rev-parse", "production"));
+  assert.equal(reviewed.refs.staging, git("rev-parse", "staging"));
+  assert.equal(reviewed.branches[0].status, "COVERED");
+  assert.match(report.reportMd, /staging 合入 production 存在冲突/);
+  const runDirectory = path.dirname(report.snapshot.workspaceFile);
+  const snapshotFile = path.join(runDirectory, "snapshot.json");
+  const markdownFile = path.join(runDirectory, "report.md");
+  const frozenSnapshot = fs.readFileSync(snapshotFile, "utf8");
+  assert.deepEqual(JSON.parse(frozenSnapshot), report.snapshot);
+  assert.equal(fs.readFileSync(markdownFile, "utf8"), report.reportMd);
 
-  await app.close();
+  const edited = await app.inject({
+    method: "PATCH",
+    url: `/api/requirements/${requirement.id}`,
+    payload: { title: "Changed after review" },
+  });
+  assert.equal(edited.statusCode, 200, edited.body);
+  const historical = await app.inject({
+    method: "GET",
+    url: `/api/versions/${version.id}/report`,
+  });
+  assert.equal(historical.statusCode, 200, historical.body);
+  assert.deepEqual(historical.json(), report);
+  assert.equal(fs.readFileSync(snapshotFile, "utf8"), frozenSnapshot);
+  assert.equal(fs.readFileSync(markdownFile, "utf8"), report.reportMd);
+  const history = await app.inject({
+    method: "GET",
+    url: `/api/versions/${version.id}/integrity-reports`,
+  });
+  assert.equal(history.statusCode, 200, history.body);
+  assert.equal(history.json()[0].stale, true);
+  assert.equal(history.json()[0].analysis.requirements[0].title, "API audit loop");
 });
 
 test("local API rejects a non-loopback Host", async () => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-security-"));
   const app = await buildServer({ parent, projectRoot, auth: false, watch: false });
-  const response = await app.inject({ method: "GET", url: "/api/health", headers: { host: "example.com" } });
+  const response = await app.inject({
+    method: "GET",
+    url: "/api/health",
+    headers: { host: "example.com" },
+  });
   assert.equal(response.statusCode, 403);
   await app.close();
 });
@@ -111,7 +197,9 @@ test("job SSE closes and cleans up for succeeded, failed, and cancelled snapshot
   const app = await buildServer({ parent, projectRoot, auth: false, watch: false });
   const queue = app.workbench.contexts.current().queue;
   const succeeded = queue.create("test.succeeded", {}, async () => ({ ok: true }));
-  const failed = queue.create("test.failed", {}, async () => { throw new Error("expected failure"); });
+  const failed = queue.create("test.failed", {}, async () => {
+    throw new Error("expected failure");
+  });
   await queue.whenIdle();
   const cancelled = queue.create("test.cancelled", {}, async () => ({ unexpected: true }));
   assert.equal(queue.cancel(cancelled), true);
@@ -119,7 +207,11 @@ test("job SSE closes and cleans up for succeeded, failed, and cancelled snapshot
   const port = await listenOnLoopback(app);
 
   try {
-    for (const [jobId, state] of [[succeeded, "succeeded"], [failed, "failed"], [cancelled, "cancelled"]]) {
+    for (const [jobId, state] of [
+      [succeeded, "succeeded"],
+      [failed, "failed"],
+      [cancelled, "cancelled"],
+    ]) {
       const response = await readJobEvents(port, jobId);
       assert.equal(response.statusCode, 200);
       assert.ok(response.body.includes(`"state":"${state}"`));
@@ -136,8 +228,12 @@ test("job SSE closes and cleans up when a pending job is cancelled after subscri
   const queue = app.workbench.contexts.current().queue;
   let markBlockerStarted;
   let releaseBlocker;
-  const blockerStarted = new Promise((resolve) => { markBlockerStarted = resolve; });
-  const blocker = new Promise((resolve) => { releaseBlocker = resolve; });
+  const blockerStarted = new Promise((resolve) => {
+    markBlockerStarted = resolve;
+  });
+  const blocker = new Promise((resolve) => {
+    releaseBlocker = resolve;
+  });
   queue.create("test.blocker", {}, async () => {
     markBlockerStarted();
     await blocker;
@@ -169,8 +265,12 @@ test("job SSE recovers a terminal transition in the subscription window", async 
   const queue = app.workbench.contexts.current().queue;
   let markBlockerStarted;
   let releaseBlocker;
-  const blockerStarted = new Promise((resolve) => { markBlockerStarted = resolve; });
-  const blocker = new Promise((resolve) => { releaseBlocker = resolve; });
+  const blockerStarted = new Promise((resolve) => {
+    markBlockerStarted = resolve;
+  });
+  const blocker = new Promise((resolve) => {
+    releaseBlocker = resolve;
+  });
   queue.create("test.blocker", {}, async () => {
     markBlockerStarted();
     await blocker;

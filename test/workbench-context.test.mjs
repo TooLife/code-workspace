@@ -7,9 +7,9 @@ import test from "node:test";
 import {
   WorkbenchContextManager,
   createWorkbenchContext,
-} from "../apps/local-server/src/context.ts";
-import { openDatabase } from "../apps/local-server/src/database.ts";
-import { JobQueue } from "../apps/local-server/src/jobs.ts";
+} from "../apps/app-server/src/infrastructure/context.ts";
+import { openDatabase } from "../apps/app-server/src/infrastructure/database.ts";
+import { JobQueue } from "../apps/app-server/src/modules/jobs/queue.ts";
 
 const tools = { vscode: "code", cursor: "cursor", claude: "claude", codex: "codex" };
 
@@ -77,21 +77,30 @@ test("context switch waits for jobs and rolls back failed candidates", async () 
 
   let release;
   let markStarted;
-  const started = new Promise((resolve) => { markStarted = resolve; });
-  first.queue.create("write", {}, () => new Promise((resolve) => {
-    release = resolve;
-    markStarted();
-  }));
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  first.queue.create(
+    "write",
+    {},
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+        markStarted();
+      }),
+  );
   await started;
 
   let switched = false;
-  const switching = manager.switchTo(settings("/b"), () => {
-    assert.equal(manager.current(), first);
-    assert.equal(first.closed, 0);
-  }).then((context) => {
-    switched = true;
-    return context;
-  });
+  const switching = manager
+    .switchTo(settings("/b"), () => {
+      assert.equal(manager.current(), first);
+      assert.equal(first.closed, 0);
+    })
+    .then((context) => {
+      switched = true;
+      return context;
+    });
 
   assert.throws(
     () => manager.forWrite(),
@@ -141,11 +150,18 @@ test("switch pauses a previously acquired context and resumes it after rollback"
   const old = manager.forWrite();
   let release;
   let markStarted;
-  const started = new Promise((resolve) => { markStarted = resolve; });
-  old.queue.create("blocking", {}, () => new Promise((resolve) => {
-    release = resolve;
-    markStarted();
-  }));
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  old.queue.create(
+    "blocking",
+    {},
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+        markStarted();
+      }),
+  );
   await started;
   const cancelDuringSwitch = old.queue.create("pending-cancel", {}, async () => undefined);
 
@@ -164,24 +180,30 @@ test("switch pauses a previously acquired context and resumes it after rollback"
     () => old.queue.create("late", {}, async () => undefined),
     errorWithCode("JOB_QUEUE_PAUSED"),
   );
-  assert.throws(
-    () => old.queue.cancel(cancelDuringSwitch),
-    errorWithCode("JOB_QUEUE_PAUSED"),
-  );
+  assert.throws(() => old.queue.cancel(cancelDuringSwitch), errorWithCode("JOB_QUEUE_PAUSED"));
   release();
   await assert.rejects(switching, /candidate failed/);
 
   let resumed = false;
-  old.queue.create("after-rollback", {}, async () => { resumed = true; });
+  old.queue.create("after-rollback", {}, async () => {
+    resumed = true;
+  });
   await old.queue.whenIdle();
   assert.equal(resumed, true);
 
   let markAfterRollbackStarted;
-  const afterRollbackStarted = new Promise((resolve) => { markAfterRollbackStarted = resolve; });
-  old.queue.create("blocking-after-rollback", {}, () => new Promise((resolve) => {
-    releaseAfterRollback = resolve;
-    markAfterRollbackStarted();
-  }));
+  const afterRollbackStarted = new Promise((resolve) => {
+    markAfterRollbackStarted = resolve;
+  });
+  old.queue.create(
+    "blocking-after-rollback",
+    {},
+    () =>
+      new Promise((resolve) => {
+        releaseAfterRollback = resolve;
+        markAfterRollbackStarted();
+      }),
+  );
   const cancelAfterRollback = old.queue.create("cancel-after-rollback", {}, async () => undefined);
   await afterRollbackStarted;
   assert.equal(old.queue.cancel(cancelAfterRollback), true);
@@ -210,24 +232,36 @@ test("async persistence rejection closes the candidate and restores the old queu
   assert.equal(contexts[1].closed, 1);
 
   let accepted = false;
-  first.queue.create("after-rollback", {}, async () => { accepted = true; });
+  first.queue.create("after-rollback", {}, async () => {
+    accepted = true;
+  });
   await first.queue.whenIdle();
   assert.equal(accepted, true);
 
   await manager.close();
-  for (const context of contexts) fs.rmSync(context.dataDirectory, { recursive: true, force: true });
+  for (const context of contexts)
+    fs.rmSync(context.dataDirectory, { recursive: true, force: true });
 });
 
 test("manager close blocks APIs and waits for a running job before closing", async (t) => {
   const first = fakeContext("/a");
-  const manager = new WorkbenchContextManager(first, async (nextSettings) => fakeContext(nextSettings.parentFolder));
+  const manager = new WorkbenchContextManager(first, async (nextSettings) =>
+    fakeContext(nextSettings.parentFolder),
+  );
   let release;
   let markStarted;
-  const started = new Promise((resolve) => { markStarted = resolve; });
-  first.queue.create("blocking", {}, () => new Promise((resolve) => {
-    release = resolve;
-    markStarted();
-  }));
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  first.queue.create(
+    "blocking",
+    {},
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+        markStarted();
+      }),
+  );
   await started;
 
   const closing = manager.close();
@@ -265,11 +299,18 @@ test("close racing with a switch closes the final active context", async () => {
   });
   let release;
   let markStarted;
-  const started = new Promise((resolve) => { markStarted = resolve; });
-  first.queue.create("blocking", {}, () => new Promise((resolve) => {
-    release = resolve;
-    markStarted();
-  }));
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  first.queue.create(
+    "blocking",
+    {},
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+        markStarted();
+      }),
+  );
   await started;
 
   const switching = manager.switchTo(settings("/b"), () => undefined);
@@ -286,25 +327,34 @@ test("close racing with a switch closes the final active context", async () => {
     manager.switchTo(settings("/c"), () => undefined),
     errorWithCode("WORKBENCH_CLOSED"),
   );
-  for (const context of contexts) fs.rmSync(context.dataDirectory, { recursive: true, force: true });
+  for (const context of contexts)
+    fs.rmSync(context.dataDirectory, { recursive: true, force: true });
 });
 
 test("whenIdle covers a failed job and the jobs queued after it", async () => {
   const context = fakeContext("/queue");
   let releaseFailure;
   let markStarted;
-  const started = new Promise((resolve) => { markStarted = resolve; });
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
   const failedId = context.queue.create("fails", {}, async () => {
     markStarted();
-    await new Promise((resolve) => { releaseFailure = resolve; });
+    await new Promise((resolve) => {
+      releaseFailure = resolve;
+    });
     throw new Error("expected job failure");
   });
   let followingRan = false;
-  const followingId = context.queue.create("following", {}, async () => { followingRan = true; });
+  const followingId = context.queue.create("following", {}, async () => {
+    followingRan = true;
+  });
   await started;
 
   let idle = false;
-  const drained = context.queue.whenIdle().then(() => { idle = true; });
+  const drained = context.queue.whenIdle().then(() => {
+    idle = true;
+  });
   await Promise.resolve();
   assert.equal(idle, false);
   releaseFailure();
@@ -328,8 +378,12 @@ test("created context indexes workspaces and closes owned resources idempotently
 
   let watcherClosed = 0;
   const watcher = {
-    on() { return watcher; },
-    async close() { watcherClosed += 1; },
+    on() {
+      return watcher;
+    },
+    async close() {
+      watcherClosed += 1;
+    },
   };
   const context = await createWorkbenchContext({
     settings: settings(parent),
@@ -392,8 +446,12 @@ test("context creation closes allocated database and watcher after partial initi
   let allocatedDatabase;
   let watcherClosed = 0;
   const watcher = {
-    on() { throw new Error("watch registration failed"); },
-    async close() { watcherClosed += 1; },
+    on() {
+      throw new Error("watch registration failed");
+    },
+    async close() {
+      watcherClosed += 1;
+    },
   };
   let unexpectedContext;
   let creationError;

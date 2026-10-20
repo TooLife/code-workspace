@@ -25,11 +25,13 @@
 ### Task 1: 可排空的 JobQueue 与工作台上下文
 
 **Files:**
-- Create: `apps/local-server/src/context.ts`
-- Modify: `apps/local-server/src/jobs.ts`
+
+- Create: `apps/app-server/src/context.ts`
+- Modify: `apps/app-server/src/jobs.ts`
 - Test: `test/workbench-context.test.mjs`
 
 **Interfaces:**
+
 - Consumes: `openDatabase(dataDirectory)`、`backupDatabase(db, dataDirectory)`、`JobQueue`、runtime 的 Catalog/Workspace 扫描函数。
 - Produces: `WorkbenchContext`、`WorkbenchContextSettings`、`createWorkbenchContext(options)`、`WorkbenchContextManager.current()`、`WorkbenchContextManager.forWrite()`、`WorkbenchContextManager.switchTo(settings, persist)`、`WorkbenchContextManager.close()`、`JobQueue.whenIdle()`。
 
@@ -43,14 +45,24 @@ test("context switch waits for jobs and rolls back a failed candidate", async ()
     return fakeContext(settings.parentFolder);
   });
   let release;
-  first.queue.create("write", {}, () => new Promise((resolve) => { release = resolve; }));
+  first.queue.create(
+    "write",
+    {},
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
   const switching = manager.switchTo(settings("/b"), () => undefined);
   assert.equal(manager.forWrite, undefined);
   assert.equal(manager.current().parent, "/a");
   release();
   await switching;
   assert.equal(manager.current().parent, "/b");
-  await assert.rejects(manager.switchTo(settings("/broken"), () => undefined), /candidate failed/);
+  await assert.rejects(
+    manager.switchTo(settings("/broken"), () => undefined),
+    /candidate failed/,
+  );
   assert.equal(manager.current().parent, "/b");
 });
 ```
@@ -115,10 +127,12 @@ Expected: PASS，覆盖等待、成功切换、候选失败回滚和旧上下文
 ### Task 2: Fastify API 改为动态上下文并实现热切换
 
 **Files:**
-- Modify: `apps/local-server/src/server.ts`
+
+- Modify: `apps/app-server/src/server.ts`
 - Modify: `test/workbench-settings-api.test.mjs`
 
 **Interfaces:**
+
 - Consumes: Task 1 的 `createWorkbenchContext`、`WorkbenchContextManager` 和 `WorkbenchSwitchingError`。
 - Produces: `GET /api/health` 的动态 `parent`；`PATCH /api/settings` 的原子切换；所有读写路由按请求捕获正确上下文。
 
@@ -126,7 +140,13 @@ Expected: PASS，覆盖等待、成功切换、候选失败回滚和旧上下文
 
 ```js
 test("settings hot-switches between isolated workbench roots", async () => {
-  const app = await buildServer({ parent: rootA, projectRoot, settingsFile, auth: false, watch: false });
+  const app = await buildServer({
+    parent: rootA,
+    projectRoot,
+    settingsFile,
+    auth: false,
+    watch: false,
+  });
   const created = await app.inject({
     method: "POST",
     url: "/api/requirements",
@@ -134,14 +154,21 @@ test("settings hot-switches between isolated workbench roots", async () => {
   });
   assert.equal(created.statusCode, 201);
 
-  const toB = await app.inject({ method: "PATCH", url: "/api/settings", payload: payloadFor(rootB) });
+  const toB = await app.inject({
+    method: "PATCH",
+    url: "/api/settings",
+    payload: payloadFor(rootB),
+  });
   assert.equal(toB.statusCode, 200, toB.body);
   assert.equal(toB.json().activeParent, rootB);
   assert.equal(toB.json().restartRequired, false);
   assert.deepEqual((await app.inject({ method: "GET", url: "/api/requirements" })).json(), []);
 
   await app.inject({ method: "PATCH", url: "/api/settings", payload: payloadFor(rootA) });
-  assert.equal((await app.inject({ method: "GET", url: "/api/requirements" })).json()[0].key, "REQ-A");
+  assert.equal(
+    (await app.inject({ method: "GET", url: "/api/requirements" })).json()[0].key,
+    "REQ-A",
+  );
 });
 ```
 
@@ -167,9 +194,10 @@ app.decorate("workbench", { contexts, bootstrapToken });
 ```ts
 const parentChanged = path.resolve(parentFolder) !== contexts.current().parent;
 const oldDefaultCatalog = path.join(current.parentFolder, "repos.yaml");
-const catalogFile = parentChanged && path.resolve(requestedCatalog) === path.resolve(oldDefaultCatalog)
-  ? path.join(parentFolder, "repos.yaml")
-  : path.resolve(requestedCatalog);
+const catalogFile =
+  parentChanged && path.resolve(requestedCatalog) === path.resolve(oldDefaultCatalog)
+    ? path.join(parentFolder, "repos.yaml")
+    : path.resolve(requestedCatalog);
 
 if (parentChanged) {
   await contexts.switchTo(nextSettings, (value) => saveWorkbenchSettings(settingsFile, value));
@@ -194,11 +222,13 @@ Expected: PASS，A/B 数据隔离、切回恢复、现有需求与版本流程�
 ### Task 3: 设置页无感切换反馈与全量查询刷新
 
 **Files:**
+
 - Modify: `apps/web/src/App.tsx`
 - Modify: `apps/web/src/styles.css`
 - Modify: `test/workbench-web-query.test.mjs`
 
 **Interfaces:**
+
 - Consumes: `PATCH /api/settings` 返回的新活动设置。
 - Produces: 根目录切换中的明确状态、成功后的全业务 Query 失效、失败后保留表单输入。
 
@@ -206,7 +236,16 @@ Expected: PASS，A/B 数据隔离、切回恢复、现有需求与版本流程�
 
 ```js
 assert.match(source, /WORKBENCH_QUERY_ROOTS/);
-for (const key of ["workspaces", "workspace", "requirements", "requirement", "versions", "version", "repositories", "repository"]) {
+for (const key of [
+  "workspaces",
+  "workspace",
+  "requirements",
+  "requirement",
+  "versions",
+  "version",
+  "repositories",
+  "repository",
+]) {
   assert.match(source, new RegExp(`"${key}"`));
 }
 assert.doesNotMatch(source, /根目录将在重启后生效/);
@@ -223,8 +262,14 @@ Expected: FAIL，因为当前只失效 Workspace 和仓库查询且仍渲染重�
 
 ```ts
 const WORKBENCH_QUERY_ROOTS = new Set([
-  "workspaces", "workspace", "requirements", "requirement",
-  "versions", "version", "repositories", "repository",
+  "workspaces",
+  "workspace",
+  "requirements",
+  "requirement",
+  "versions",
+  "version",
+  "repositories",
+  "repository",
 ]);
 
 async function invalidateWorkbenchQueries(client: QueryClient): Promise<void> {
@@ -253,17 +298,18 @@ Expected: PASS，查询刷新和现有目录选择器行为同时保留。
 ### Task 4: 文档与完整验收
 
 **Files:**
+
 - Modify: `docs/web-workbench.md`
 - Test: `test/workbench-context.test.mjs`
 - Test: `test/workbench-settings-api.test.mjs`
 - Test: `test/workbench-web-query.test.mjs`
 
 **Interfaces:**
+
 - Consumes: Tasks 1-3 的最终行为。
 - Produces: 用户可见的路径语义、切换失败语义和兼容说明。
 
 - [ ] **Step 1: 更新运行与数据目录文档**
-
 
 - [ ] **Step 2: 运行类型检查**
 
@@ -275,7 +321,7 @@ Expected: PASS，无 TypeScript 错误。
 
 Run: `npm run build`
 
-Expected: PASS，Web、local-server 和共享 packages 均成功构建。
+Expected: PASS，Web、app-server 和共享 packages 均成功构建。
 
 - [ ] **Step 4: 运行完整测试基线**
 

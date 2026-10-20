@@ -1,0 +1,399 @@
+/* Shared detail pages: compact headers, content surface and quiet metadata rail. */
+.unified-detail .detail-hero,
+.settings-detail > .page-heading {
+  min-height: 0;
+  padding: 0 0 20px;
+  margin: 0 0 20px;
+  border: 0;
+  border-bottom: 1px solid #e3e7ed;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.unified-detail .detail-hero > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+.unified-detail .detail-hero h1,
+.settings-detail .page-heading h1 {
+  font-size: clamp(25px, 3vw, 36px);
+  letter-spacing: -1px;
+  line-height: 1.25;
+  margin: 4px 0 8px;
+  overflow-wrap: break-word;
+}
+.requirement-detail .detail-hero h1 {
+  font-size: clamp(23px, 2.7vw, 31px);
+}
+.unified-detail .detail-hero p,
+.settings-detail .page-heading p {
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--muted);
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.unified-detail .detail-hero .eyebrow,
+.settings-detail .eyebrow {
+  color: #7c8ba1;
+  font-size: 10px;
+  letter-spacing: 1.4px;
+}
+.unified-detail .detail-hero .workspace-actions {
+  flex-shrink: 0;
+}
+.unified-detail .detail-hero button,
+.unified-detail .detail-hero .button-link {
+  font-size: 12px;
+  min-height: 36px;
+  padding: 8px 13px;
+}
+.unified-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 32px;
+  align-items: start;
+}
+.unified-main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.unified-main > .panel {
+  padding: 20px;
+  min-height: 0;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: none;
+  border: 1px solid #e3e8ef;
+}
+.unified-detail .panel-heading {
+  margin-bottom: 15px;
+  gap: 12px;
+}
+.unified-detail .panel-heading h3 {
+  font-size: 13px;
+  margin: 0;
+}
+.unified-detail .panel-heading button {
+  font-size: 11px;
+  min-height: 30px;
+  padding: 6px 10px;
+}
+.unified-main .panel > p {
+  color: #7c899d;
+  font-size: 12px;
+  line-height: 1.9;
+}
+.unified-main .prose > p {
+  white-space: pre-wrap;
+}
+.unified-main .panel > h3 {
+  font-size: 12px;
+  color: #7a889e;
+  margin: 23px 0 12px;
+}
+.unified-detail .relation-card {
+  padding: 18px 0;
+  gap: 16px;
+}
+.unified-detail .relation-card > div {
+  min-width: 0;
+  flex: 1;
+  gap: 14px;
+}
+.unified-detail .relation-card b {
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  min-width: 52px;
+}
+.unified-detail .relation-card strong {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.unified-detail .repo-row {
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 16px 0;
+}
+.unified-detail .repo-row > div {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.unified-detail .repo-row strong {
+  font-size: 12px;
+}
+.unified-detail .repo-row small {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.unified-detail .repo-row code,
+.unified-detail .repo-row > span {
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.unified-sidebar {
+  min-width: 0;
+}
+.unified-sidebar > section,
+.unified-sidebar > .panel {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  padding: 5px 0 22px;
+  min-height: 0;
+}
+.unified-sidebar > section + section,
+.unified-sidebar > .panel {
+  padding-top: 22px;
+  border-top: 1px solid #e3e7ed;
+}
+.unified-sidebar h2,
+.unified-sidebar h3 {
+  font-size: 13px;
+  margin: 0 0 19px;
+  font-weight: 600;
+}
+.unified-sidebar p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.8;
+}
+.unified-sidebar dl {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 16px 12px;
+  align-items: start;
+  margin: 0;
+}
+.unified-sidebar dt,
+.unified-sidebar dd {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.65;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.unified-sidebar dt {
+  color: #8b96a7;
+}
+.unified-sidebar dd {
+  color: #5f7089;
+}
+.unified-sidebar dd code {
+  display: block;
+  font-size: 10px;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.soft-path {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.unified-detail .panel {
+  min-height: 0;
+}
+.unified-sidebar .metric-row {
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  margin: 16px 0 0;
+}
+.unified-sidebar .metric-row > div {
+  border: 0;
+  padding: 8px 0;
+  display: flex;
+  justify-content: space-between;
+}
+.unified-sidebar .metric-row small {
+  font-size: 11px;
+  color: #8b96a7;
+}
+.unified-sidebar .metric-row strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+.unified-sidebar .version-repository-heading a,
+.unified-sidebar .version-repository-heading strong {
+  font-size: 12px;
+}
+.unified-sidebar .version-repository-heading small {
+  font-size: 10px;
+}
+.unified-sidebar .version-branch-list code {
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.settings-layout {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 34px;
+  align-items: start;
+}
+.settings-navigation {
+  position: sticky;
+  top: 100px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.settings-navigation a {
+  padding: 11px 14px;
+  font-size: 12px;
+  color: #53647d;
+  border-radius: 8px;
+  text-decoration: none;
+}
+.settings-navigation a:hover,
+.settings-navigation a:focus-visible {
+  background: #e9eef6;
+  color: var(--blue);
+}
+.settings-navigation p {
+  padding: 14px;
+  font-size: 11px;
+  line-height: 1.9;
+  color: #929cab;
+  border-top: 1px solid #e3e7ed;
+}
+.settings-detail .settings-form {
+  min-width: 0;
+}
+.settings-detail .settings-section {
+  display: block;
+  padding: 24px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid #e3e8ef;
+  box-shadow: none;
+  scroll-margin-top: 105px;
+}
+.settings-detail .settings-copy {
+  margin-bottom: 22px;
+  max-width: none;
+}
+.settings-detail .settings-copy h2 {
+  font-size: 14px;
+  margin: 0 0 8px;
+}
+.settings-detail .settings-copy p {
+  font-size: 12px;
+  line-height: 1.8;
+  margin: 0;
+}
+.settings-detail .settings-fields {
+  min-width: 0;
+}
+.settings-detail .settings-fields label {
+  font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.settings-detail .settings-fields input,
+.settings-detail .settings-fields textarea,
+.settings-detail .path-picker {
+  min-width: 0;
+  max-width: 100%;
+}
+.settings-detail .settings-fields input {
+  font-size: 12px;
+  min-width: 0;
+}
+.settings-detail .path-list {
+  grid-template-columns: 90px minmax(0, 1fr);
+}
+.settings-detail .path-list dt,
+.settings-detail .path-list dd {
+  font-size: 11px;
+  line-height: 1.65;
+  min-width: 0;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.settings-detail .settings-save {
+  border-radius: 10px;
+  padding: 13px 16px;
+  background: #ffffffed;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 -4px 20px #18243b05;
+}
+.settings-detail .settings-save span {
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.settings-detail .settings-save button {
+  font-size: 12px;
+}
+@media (max-width: 900px) {
+  .unified-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+  .unified-sidebar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+  }
+  .unified-sidebar > section + section,
+  .unified-sidebar > .panel {
+    padding-top: 5px;
+    border-top: 0;
+  }
+  .settings-layout {
+    grid-template-columns: 145px minmax(0, 1fr);
+    gap: 20px;
+  }
+}
+@media (max-width: 640px) {
+  .unified-detail .detail-hero {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 15px;
+  }
+  .unified-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .unified-sidebar > section + section,
+  .unified-sidebar > .panel {
+    border-top: 1px solid #e3e7ed;
+    padding-top: 20px;
+  }
+  .settings-layout {
+    display: block;
+  }
+  .settings-navigation {
+    position: static;
+    flex-direction: row;
+    margin-bottom: 18px;
+    flex-wrap: wrap;
+  }
+  .settings-navigation p {
+    display: none;
+  }
+  .settings-detail .settings-section {
+    padding: 18px;
+  }
+  .settings-detail .tool-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .unified-main > .panel {
+    padding: 17px;
+  }
+}

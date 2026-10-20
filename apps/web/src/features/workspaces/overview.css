@@ -1,0 +1,360 @@
+.workspace-card .workspace-card-heading {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 10px;
+}
+.workspace-card-heading .workspace-glyph {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  font-size: 10px;
+}
+.workspace-card-heading .open-arrow {
+  width: 24px;
+  height: 24px;
+}
+.workspace-card .workspace-card-heading h2 {
+  margin: 0;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.workspace-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.workspace-card-badges .workspace-link-status,
+.workspace-card-badges .archive-label {
+  width: auto;
+  margin: 0;
+  padding: 2px 6px;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.workspace-grid .workspace-card p {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-height: 0;
+}
+.workspace-grid .workspace-card footer {
+  padding-top: 12px;
+  margin-top: auto;
+  gap: 8px;
+}
+@media (max-width: 600px) {
+  .workspace-grid .workspace-card {
+    padding: 16px;
+  }
+}
+
+/* Keep workspace cards uniform even with long names and descriptions. */
+.workspace-grid .workspace-card {
+  height: 160px;
+  box-sizing: border-box;
+}
+.workspace-grid .workspace-card.workspace-creating-card.logs-open {
+  height: auto;
+  min-height: 160px;
+}
+.workspace-grid .workspace-card p.is-empty {
+  color: #a8b1c0;
+}
+.workspace-card .workspace-card-heading h2 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+}
+.workspace-grid .workspace-card p {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+}
+.workspace-card-badges {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.workspace-card-badges > span {
+  white-space: nowrap;
+}
+.workspace-grid .workspace-card .workspace-card-heading,
+.workspace-grid .workspace-card p,
+.workspace-grid .workspace-card .workspace-card-badges,
+.workspace-grid .workspace-card footer {
+  flex-shrink: 0;
+}
+
+.workspace-card .workspace-card-heading {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.workspace-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.workspace-kind-badge.virtual {
+  color: #45669c;
+  background: #f0f4fc;
+  border-color: #d8e2f3;
+}
+.workspace-kind-badge.local {
+  color: #28745a;
+  background: #eff8f3;
+  border-color: #d5eadf;
+}
+.repository-review-toggle {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+}
+.repository-review-toggle input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: 0 0 16px;
+}
+
+.workspace-session-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.workspace-session-row > button.workspace-session {
+  flex: 1;
+  min-width: 0;
+}
+.workspace-session-row .session-status {
+  flex: 0 0 auto;
+  min-width: 56px;
+  margin: 0;
+  padding: 4px 7px;
+  text-align: center;
+  white-space: nowrap;
+  border: 1px solid #dce3ed;
+  border-radius: 6px;
+  background: #f4f7fb;
+  color: #768399;
+  font-size: 11px;
+}
+.workspace-session-row .session-status.processing {
+  background: #edf4ff;
+  border-color: #c9dcfb;
+  color: #2563eb;
+}
+.workspace-session-row .session-status.completed {
+  background: #ecf9f2;
+  border-color: #c5e8d5;
+  color: #23865b;
+}
+.workspace-session-row .session-status.waiting {
+  background: #fff8e8;
+  border-color: #f0dba7;
+  color: #986914;
+}
+.workspace-session-row .session-status.failed,
+.workspace-session-row .session-status.interrupted {
+  background: #fff1f1;
+  border-color: #efcccc;
+  color: #a94b4b;
+}
+
+.workspace-detail-identity {
+  flex: 1;
+}
+.workspace-config-path {
+  margin-top: 7px;
+  color: #8a94a4;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.workspace-requirement-section {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 0 0 20px;
+}
+.workspace-requirement-section h2 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+.workspace-requirement-section p {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+.workspace-requirement-section > button {
+  padding: 5px 10px;
+  min-height: 30px;
+  font-size: 11px;
+}
+.workspace-requirement-section .workspace-requirement-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  min-width: 0;
+}
+.workspace-requirement-section .workspace-requirement-link > span {
+  margin: 0;
+}
+.workspace-agents-panel {
+  border: 1px solid #e3e7ed;
+  border-radius: 14px;
+  padding: 20px;
+  background: #fff;
+  margin-bottom: 24px;
+}
+.workspace-agents-panel .workspace-sessions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 20px;
+}
+.workspace-agents-panel .workspace-session-row {
+  min-width: 0;
+}
+.workspace-agents-panel .workspace-sessions strong {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mount-commits {
+  margin: 10px 0 0 47px;
+  border-top: 1px solid #edf0f4;
+  padding-top: 8px;
+}
+.mount-commits-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+}
+.mount-commits-heading strong {
+  font-weight: 600;
+  color: #54627a;
+}
+.mount-commits-heading small {
+  margin-left: 7px;
+  font-size: 10px;
+  color: #8a94a4;
+  font-weight: 400;
+}
+.mount-commits-heading > span {
+  color: #8a94a4;
+  font-size: 10px;
+}
+.mount-commits-heading .commit-refresh {
+  margin-left: auto;
+  min-height: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--blue);
+  font-size: 11px;
+}
+.mount-commits > p {
+  font-size: 11px;
+  color: #8a94a4;
+  margin: 6px 0 0;
+}
+.mount-commits ul {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 0;
+}
+.mount-commits li {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 110px 100px;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.mount-commits li > code {
+  color: #5272a5;
+  font-size: 10px;
+}
+.commit-subject {
+  color: #3f4d62;
+  overflow-wrap: anywhere;
+}
+.commit-author {
+  color: #8792a3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mount-commits time {
+  color: #8792a3;
+  font-size: 10px;
+  text-align: right;
+}
+.mount-commits-actions {
+  display: flex;
+  gap: 16px;
+}
+.mount-commits-actions button {
+  padding: 4px 0;
+  margin-top: 6px;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--blue);
+  font-size: 11px;
+}
+@media (max-width: 900px) {
+  .workspace-detail-header {
+    flex-wrap: wrap;
+  }
+  .workspace-detail-identity {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 560px) {
+  .workspace-agents-panel {
+    padding: 16px;
+  }
+  .workspace-agents-panel .workspace-sessions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace-mount-main {
+    gap: 10px;
+  }
+  .mount-commits {
+    margin-left: 0;
+  }
+  .mount-commits li {
+    grid-template-columns: 65px minmax(0, 1fr);
+    gap: 2px 8px;
+  }
+  .commit-author {
+    grid-column: 2;
+  }
+  .mount-commits time {
+    grid-column: 2;
+    text-align: left;
+  }
+}

@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { directoryPickerCommand } from "../packages/runtime/src/index.ts";
-import { buildServer } from "../apps/local-server/src/server.ts";
+import { buildServer } from "./helpers/server.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -50,7 +50,11 @@ test("directory picker API returns an existing selected directory and treats can
   assert.equal(success.json().path, selected);
 
   nextSelection = null;
-  const cancelled = await app.inject({ method: "POST", url: "/api/dialogs/select-directory", payload: {} });
+  const cancelled = await app.inject({
+    method: "POST",
+    url: "/api/dialogs/select-directory",
+    payload: {},
+  });
   assert.equal(cancelled.statusCode, 204);
 
   const invalid = await app.inject({
@@ -63,7 +67,10 @@ test("directory picker API returns an existing selected directory and treats can
 });
 
 test("settings UI renders input and select button inside one path picker component", () => {
-  const source = fs.readFileSync(path.join(projectRoot, "apps", "web", "src", "App.tsx"), "utf8");
+  const source = fs.readFileSync(
+    path.join(projectRoot, "apps", "web", "src", "shared", "ui", "PathPicker.tsx"),
+    "utf8",
+  );
   assert.match(source, /function PathPicker/);
   assert.match(source, /className="path-picker"[^]*<input[^]*<button[^]*选择目录/);
 });

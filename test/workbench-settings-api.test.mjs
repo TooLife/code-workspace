@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildServer } from "../apps/local-server/src/server.ts";
+import { buildServer } from "./helpers/server.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -26,10 +26,13 @@ test("settings API persists external sources and reindexes imported workspaces",
   const settingsFile = path.join(root, "settings.json");
   fs.mkdirSync(parent);
   fs.mkdirSync(repo, { recursive: true });
-  fs.writeFileSync(path.join(external, "existing.code-workspace"), JSON.stringify({
-    folders: [{ name: "repo-web", path: "repo-web" }],
-    settings: { "codeWorkspace.description": "Existing workspace" },
-  }));
+  fs.writeFileSync(
+    path.join(external, "existing.code-workspace"),
+    JSON.stringify({
+      folders: [{ name: "repo-web", path: "repo-web" }],
+      settings: { "codeWorkspace.description": "Existing workspace" },
+    }),
+  );
   const app = await buildServer({ parent, projectRoot, settingsFile, auth: false, watch: false });
 
   const save = await app.inject({
@@ -60,7 +63,13 @@ test("settings API rejects relative and missing import paths", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-settings-invalid-"));
   const parent = path.join(root, "managed");
   fs.mkdirSync(parent);
-  const app = await buildServer({ parent, projectRoot, settingsFile: path.join(root, "settings.json"), auth: false, watch: false });
+  const app = await buildServer({
+    parent,
+    projectRoot,
+    settingsFile: path.join(root, "settings.json"),
+    auth: false,
+    watch: false,
+  });
   const response = await app.inject({
     method: "PATCH",
     url: "/api/settings",
@@ -70,7 +79,7 @@ test("settings API rejects relative and missing import paths", async () => {
   await app.close();
 });
 
-test("repository POST persists only to the active custom catalog", async () => {
+test("repository POST persists in the active database across restart and preserves legacy YAML", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-settings-custom-catalog-post-"));
   const parent = path.join(root, "managed");
   const repositoryPath = path.join(root, "repo-added");
@@ -79,8 +88,16 @@ test("repository POST persists only to the active custom catalog", async () => {
   fs.mkdirSync(parent);
   fs.mkdirSync(repositoryPath);
   fs.writeFileSync(customCatalog, `parent: "${parent}"\nbase: main\nrepos: {}\n`);
-  fs.writeFileSync(settingsFile, `${JSON.stringify(settingsPayload(parent, customCatalog), null, 2)}\n`);
-  const app = await buildServer({ parent, projectRoot, settingsFile, auth: false, watch: false });
+  fs.writeFileSync(
+    settingsFile,
+    `${JSON.stringify(settingsPayload(parent, customCatalog), null, 2)}\n`,
+  );
+  const legacyCatalog = fs.readFileSync(customCatalog, "utf8");
+  let app = await buildServer({ parent, projectRoot, settingsFile, auth: false, watch: false });
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 
   const created = await app.inject({
     method: "POST",
@@ -88,15 +105,25 @@ test("repository POST persists only to the active custom catalog", async () => {
     payload: { alias: "repo-added", path: repositoryPath },
   });
   assert.equal(created.statusCode, 201, created.body);
-  const savedCatalog = fs.readFileSync(customCatalog, "utf8");
-  assert.ok(savedCatalog.includes("  repo-added:"));
-  assert.ok(savedCatalog.includes(`    path: "${repositoryPath}"`));
+  assert.equal(fs.readFileSync(customCatalog, "utf8"), legacyCatalog);
   assert.equal(fs.existsSync(path.join(parent, "repos.yaml")), false);
+  const stored = app.workbench.contexts
+    .current()
+    .db.prepare("SELECT path FROM repository_catalog WHERE alias = ?")
+    .get("repo-added");
+  assert.equal(stored.path, repositoryPath);
   assert.equal(
     (await app.inject({ method: "GET", url: "/api/repositories" })).json()[0].path,
     repositoryPath,
   );
   await app.close();
+  app = await buildServer({ parent, projectRoot, settingsFile, auth: false, watch: false });
+  const listed = await app.inject({ method: "GET", url: "/api/repositories" });
+  assert.equal(listed.statusCode, 200, listed.body);
+  assert.equal(listed.json().length, 1);
+  assert.equal(listed.json()[0].id, created.json().id);
+  assert.equal(listed.json()[0].path, repositoryPath);
+  assert.equal(fs.readFileSync(customCatalog, "utf8"), legacyCatalog);
 });
 
 test("repository POST accepts a remote URL without a local path", async () => {
@@ -117,7 +144,10 @@ test("repository POST accepts a remote URL without a local path", async () => {
   const created = await app.inject({
     method: "POST",
     url: "/api/repositories",
-    payload: { alias: "ms-price", remoteUrl: "https://e.coding.net/baiguokeji/GDSPYDIEP/ms-price.git" },
+    payload: {
+      alias: "ms-price",
+      remoteUrl: "https://e.coding.net/baiguokeji/GDSPYDIEP/ms-price.git",
+    },
   });
   assert.equal(created.statusCode, 201, created.body);
   const body = created.json();
@@ -133,13 +163,16 @@ test("repository POST accepts a remote URL without a local path", async () => {
   const duplicate = await app.inject({
     method: "POST",
     url: "/api/repositories",
-    payload: { alias: "ms-price", remoteUrl: "https://e.coding.net/baiguokeji/GDSPYDIEP/ms-price.git" },
+    payload: {
+      alias: "ms-price",
+      remoteUrl: "https://e.coding.net/baiguokeji/GDSPYDIEP/ms-price.git",
+    },
   });
   assert.equal(duplicate.statusCode, 409, duplicate.body);
   await app.close();
 });
 
-test("repository PATCH persists only to the active custom catalog", async () => {
+test("repository PATCH persists in the active database across restart without reimporting legacy YAML", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-settings-custom-catalog-patch-"));
   const parent = path.join(root, "managed");
   const oldPath = path.join(root, "repo-old");
@@ -149,18 +182,30 @@ test("repository PATCH persists only to the active custom catalog", async () => 
   fs.mkdirSync(parent);
   fs.mkdirSync(oldPath);
   fs.mkdirSync(newPath);
-  fs.writeFileSync(customCatalog, [
-    `parent: "${parent}"`,
-    "base: main",
-    "repos:",
-    "  repo-existing:",
-    `    path: "${oldPath}"`,
-    "    last_from_mode: worktree",
-    "",
-  ].join("\n"));
-  fs.writeFileSync(settingsFile, `${JSON.stringify(settingsPayload(parent, customCatalog), null, 2)}\n`);
-  const app = await buildServer({ parent, projectRoot, settingsFile, auth: false, watch: false });
+  fs.writeFileSync(
+    customCatalog,
+    [
+      `parent: "${parent}"`,
+      "base: main",
+      "repos:",
+      "  repo-existing:",
+      `    path: "${oldPath}"`,
+      "    last_from_mode: worktree",
+      "",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    settingsFile,
+    `${JSON.stringify(settingsPayload(parent, customCatalog), null, 2)}\n`,
+  );
+  const legacyCatalog = fs.readFileSync(customCatalog, "utf8");
+  let app = await buildServer({ parent, projectRoot, settingsFile, auth: false, watch: false });
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   const repository = (await app.inject({ method: "GET", url: "/api/repositories" })).json()[0];
+  assert.equal(repository.path, oldPath);
 
   const updated = await app.inject({
     method: "PATCH",
@@ -168,15 +213,25 @@ test("repository PATCH persists only to the active custom catalog", async () => 
     payload: { path: newPath, subpath: "packages/api" },
   });
   assert.equal(updated.statusCode, 200, updated.body);
-  const savedCatalog = fs.readFileSync(customCatalog, "utf8");
-  assert.ok(savedCatalog.includes(`    path: "${newPath}"`));
-  assert.ok(savedCatalog.includes('    subpath: "packages/api"'));
-  assert.equal(savedCatalog.includes(oldPath), false);
+  assert.equal(fs.readFileSync(customCatalog, "utf8"), legacyCatalog);
+  const stored = app.workbench.contexts
+    .current()
+    .db.prepare("SELECT path, subpath FROM repository_catalog WHERE alias = ?")
+    .get("repo-existing");
+  assert.deepEqual(stored, { path: newPath, subpath: "packages/api" });
   assert.equal(fs.existsSync(path.join(parent, "repos.yaml")), false);
   const reindexed = (await app.inject({ method: "GET", url: "/api/repositories" })).json()[0];
   assert.equal(reindexed.path, newPath);
   assert.equal(reindexed.subpath, "packages/api");
   await app.close();
+  app = await buildServer({ parent, projectRoot, settingsFile, auth: false, watch: false });
+  const listed = await app.inject({ method: "GET", url: "/api/repositories" });
+  assert.equal(listed.statusCode, 200, listed.body);
+  assert.equal(listed.json().length, 1);
+  assert.equal(listed.json()[0].id, repository.id);
+  assert.equal(listed.json()[0].path, newPath);
+  assert.equal(listed.json()[0].subpath, "packages/api");
+  assert.equal(fs.readFileSync(customCatalog, "utf8"), legacyCatalog);
 });
 
 test("settings hot-switches between isolated workbench roots and restores the first root", async () => {
@@ -186,7 +241,13 @@ test("settings hot-switches between isolated workbench roots and restores the fi
   const settingsFile = path.join(root, "settings.json");
   fs.mkdirSync(rootA);
   fs.mkdirSync(rootB);
-  const app = await buildServer({ parent: rootA, projectRoot, settingsFile, auth: false, watch: false });
+  const app = await buildServer({
+    parent: rootA,
+    projectRoot,
+    settingsFile,
+    auth: false,
+    watch: false,
+  });
 
   const createdA = await app.inject({
     method: "POST",
@@ -238,7 +299,13 @@ test("a failed root switch preserves the active context, saved settings, and wri
   fs.mkdirSync(rootA);
   fs.mkdirSync(brokenRoot);
   fs.writeFileSync(path.join(brokenRoot, ".workbench"), "blocks context directory creation");
-  const app = await buildServer({ parent: rootA, projectRoot, settingsFile, auth: false, watch: false });
+  const app = await buildServer({
+    parent: rootA,
+    projectRoot,
+    settingsFile,
+    auth: false,
+    watch: false,
+  });
 
   const baseline = await app.inject({
     method: "PATCH",
@@ -251,7 +318,12 @@ test("a failed root switch preserves the active context, saved settings, and wri
   const created = await app.inject({
     method: "POST",
     url: "/api/requirements",
-    payload: { key: "REQ-STABLE", title: "Survives failed switch", acceptanceItems: [], repositories: [] },
+    payload: {
+      key: "REQ-STABLE",
+      title: "Survives failed switch",
+      acceptanceItems: [],
+      repositories: [],
+    },
   });
   assert.equal(created.statusCode, 201, created.body);
 
@@ -271,7 +343,12 @@ test("a failed root switch preserves the active context, saved settings, and wri
   const writeAfterFailure = await app.inject({
     method: "POST",
     url: "/api/requirements",
-    payload: { key: "REQ-STILL-WRITABLE", title: "Old queue resumed", acceptanceItems: [], repositories: [] },
+    payload: {
+      key: "REQ-STILL-WRITABLE",
+      title: "Old queue resumed",
+      acceptanceItems: [],
+      repositories: [],
+    },
   });
   assert.equal(writeAfterFailure.statusCode, 201, writeAfterFailure.body);
   await app.close();
@@ -286,7 +363,10 @@ test("health, settings, custom catalog, and directory picker use the active cont
   fs.mkdirSync(rootA);
   fs.mkdirSync(rootB);
   fs.writeFileSync(customCatalog, `parent: "${rootB}"\nbase: main\nrepos: {}\n`);
-  fs.writeFileSync(settingsFile, `${JSON.stringify(settingsPayload(rootB, customCatalog), null, 2)}\n`);
+  fs.writeFileSync(
+    settingsFile,
+    `${JSON.stringify(settingsPayload(rootB, customCatalog), null, 2)}\n`,
+  );
   let pickerInitialPath;
   const app = await buildServer({
     parent: rootA,
@@ -307,7 +387,11 @@ test("health, settings, custom catalog, and directory picker use the active cont
   assert.equal(settings.catalogFile, customCatalog);
   assert.equal(settings.paths.database, path.join(rootB, ".workbench", "workbench.sqlite"));
 
-  const picker = await app.inject({ method: "POST", url: "/api/dialogs/select-directory", payload: {} });
+  const picker = await app.inject({
+    method: "POST",
+    url: "/api/dialogs/select-directory",
+    payload: {},
+  });
   assert.equal(picker.statusCode, 204, picker.body);
   assert.equal(pickerInitialPath, rootB);
 
@@ -335,7 +419,9 @@ test("a caller-supplied switch-start callback cannot interrupt a root switch", a
     settingsFile,
     auth: false,
     watch: false,
-    onSwitchStart: () => { throw new Error("test-only observer must not run in production"); },
+    onSwitchStart: () => {
+      throw new Error("test-only observer must not run in production");
+    },
   });
 
   try {
@@ -359,7 +445,9 @@ test("write routes return a structured conflict while the workbench is switching
   fs.mkdirSync(rootA);
   fs.mkdirSync(rootB);
   let markSwitchStarted;
-  const switchStarted = new Promise((resolve) => { markSwitchStarted = resolve; });
+  const switchStarted = new Promise((resolve) => {
+    markSwitchStarted = resolve;
+  });
   const app = await buildServer({
     parent: rootA,
     projectRoot,
@@ -376,7 +464,9 @@ test("write routes return a structured conflict while the workbench is switching
   };
 
   let releaseJob;
-  const blocked = new Promise((resolve) => { releaseJob = resolve; });
+  const blocked = new Promise((resolve) => {
+    releaseJob = resolve;
+  });
   app.workbench.contexts.current().queue.create("test.block-switch", {}, async () => blocked);
   const switching = app.inject({
     method: "PATCH",
