@@ -41,6 +41,12 @@ export interface WorkbenchContext {
 export interface CreateWorkbenchContextOptions {
   central?: boolean;
   settings: WorkbenchContextSettings;
+  /**
+   * Where the SQLite file and its reports/backups live, when it is not <parentFolder>/.workbench.
+   * A container mounts the database at a fixed path while the settings still record the
+   * workspace root as the host's absolute path, so the stored parentFolder must not decide this.
+   */
+  dataDirectory?: string;
   watch?: boolean;
   openDatabase?: typeof openDatabase;
   backupDatabase?: typeof backupDatabase;
@@ -60,7 +66,7 @@ export async function createWorkbenchContext(
 ): Promise<WorkbenchContext> {
   const { settings } = options;
   const parent = path.resolve(settings.parentFolder);
-  const dataDirectory = path.join(parent, ".workbench");
+  const dataDirectory = path.resolve(options.dataDirectory ?? path.join(parent, ".workbench"));
   const reportsDirectory = path.join(dataDirectory, "reports");
   fs.mkdirSync(reportsDirectory, { recursive: true });
   const db = (options.openDatabase ?? openDatabase)(dataDirectory);

@@ -24,6 +24,13 @@ function openBrowser(url: string): void {
   child.unref();
 }
 
+function list(value: string | undefined): string[] {
+  return (value || "")
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 const currentFile = fileURLToPath(import.meta.url);
 const projectRoot = path.resolve(path.dirname(currentFile), "../../..");
 const settingsFile = path.resolve(argument("--settings-file") || defaultWorkbenchSettingsFile());
@@ -47,6 +54,10 @@ const server = await buildServer({
   token,
   settingsFile,
   publicOrigin: process.env.CWM_PUBLIC_ORIGIN,
+  trustedHosts: [
+    ...list(process.env.CWM_TRUSTED_HOSTS),
+    ...list(process.env.CWM_PUBLIC_ORIGIN ? new URL(process.env.CWM_PUBLIC_ORIGIN).host : ""),
+  ],
 });
 
 await server.listen({ host: "0.0.0.0", port });

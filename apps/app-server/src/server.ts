@@ -4,7 +4,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { loadWorkbenchSettings } from "./infrastructure/config-store.ts";
+import { loadWorkbenchSettings, workbenchDataDirectory } from "./infrastructure/config-store.ts";
 import {
   createWorkbenchContext,
   WorkbenchContextManager,
@@ -12,7 +12,7 @@ import {
   type WorkbenchContext,
   type WorkbenchContextSettings,
 } from "./infrastructure/context.ts";
-import { allowedPageHost } from "./modules/accounts/access-policy.ts";
+import { allowedPageHost, requestHostname } from "./modules/accounts/access-policy.ts";
 import { registerAccountRoutes } from "./modules/accounts/routes.ts";
 import { readLogin } from "./modules/accounts/service.ts";
 import { registerArchives } from "./modules/archive/routes.ts";
@@ -37,6 +37,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     options.settingsFile ??
     path.join(process.env.HOME || fallbackParent, ".code-workspace-manager", "settings.json");
   const initialSettings = loadWorkbenchSettings(settingsFile, fallbackParent);
+  // Fixed per process: the pointer file, not settings.parentFolder, says where workbench.sqlite
+  // lives. In a container the mounted database and the recorded workspace root differ.
+  const dataDirectory = workbenchDataDirectory(settingsFile, fallbackParent);
   const contextSettings = new WeakMap<WorkbenchContext, WorkbenchContextSettings>();
   const createContext = async (settings: WorkbenchContextSettings) => {
     const settingsRef = {
@@ -46,6 +49,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     };
     const context = await createWorkbenchContext({
       settings: settingsRef,
+      dataDirectory,
       watch: options.watch,
       central: true,
     });
@@ -72,7 +76,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.addHook("onRequest", async (request, reply) => {
     const host = request.headers.host ?? "";
     const configuredHost = options.publicOrigin ? new URL(options.publicOrigin).host : undefined;
-    if (!allowedPageHost(host, request.ip) && host !== configuredHost) {
+    // A container sees the Docker gateway as the client address, so the loopback rule cannot
+    // admit a browser reaching a published port. CWM_TRUSTED_HOSTS names that entry explicitly.
+    const trustedHost = options.trustedHosts?.includes(requestHostname(host).toLowerCase());
+    if (!allowedPageHost(host, request.ip) && host !== configuredHost && !trustedHost) {
       return reply.code(403).send({ error: "仅允许本机访问", code: "LOCAL_ONLY" });
     }
     const origin = request.headers.origin;
