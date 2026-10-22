@@ -1,5 +1,3 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&display=swap");
-
 :root {
   --paper: #f4f6f9;
   --surface: rgba(255, 255, 255, 0.9);
@@ -14,7 +12,13 @@
   --amber: #ad6500;
   --red: #c43b46;
   --radius: 17px;
-  font-family: "Manrope", "PingFang SC", sans-serif;
+  font-family:
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "PingFang SC",
+    sans-serif;
   color: var(--ink);
   background: var(--paper);
   font-synthesis: none;
