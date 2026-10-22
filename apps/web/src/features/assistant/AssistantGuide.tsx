@@ -12,6 +12,7 @@ import {
   checkAssistant,
   closeAssistant,
   pairAssistant,
+  pairAssistantWithPrompt,
   revokeAssistant,
   setAssistantPort,
   showAssistant,
@@ -208,18 +209,34 @@ export function AssistantGuide() {
           {state.status === "unpaired" && (
             <section>
               <h3>确认当前电脑</h3>
-              <p>输入助手终端显示的配对码，5 分钟有效。</p>
-              <label>
-                配对码
-                <input value={code} autoComplete="off" onChange={(e) => setCode(e.target.value)} />
-              </label>
+              <p>
+                点击后会在新标签页打开本机助手的确认页，在那里点「允许」即完成配对，5 分钟有效。
+              </p>
               <button
                 className="primary"
                 disabled={busy}
-                onClick={() => action(() => pairAssistant(code))}
+                onClick={() => action(pairAssistantWithPrompt)}
               >
-                确认连接
+                {busy ? "等待本机确认…" : "打开确认页并配对"}
               </button>
+              <details>
+                <summary>改用终端配对码</summary>
+                <p>
+                  无法打开新标签页时，可运行 <code>cwm-assistant pair</code>{" "}
+                  并输入终端显示的配对码。
+                </p>
+                <label>
+                  配对码
+                  <input
+                    value={code}
+                    autoComplete="off"
+                    onChange={(e) => setCode(e.target.value)}
+                  />
+                </label>
+                <button disabled={busy} onClick={() => action(() => pairAssistant(code))}>
+                  确认连接
+                </button>
+              </details>
             </section>
           )}
           {state.capabilities && (

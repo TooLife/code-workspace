@@ -181,3 +181,56 @@ test("pairing expires after five wrong codes and rejects expired authorization",
     verifyGrant(signMessage({ exp: Date.now() - 1 }, signer.privateKey), signer.publicKey),
   );
 });
+
+test("pairing confirmation page approves once and is unreachable from other origins", async (t) => {
+  const f = await fixture(t);
+  const grant = async () =>
+    (
+      await f.central("POST", "/assistant/grants", {
+        browserId: f.browserId,
+        deviceId: f.store.state.identity.id,
+      })
+    ).body.token;
+  const started = await f.app.inject({
+    method: "POST",
+    url: "/v1/pairings/request",
+    headers: { host: f.host, origin: f.origin },
+    payload: { token: await grant() },
+  });
+  assert.equal(started.statusCode, 200, started.body);
+  const { requestId, confirmUrl } = started.json();
+  assert.equal(confirmUrl, `/pair/${requestId}`);
+  const poll = (token, id = requestId) =>
+    f.app.inject({
+      method: "GET",
+      url: `/v1/pairings/request/${id}`,
+      headers: { host: f.host, origin: f.origin, authorization: "Bearer " + token },
+    });
+
+  assert.equal((await poll(await grant())).json().state, "pending");
+  // The confirmation page itself is a top-level navigation: no Origin header at all.
+  const shown = await f.app.inject({ method: "GET", url: confirmUrl, headers: { host: f.host } });
+  assert.equal(shown.statusCode, 200);
+  assert.match(shown.headers["x-frame-options"], /DENY/);
+  assert.match(shown.headers["content-security-policy"], /frame-ancestors 'none'/);
+  const csrf = shown.body.match(/name="csrf" value="([^"]+)"/)[1];
+
+  const submit = (payload, headers = { host: f.host, origin: `http://${f.host}` }) =>
+    f.app.inject({ method: "POST", url: confirmUrl, headers, payload });
+  assert.equal((await submit({ csrf: "wrong", decision: "approve" })).statusCode, 403);
+  assert.equal((await poll(await grant())).json().state, "pending");
+  // A workbench cannot approve from its own origin, even holding the right token.
+  assert.equal(
+    (await submit({ csrf, decision: "approve" }, { host: f.host, origin: f.origin })).statusCode,
+    403,
+  );
+
+  const approved = await submit({ csrf, decision: "approve" });
+  assert.equal(approved.statusCode, 200, approved.body);
+  const paired = await poll(await grant());
+  assert.equal(paired.statusCode, 200, paired.body);
+  const result = paired.json();
+  assert.equal(result.state, "approved");
+  assert.equal(result.device.id, f.store.state.identity.id);
+  assert.equal((await poll(await grant())).statusCode, 404);
+});
