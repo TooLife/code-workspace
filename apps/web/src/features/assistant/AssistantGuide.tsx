@@ -151,7 +151,10 @@ export function AssistantGuide() {
           {["disconnected", "checking", "incompatible"].includes(state.status) && (
             <section>
               <h3>安装并启动助手</h3>
-              <p>需要 Node.js 24 LTS、Git 2.38 或更高版本。安装后确认登录电脑时自动启动。</p>
+              <p>
+                需要 Node.js 22 或更高版本（推荐 24 LTS）、Git 2.38
+                或更高版本。安装后确认登录电脑时自动启动。
+              </p>
               {!release?.published && (
                 <p>
                   当前为开发验收版本，公共 npm 包尚未发布。请安装项目生成的

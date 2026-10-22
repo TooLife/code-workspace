@@ -4,7 +4,7 @@
   "description": "CWM browser workbench local Git and workspace assistant",
   "type": "module",
   "engines": {
-    "node": ">=24 <25"
+    "node": ">=22"
   },
   "bin": {
     "cwm-assistant": "dist/main.js"

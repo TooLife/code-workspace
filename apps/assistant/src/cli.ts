@@ -199,17 +199,34 @@ export async function cli(args: string[], entry: string) {
       throw new Error(
         "助手已经运行。如需新浏览器配对，请执行 cwm-assistant pair；修改服务配置前请先 stop。",
       );
+    // --workbench/--root/--yes make setup a single non-interactive command:
+    //   cwm-assistant setup --workbench http://127.0.0.1:46321 --root ~/code-workspace --yes
+    // --workbench may repeat; every origin is authorised for this assistant.
+    const flag = (name: string) => {
+      const index = args.indexOf(name);
+      return index >= 0 ? args[index + 1] : undefined;
+    };
+    const workbenchArgs = args
+      .map((value, index) => (value === "--workbench" ? args[index + 1] : undefined))
+      .filter((value): value is string => Boolean(value));
+    const rootArg = flag("--root");
+    const assumeYes = args.includes("--yes");
+    const wantAutostart = args.includes("--autostart");
     const input = createInterface({ input: process.stdin, output: process.stdout });
+    const ask = async (question: string) =>
+      assumeYes ? "" : (await input.question(question)).trim();
     try {
-      console.log("Node.js：" + process.version);
-      try {
-        console.log(
-          await gitExecution.run({ executable: store.state.git }, () =>
-            runGit(os.homedir(), ["--version"]),
-          ),
-        );
-      } catch {
-        console.log("尚未检测到 Git，完成配对后请在网页配置 Git 的绝对路径。");
+      if (!assumeYes) {
+        console.log("Node.js：" + process.version);
+        try {
+          console.log(
+            await gitExecution.run({ executable: store.state.git }, () =>
+              runGit(os.homedir(), ["--version"]),
+            ),
+          );
+        } catch {
+          console.log("尚未检测到 Git，完成配对后请在网页配置 Git 的绝对路径。");
+        }
       }
       const portIndex = args.indexOf("--port");
       if (portIndex >= 0) {
@@ -218,20 +235,27 @@ export async function cli(args: string[], entry: string) {
           throw new Error("端口必须为 1024 至 65535 的整数");
         store.state.port = port;
       }
-      const origin = workbenchOrigin(
-        (await input.question("工作台地址（HTTPS，或同机 localhost）：")).trim(),
-      );
-      const response = await fetch(origin + "/api/assistant/identity", {
-        signal: AbortSignal.timeout(5000),
-        redirect: "error",
-      });
-      if (!response.ok) throw new Error("工作台身份接口不可用");
-      const identity = (await response.json()) as { id: string; publicKey: string };
-      if (!identity.id || !identity.publicKey?.includes("PUBLIC KEY"))
-        throw new Error("工作台身份无效");
-      store.state.workbenches[origin] = identity;
+      const origins = workbenchArgs.length
+        ? workbenchArgs.map(workbenchOrigin)
+        : [workbenchOrigin(await ask("工作台地址（HTTPS，或同机 localhost）："))];
+      for (const origin of origins) {
+        const response = await fetch(origin + "/api/assistant/identity", {
+          signal: AbortSignal.timeout(5000),
+          redirect: "error",
+        });
+        if (!response.ok) throw new Error("工作台身份接口不可用：" + origin);
+        const identity = (await response.json()) as { id: string; publicKey: string };
+        if (!identity.id || !identity.publicKey?.includes("PUBLIC KEY"))
+          throw new Error("工作台身份无效：" + origin);
+        store.state.workbenches[origin] = identity;
+      }
+      if (rootArg) {
+        if (!path.isAbsolute(rootArg) || !fs.statSync(rootArg).isDirectory())
+          throw new Error("工作目录必须是已存在的绝对路径");
+        store.state.root = fs.realpathSync(rootArg);
+      }
       const auto =
-        (await input.question("登录电脑时自动启动 CWM 助手？[Y/n] ")).trim().toLowerCase() !== "n";
+        wantAutostart || (!assumeYes && (await ask("登录电脑时自动启动？[Y/n] ")) !== "n");
       store.save();
       if (auto) {
         store.state.autostart = true;
