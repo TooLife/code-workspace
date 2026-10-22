@@ -1,7 +1,12 @@
 name: Workbench
+
 on:
   push:
   pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   verify:
     strategy:
@@ -13,7 +18,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          # Node 24 LTS: the supported target for the assistant, and what the Docker image runs.
+          node-version: "24"
           cache: npm
       - run: npm ci
       - run: npm run format:check
@@ -21,3 +27,49 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+
+  image:
+    # Publish only after every verify leg passes, and only for main.
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      # Docker image references must be lowercase; repository owners need not be.
+      - name: Resolve image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=commit-,format=short
+
+      # Both linux/amd64 and linux/arm64. No compiler is needed for either: better-sqlite3
+      # ships every platform prebuild inside its npm tarball, and @napi-rs/keyring resolves
+      # through optionalDependencies.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -83,3 +83,5 @@ npm run build
 模块目录、功能 ID 对照和格式约定见 [项目结构与代码规范](docs/project-structure.md)。
 
 详细启动参数、数据路径与安全边界见 [Web 工作台说明](docs/web-workbench.md)，数据库关系见 [工作台关系数据](docs/workbench-database-relations.md)。
+
+容器部署见 [Docker 部署说明](docs/docker-deployment.md)，提交到镜像发布的完整链路见 [发布与更新流程](docs/release-pipeline.md)。

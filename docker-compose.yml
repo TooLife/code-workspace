@@ -1,0 +1,52 @@
+name: code-workspace-manager
+
+# Deployment file: pulls the published image instead of building locally.
+# For local development builds use docker-compose.build.yml, which overrides `image`
+# and adds `build`:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+
+services:
+  app-server:
+    # Tag is overridable so a rollback can pin an earlier published commit:
+    #   CWM_IMAGE_TAG=commit-abc1234 docker compose up -d
+    image: ghcr.io/toolife/code-workspace:${CWM_IMAGE_TAG:-latest}
+    # Without this, compose may reuse a stale local image and skip the registry.
+    pull_policy: always
+    restart: unless-stopped
+    # The server closes the job queue and its SQLite handle on SIGTERM before exiting,
+    # so in-flight write jobs finish instead of landing in the `interrupted` state.
+    stop_grace_period: 60s
+    ports:
+      # Loopback only by default: the assistant reaches the centre at 127.0.0.1, and
+      # the browser does too. Bind to 0.0.0.0 only when a remote machine must connect,
+      # and then read the CWM_TRUSTED_HOSTS note in docs/docker-deployment.md.
+      - "${CWM_BIND_ADDRESS:-127.0.0.1}:${CWM_PORT:-46321}:46321"
+    environment:
+      CWM_PARENT: /data/workbench
+      CWM_PORT: "46321"
+      # Required: the container sees the Docker gateway as the client address, so the
+      # loopback rule in access-policy.ts cannot admit a browser reaching a published port.
+      CWM_PUBLIC_ORIGIN: ${CWM_PUBLIC_ORIGIN:-http://127.0.0.1:46321}
+      # Host values accepted in addition to the public origin. Comma separated, no scheme.
+      CWM_TRUSTED_HOSTS: ${CWM_TRUSTED_HOSTS:-127.0.0.1,localhost}
+    volumes:
+      # Holds workbench.sqlite, backups/ and reports/. Defaults to the app's named volume.
+      # To run against a database that already exists on this machine, point CWM_DATA_DIR at
+      # that database's own .workbench directory instead:
+      #   CWM_DATA_DIR=/Users/you/code-workspace/.workbench docker compose up -d
+      - ${CWM_DATA_DIR:-workbench-data}:/data/workbench/.workbench
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          node -e "fetch('http://127.0.0.1:46321/api/health',
+          {headers:{host:new URL(process.env.CWM_PUBLIC_ORIGIN).host}})
+          .then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  workbench-data:

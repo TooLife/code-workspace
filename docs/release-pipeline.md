@@ -1,0 +1,174 @@
+# 发布与更新流程
+
+链路：`git push` → CI 全量校验 → 构建多架构镜像推到 ghcr.io → 本机拉取新镜像重启。
+
+```text
+push / PR                         push 到 main
+    │                                  │
+    ▼                                  ▼
+verify (3 个系统)  ──── 全部通过 ────▶ image (buildx, amd64+arm64) ──▶ ghcr.io
+                                                                        │
+                                                     docker compose pull ┘
+```
+
+## 一、CI 打包
+
+工作流 `.github/workflows/workbench.yml`，两个作业：
+
+| 作业     | 触发                                  | 内容                                                            |
+| -------- | ------------------------------------- | --------------------------------------------------------------- |
+| `verify` | 任何 push 与 PR                       | macOS / Windows / Ubuntu 三平台上跑格式、结构、类型、构建、测试 |
+| `image`  | 仅 main 分支的 push，且 `verify` 全绿 | buildx 构建 `linux/amd64` 与 `linux/arm64`，推送到 ghcr.io      |
+
+镜像标签两个：`latest` 与 `commit-<短 sha>`。`latest` 便于日常拉取，
+`commit-<sha>` 用于回滚到确定版本。
+
+镜像地址：`ghcr.io/toolife/code-workspace`（仓库 owner 是大写 `TooLife`，
+镜像引用必须小写，workflow 里用 `${GITHUB_REPOSITORY,,}` 转换）。
+
+### 首次需要做的设置
+
+1. **仓库 Settings → Actions → General → Workflow permissions**：确认 `GITHUB_TOKEN`
+   有读写权限，或至少允许 workflow 里的 `packages: write`（workflow 内已声明）。
+2. 首次推送后到 **GitHub 个人/组织设置 → Packages** 找到该镜像，确认为私有，
+   并确认本机 `docker login ghcr.io` 用的账号有读取权限。
+
+```bash
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u <你的GitHub用户名> --password-stdin
+```
+
+3. 本机拉取私有镜像需要 PAT（`read:packages` 权限）。`GITHUB_TOKEN` 只在 CI 内有效，
+   本机不能用它。
+
+### 为什么用 Node 24
+
+`verify` 里的 `node-version` 已从 22 提到 24。原因是 `apps/assistant` 声明
+`"node": ">=24 <25"`，且运行期经 `node:sqlite` 读取其他应用的数据库。
+仓库根 `engines` 是 `>=22.12.0`，只覆盖中心服务，不覆盖助手。
+
+### 为什么不需要编译器
+
+`better-sqlite3` 的 npm 包内自带各平台预编译产物
+（`prebuilds/linux-x64.node`、`linux-arm64.node` 等），`@napi-rs/keyring` 走
+`optionalDependencies` 分发。所以 `npm ci` 在构建阶段不需要 node-gyp，
+两个架构都能直接装上对应二进制，镜像可留在 `node:24-slim`。
+
+## 二、部署文件
+
+拆成两个，避免「部署」误触「本地构建」：
+
+| 文件                       | 用途                                          |
+| -------------------------- | --------------------------------------------- |
+| `docker-compose.yml`       | 部署：`image` + `pull_policy: always`，不构建 |
+| `docker-compose.build.yml` | 本地开发覆盖：改成 `:local` 标签并加 `build`  |
+
+```bash
+# 日常部署（走镜像）
+docker compose up -d
+
+# 本地改代码后构建
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+同时加了 `stop_grace_period: 60s`。服务在 `SIGTERM` 时会先 `queue.seal()` 再
+`whenIdle()` 等写入任务排空、关闭 SQLite 句柄才退出；默认 10 秒可能不够，
+超时会被 `SIGKILL`，正在跑的写任务下次启动被标记为 `interrupted`。
+
+## 三、更新
+
+```bash
+cd /Users/jason/Documents/code-workspace-manager
+
+docker compose pull          # 拉新镜像
+docker compose up -d         # 重建容器，数据在命名卷里不受影响
+docker compose ps            # 确认 healthy
+docker compose logs -f app-server
+```
+
+`pull_policy: always` 保证即使镜像标签没变也会去 registry 校验一次。
+
+### 指定版本与回滚
+
+```bash
+CWM_IMAGE_TAG=commit-abc1234 docker compose up -d
+```
+
+回滚同理，把 `CWM_IMAGE_TAG` 指到上一个可用的 `commit-<sha>` 即可。
+注意数据库迁移是**单向**的（`MIGRATIONS` 只增不减），回滚镜像不会回滚表结构；
+回滚前先用下面的备份命令存一份。
+
+### 升级时的数据安全
+
+启动时若检测到 `schema_migrations` 的版本低于代码中的迁移数，会先执行
+`VACUUM INTO backups/before-migration-<时间戳>.sqlite` 再迁移。所以结构升级前
+自动有备份。但**建议关键升级前手动再备一次**：
+
+```bash
+docker compose exec app-server node -e "const D=require('better-sqlite3');\
+new D('/data/workbench/.workbench/workbench.sqlite')\
+  .backup('/data/workbench/.workbench/backups/manual-'+Date.now()+'.sqlite')"
+docker compose cp app-server:/data/workbench/.workbench/backups ./backups
+```
+
+## 四、切到 Docker 之前要注意
+
+1. **先停掉旧的 launchd 服务。** `shared-data/RUNNING.md` 记录的是
+   `launchd gui/501/com.jason.code-workspace-manager`，地址同为 `127.0.0.1:46321`。
+
+   ```bash
+   launchctl bootout gui/501/com.jason.code-workspace-manager
+   ```
+
+   该记录里指向的 `apps/shared-server/dist/main.js` 在当前代码树里已不存在，
+   服务大概率已在失败重启；仍要先确认端口没被占用，否则 compose 启动会报
+   `address already in use`。
+
+2. **确认要接管哪份数据。** 现有两份数据库：
+
+   | 文件                                      | 规模                   |
+   | ----------------------------------------- | ---------------------- |
+   | `data/workbench.sqlite`                   | 24 个工作区、16 个仓库 |
+   | `shared-data/.workbench/workbench.sqlite` | 25 个工作区、16 个仓库 |
+
+   两份都没有 `users` 表（迁移版本 13），容器首次启动会补上第 14 条迁移并自动建账号。
+   选定一份导入：
+
+   ```bash
+   docker compose up -d app-server
+   docker compose cp shared-data/.workbench/workbench.sqlite app-server:/data/workbench/.workbench/workbench.sqlite
+   docker compose restart app-server
+   ```
+
+   导入前先 `docker compose stop app-server`，避免覆盖正在打开的数据库。
+
+3. **助手要重新配对。** 中心换了数据库，`/api/assistant/identity` 的密钥对是新生成的，
+   原有 device binding 失效。助手上 `cwm-assistant pair` 生成新配对码后重新绑定。
+
+4. **助手连接地址不变**，仍是 `http://127.0.0.1:46321`，
+   且不需要 `host.docker.internal`（中心从不主动拨号助手）。
+
+## 五、验证清单
+
+推一次代码后：
+
+```bash
+# CI 是否有镜像产出
+gh run list --workflow=Workbench --limit 5
+
+# 本机
+docker compose pull && docker compose up -d
+curl -s -H 'Host: 127.0.0.1:46321' http://127.0.0.1:46321/api/health        # {"ok":true,"mode":"central"}
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: evil.com' http://127.0.0.1:46321/api/health  # 403
+docker compose ps                                                            # healthy
+docker image inspect ghcr.io/toolife/code-workspace:latest --format '{{.Architecture}}'  # arm64
+```
+
+## 六、尚未接通的部分
+
+- **镜像尚未真正构建过。** 沙箱内无 Docker，上述编排与 workflow 是按
+  `better-sqlite3` prebuild 覆盖、qemu 可用性、路径布局推导出来的，
+  第一次 `docker compose up -d` 与第一次 CI 运行仍需实机确认。
+- **更新是手动的。** 需要自动更新可加 watchtower，但要先确认能接受
+  在任务执行中被重启。
+- **容器内通知 Webhook 仍不可用**，原因见
+  [Docker 部署说明](docker-deployment.md#已知限制)。
