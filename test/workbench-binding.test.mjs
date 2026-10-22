@@ -110,9 +110,11 @@ test("existing workspace binds bidirectionally without overwriting other links o
     const refreshed = (
       await app.inject({ method: "GET", url: "/api/versions/" + version.json().id })
     ).json();
-    assert.deepEqual(refreshed.repositories.find((r) => r.alias === "repo-a").branches, [
-      "feature/relational",
-    ]);
+    assert.deepEqual(
+      refreshed.repositories.find((r) => r.alias === "repo-a").branches,
+      [],
+      "server file changes must not overwrite shared definitions",
+    );
     assert.equal(
       context.db.prepare("SELECT requirement_id FROM workspaces WHERE id = ?").get(ws.id)
         .requirement_id,
@@ -128,7 +130,7 @@ test("existing workspace binds bidirectionally without overwriting other links o
         repositories: [{ repositoryId: "missing", branch: "main", mode: "worktree" }],
       },
     });
-    assert.equal(invalid.statusCode, 400);
+    assert.equal(invalid.statusCode, 401);
   } finally {
     await app.close();
     fs.rmSync(root, { recursive: true, force: true });

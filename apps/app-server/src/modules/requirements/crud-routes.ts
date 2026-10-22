@@ -255,10 +255,10 @@ export function registerRequirementCrudRoutes(
     if (busyRequirementJob(db, id))
       return reply.code(409).send({ error: "请等待后台任务结束后再删除" });
     const localWorkspace = db
-      .prepare("SELECT id FROM workspaces WHERE requirement_id = ? AND kind = 'local'")
+      .prepare("SELECT id FROM workspaces WHERE requirement_id = ?")
       .get(id) as { id: string } | undefined;
     db.transaction(() => {
-      db.prepare("DELETE FROM workspaces WHERE requirement_id = ? AND kind = 'virtual'").run(id);
+      db.prepare("UPDATE workspaces SET requirement_id = NULL WHERE requirement_id = ?").run(id);
       db.prepare("DELETE FROM requirements WHERE id = ?").run(id);
     })();
     return { deleted: true, workspaceRetained: Boolean(localWorkspace) };

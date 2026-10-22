@@ -5,5 +5,6 @@ export interface ServerOptions {
   auth?: boolean;
   watch?: boolean;
   settingsFile?: string;
+  publicOrigin?: string;
   pickDirectory?: (initialPath: string) => Promise<string | null>;
 }

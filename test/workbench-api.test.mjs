@@ -1,3 +1,4 @@
+import { attachAssistant } from "./helpers/assistant.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -124,16 +125,20 @@ test("local API persists an immutable BLOCKED integrity report for conflicting r
     requirementIds: [requirement.id],
   });
 
-  const auditResponse = await app.inject({
-    method: "POST",
-    url: `/api/versions/${version.id}/audits`,
-    payload: {},
-  });
-  assert.equal(auditResponse.statusCode, 202, auditResponse.body);
-  const { jobId } = auditResponse.json();
-  await app.workbench.contexts.current().queue.whenIdle();
-  const job = (await app.inject({ method: "GET", url: `/api/jobs/${jobId}` })).json();
+  const helper = await attachAssistant(app, parent);
+  t.after(() => helper.app.close());
+  const input = (await app.inject({ url: `/api/versions/${version.id}/audit-input` })).json();
+  const auditResponse = await helper.local("POST", "/reviews", { ...input, id: "audit-fixture" });
+  assert.equal(auditResponse.statusCode, 200, auditResponse.body);
+  await helper.jobs.idle();
+  const job = (await helper.local("GET", "/jobs/audit-fixture")).json();
   assert.equal(job.state, "succeeded", JSON.stringify(job));
+  const saved = await app.inject({
+    method: "POST",
+    url: `/api/versions/${version.id}/local-reports`,
+    payload: job.result,
+  });
+  assert.equal(saved.statusCode, 200, saved.body);
 
   const reportResponse = await app.inject({
     method: "GET",
@@ -150,12 +155,13 @@ test("local API persists an immutable BLOCKED integrity report for conflicting r
   assert.equal(reviewed.refs.staging, git("rev-parse", "staging"));
   assert.equal(reviewed.branches[0].status, "COVERED");
   assert.match(report.reportMd, /staging 合入 production 存在冲突/);
-  const runDirectory = path.dirname(report.snapshot.workspaceFile);
+  const runDirectory = path.dirname(job.result.workspaceFile);
   const snapshotFile = path.join(runDirectory, "snapshot.json");
   const markdownFile = path.join(runDirectory, "report.md");
   const frozenSnapshot = fs.readFileSync(snapshotFile, "utf8");
-  assert.deepEqual(JSON.parse(frozenSnapshot), report.snapshot);
-  assert.equal(fs.readFileSync(markdownFile, "utf8"), report.reportMd);
+  assert.deepEqual(JSON.parse(frozenSnapshot), job.result.snapshot);
+  assert.equal(report.snapshot.workspaceFile, undefined);
+  assert.equal(fs.readFileSync(markdownFile, "utf8"), job.result.report);
 
   const edited = await app.inject({
     method: "PATCH",
@@ -170,7 +176,7 @@ test("local API persists an immutable BLOCKED integrity report for conflicting r
   assert.equal(historical.statusCode, 200, historical.body);
   assert.deepEqual(historical.json(), report);
   assert.equal(fs.readFileSync(snapshotFile, "utf8"), frozenSnapshot);
-  assert.equal(fs.readFileSync(markdownFile, "utf8"), report.reportMd);
+  assert.equal(fs.readFileSync(markdownFile, "utf8"), job.result.report);
   const history = await app.inject({
     method: "GET",
     url: `/api/versions/${version.id}/integrity-reports`,

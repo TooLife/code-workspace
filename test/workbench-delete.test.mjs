@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { buildServer } from "./helpers/server.mjs";
+import { attachAssistant } from "./helpers/assistant.mjs";
 
 const git = (cwd, ...args) =>
   execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
@@ -49,20 +50,23 @@ async function fixture(t) {
     auth: false,
     watch: false,
   });
+  const assistant = await attachAssistant(app, parent);
   t.after(async () => {
+    await assistant.app.close();
     await app.close();
     fs.rmSync(parent, { recursive: true, force: true });
   });
   const row = (await app.inject("/api/workspaces")).json()[0];
   return {
     app,
+    assistant,
     parent,
     root,
     mount,
     source,
     row,
     remove: (confirmation = "demo") =>
-      app.inject({ method: "DELETE", url: "/api/workspaces/" + row.id, payload: { confirmation } }),
+      assistant.local("DELETE", "/workspaces/" + row.id, { confirmation }),
   };
 }
 test("deletes disk workspace, deregisters worktree, preserves branch, external repository and requirement", async (t) => {
@@ -79,7 +83,7 @@ test("deletes disk workspace, deregisters worktree, preserves branch, external r
   assert.ok(git(f.source, "branch", "--list", "demo"));
   assert.ok(!git(f.source, "worktree", "list").includes(f.mount));
   assert.ok(db.prepare("SELECT id FROM requirements WHERE id='req'").get());
-  assert.equal((await f.app.inject("/api/workspaces")).json().length, 0);
+  assert.equal((await f.app.inject("/api/workspaces")).json().length, 1); // Shared definition survives removal from one device.
 });
 for (const kind of ["modified", "untracked", "unpushed", "unexpected-root-file"])
   test("warns before deleting " + kind, async (t) => {
@@ -95,10 +99,9 @@ for (const kind of ["modified", "untracked", "unpushed", "unexpected-root-file"]
     assert.equal(result.statusCode, 200);
     assert.equal(result.json().requiresConfirmation, true);
     assert.ok(fs.existsSync(f.mount));
-    const confirmed = await f.app.inject({
-      method: "DELETE",
-      url: "/api/workspaces/" + f.row.id,
-      payload: { confirmation: "demo", discardChanges: true },
+    const confirmed = await f.assistant.local("DELETE", "/workspaces/" + f.row.id, {
+      confirmation: "demo",
+      discardChanges: true,
     });
     assert.equal(confirmed.statusCode, 200, confirmed.body);
     assert.equal(fs.existsSync(f.root), false);
@@ -117,13 +120,12 @@ test("allows confirmed deletion of clone with local commits and stash while pres
   const first = (await f.remove()).json();
   assert.equal(first.requiresConfirmation, true);
   assert.equal(first.warnings.length, 2);
-  const result = await f.app.inject({
-    method: "DELETE",
-    url: "/api/workspaces/" + f.row.id,
-    payload: { confirmation: "demo", discardChanges: true },
+  const result = await f.assistant.local("DELETE", "/workspaces/" + f.row.id, {
+    confirmation: "demo",
+    discardChanges: true,
   });
   assert.equal(result.statusCode, 200, result.body);
-  const base = path.join(f.parent, ".workbench", "deleted-workspace-git", f.row.id);
+  const base = path.join(f.assistant.store.directory, "deleted-workspace-git", f.row.id);
   const backup = path.join(base, fs.readdirSync(base)[0], "repo");
   assert.equal(git(f.parent, "--git-dir=" + backup, "rev-parse", "HEAD"), commit);
   assert.ok(git(f.parent, "--git-dir=" + backup, "stash", "list"));
@@ -165,10 +167,9 @@ test("warns without mutation then deletes dirty worktree after explicit acknowle
   assert.equal(first.json().requiresConfirmation, true);
   assert.ok(first.json().warnings.length);
   assert.ok(fs.existsSync(path.join(f.mount, "notes")));
-  const result = await f.app.inject({
-    method: "DELETE",
-    url: "/api/workspaces/" + f.row.id,
-    payload: { confirmation: "demo", discardChanges: true },
+  const result = await f.assistant.local("DELETE", "/workspaces/" + f.row.id, {
+    confirmation: "demo",
+    discardChanges: true,
   });
   assert.equal(result.statusCode, 200, result.body);
   assert.equal(result.json().deleted, true);
@@ -184,10 +185,9 @@ test("shared repository branches and stashes do not block worktree deletion and 
   git(f.source, "stash", "push", "-m", "preserve");
   fs.writeFileSync(path.join(f.mount, "tracked"), "workspace edits");
   assert.equal((await f.remove()).json().requiresConfirmation, true);
-  const response = await f.app.inject({
-    method: "DELETE",
-    url: "/api/workspaces/" + f.row.id,
-    payload: { confirmation: "demo", discardChanges: true },
+  const response = await f.assistant.local("DELETE", "/workspaces/" + f.row.id, {
+    confirmation: "demo",
+    discardChanges: true,
   });
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(response.json().deleted, true);
@@ -205,8 +205,16 @@ test("refuses shared mounts and symlink workspace roots", async (t) => {
       settings: { "codeWorkspace.repos": [{ alias: "repo" }] },
     }),
   );
-  await f.app.inject("/api/workspaces");
+  const originalMount = Object.values(f.assistant.store.state.mounts)[0];
+  const sharedKey = originalMount.workbenchId + ":" + originalMount.userId + ":other";
+  f.assistant.store.state.mounts[sharedKey] = {
+    ...originalMount,
+    workspaceId: "other",
+    directory: other,
+    workspaceFile: path.join(other, "cw-other.code-workspace"),
+  };
   assert.equal((await f.remove()).statusCode, 409);
+  delete f.assistant.store.state.mounts[sharedKey];
   fs.rmSync(other, { recursive: true });
   await f.app.inject("/api/workspaces");
   const moved = path.join(f.parent, "saved");
@@ -222,7 +230,7 @@ test("independent clone working files are deleted with branch history backed up"
   const result = await f.remove();
   assert.equal(result.statusCode, 200, result.body);
   assert.equal(fs.existsSync(f.root), false);
-  const base = path.join(f.parent, ".workbench", "deleted-workspace-git", f.row.id);
+  const base = path.join(f.assistant.store.directory, "deleted-workspace-git", f.row.id);
   const backup = path.join(base, fs.readdirSync(base)[0], "repo");
   assert.ok(git(f.parent, "--git-dir=" + backup, "rev-parse", "HEAD"));
 });

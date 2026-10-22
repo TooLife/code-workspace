@@ -1,0 +1,259 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createInterface } from "node:readline/promises";
+import { workbenchOrigin } from "../../../packages/runtime/src/assistant/tokens.ts";
+import { runGit } from "../../../packages/runtime/src/git/commands.ts";
+import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
+import { configureAutostart, startAutostart } from "./autostart.ts";
+import { buildAssistant } from "./server.ts";
+import { StateStore, defaultStateDirectory } from "./state.ts";
+
+export async function cli(args: string[], entry: string) {
+  const dirIndex = args.indexOf("--state-dir");
+  const directory = dirIndex >= 0 ? path.resolve(args[dirIndex + 1]) : defaultStateDirectory();
+  const command = args[0] || "status";
+  const store = new StateStore(directory);
+  const control = async (action: string) => {
+    const response = await fetch(`http://127.0.0.1:${store.state.port}/control`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + store.state.controlKey,
+      },
+      body: JSON.stringify({ action }),
+      signal: AbortSignal.timeout(3000),
+    });
+    const result = (await response.json()) as { error?: string; busy?: boolean; code?: string };
+    if (!response.ok) throw new Error(result.error || "助手控制请求失败");
+    return result;
+  };
+  async function start() {
+    try {
+      await control("status");
+      console.log("CWM 助手已运行");
+      return;
+    } catch {}
+    if (store.state.autostart) await startAutostart();
+    else {
+      const log = fs.openSync(path.join(directory, "assistant.log"), "a", 0o600);
+      const child = spawn(process.execPath, [entry, "serve", "--state-dir", directory], {
+        detached: true,
+        windowsHide: true,
+        stdio: ["ignore", log, log],
+      });
+      child.unref();
+      fs.closeSync(log);
+    }
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      try {
+        await control("status");
+        console.log("CWM 助手已启动");
+        return;
+      } catch {}
+    }
+    throw new Error("启动失败，请运行 cwm-assistant logs 检查端口和运行环境");
+  }
+  if (command === "serve") {
+    const lock = path.join(directory, "process.lock");
+    if (fs.existsSync(lock)) {
+      const pid = Number(fs.readFileSync(lock, "utf8"));
+      try {
+        process.kill(pid, 0);
+        throw new Error("CWM 助手已运行");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        fs.unlinkSync(lock);
+      }
+    }
+    fs.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
+    store.reload();
+    store.recover();
+    const { app, jobs } = await buildAssistant(store);
+    app.post("/control", async (request, reply) => {
+      const action = (request.body as { action: string }).action;
+      if (action === "status")
+        return {
+          running: true,
+          busy: jobs.busy(),
+          version: store.state.identity.version,
+          port: store.state.port,
+          autostart: store.state.autostart,
+        };
+      if (action === "pair") return { code: store.pairingCode() };
+      if (action === "stop") {
+        if (jobs.busy())
+          return reply.code(409).send({ error: "本地任务运行中，请等待完成或取消任务" });
+        setTimeout(() => void app.close().then(() => process.exit(0)), 100);
+        return { ok: true };
+      }
+      return reply.code(400).send({ error: "控制操作无效" });
+    });
+    app.addHook("onClose", async () => {
+      fs.rmSync(lock, { force: true });
+    });
+    try {
+      await app.listen({ host: "127.0.0.1", port: store.state.port });
+    } catch (error) {
+      fs.rmSync(lock, { force: true });
+      throw error;
+    }
+    for (const signal of ["SIGTERM", "SIGINT"] as const)
+      process.on(signal, () => void app.close().then(() => process.exit(0)));
+    return;
+  }
+  if (command === "start") return start();
+  if (command === "status") {
+    try {
+      console.log(JSON.stringify(await control("status"), null, 2));
+    } catch {
+      console.log("CWM 助手未运行");
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (command === "pair") {
+    console.log("配对码（5 分钟有效）：" + (await control("pair")).code);
+    return;
+  }
+  if (command === "logs") {
+    const file = path.join(directory, "assistant.log");
+    console.log(
+      fs.existsSync(file)
+        ? fs.readFileSync(file, "utf8").split("\n").slice(-100).join("\n")
+        : "暂无日志",
+    );
+    return;
+  }
+  if (["stop", "restart", "uninstall"].includes(command)) {
+    const running = await control("status").catch(() => undefined);
+    if (running?.busy) throw new Error("本地任务运行中，暂不能停止或更新");
+    const restoreAutostart = store.state.autostart && command === "restart";
+    if (store.state.autostart) {
+      await configureAutostart(false, directory, entry);
+    }
+    if (running) {
+      await control("stop").catch(() => {});
+      const deadline = Date.now() + 10_000;
+      while (fs.existsSync(path.join(directory, "process.lock")) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (fs.existsSync(path.join(directory, "process.lock")))
+        throw new Error("助手尚未停止，请稍后重试；未修改本地状态");
+    }
+    store.reload();
+    store.state.autostart = restoreAutostart;
+    store.save();
+    if (restoreAutostart) await configureAutostart(true, directory, entry);
+    if (command === "restart") await start();
+    if (command === "uninstall") {
+      store.state.bindings = [];
+      delete store.state.pairing;
+      store.save();
+      console.log(
+        "助手已停止并撤销配对；项目文件已保留。可执行 npm uninstall -g cwm-assistant 移除程序。 ",
+      );
+    }
+    return;
+  }
+  if (command === "autostart") {
+    if (!["enable", "disable"].includes(args[1])) throw new Error("请选择 enable 或 disable");
+    if (await control("status").catch(() => undefined))
+      throw new Error("请先运行 cwm-assistant stop，再修改自启动设置");
+    const enabled = args[1] === "enable";
+    await configureAutostart(enabled, directory, entry);
+    store.state.autostart = enabled;
+    store.save();
+    return;
+  }
+  if (command === "doctor") {
+    const gitVersion = await gitExecution
+      .run({ executable: store.state.git }, () => runGit(os.homedir(), ["--version"]))
+      .catch((error) => "不可用：" + (error as Error).message);
+    console.log(
+      JSON.stringify(
+        {
+          node: process.version,
+          nodePath: process.execPath,
+          entryExists: fs.existsSync(entry),
+          git: store.state.git,
+          gitVersion,
+          platform: process.platform,
+          rootExists: Boolean(store.state.root && fs.existsSync(store.state.root)),
+          configuredWorkbenches: Object.keys(store.state.workbenches),
+          autostart: store.state.autostart,
+          process: await control("status").catch(() => "未运行"),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  if (command === "setup") {
+    const running = await control("status").catch(() => undefined);
+    if (running)
+      throw new Error(
+        "助手已经运行。如需新浏览器配对，请执行 cwm-assistant pair；修改服务配置前请先 stop。",
+      );
+    const input = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      console.log("Node.js：" + process.version);
+      try {
+        console.log(
+          await gitExecution.run({ executable: store.state.git }, () =>
+            runGit(os.homedir(), ["--version"]),
+          ),
+        );
+      } catch {
+        console.log("尚未检测到 Git，完成配对后请在网页配置 Git 的绝对路径。");
+      }
+      const portIndex = args.indexOf("--port");
+      if (portIndex >= 0) {
+        const port = Number(args[portIndex + 1]);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535)
+          throw new Error("端口必须为 1024 至 65535 的整数");
+        store.state.port = port;
+      }
+      const origin = workbenchOrigin(
+        (await input.question("工作台地址（HTTPS，或同机 localhost）：")).trim(),
+      );
+      const response = await fetch(origin + "/api/assistant/identity", {
+        signal: AbortSignal.timeout(5000),
+        redirect: "error",
+      });
+      if (!response.ok) throw new Error("工作台身份接口不可用");
+      const identity = (await response.json()) as { id: string; publicKey: string };
+      if (!identity.id || !identity.publicKey?.includes("PUBLIC KEY"))
+        throw new Error("工作台身份无效");
+      store.state.workbenches[origin] = identity;
+      const auto =
+        (await input.question("登录电脑时自动启动 CWM 助手？[Y/n] ")).trim().toLowerCase() !== "n";
+      store.save();
+      if (auto) {
+        store.state.autostart = true;
+        store.save();
+        try {
+          await configureAutostart(true, directory, entry);
+        } catch (error) {
+          store.reload();
+          store.state.autostart = false;
+          store.save();
+          throw error;
+        }
+      }
+      await start();
+      console.log("配对码（5 分钟有效）：" + (await control("pair")).code);
+      console.log("请返回工作台页面确认连接并选择本机目录。");
+    } finally {
+      input.close();
+    }
+    return;
+  }
+  throw new Error(
+    "命令：setup | start | stop | restart | status | doctor | pair | autostart enable/disable | logs | uninstall",
+  );
+}

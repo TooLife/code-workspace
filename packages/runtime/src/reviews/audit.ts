@@ -1,0 +1,207 @@
+import fs from "node:fs";
+import path from "node:path";
+import { GitCommandError, runGit } from "../git/commands.ts";
+import { branchScope, frozenRefs, scopeStatus } from "./branch-scope.ts";
+import { readableReport } from "./report-format.ts";
+async function git(cwd: string, args: string[]) {
+  try {
+    return await runGit(cwd, [
+      "-c",
+      "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
+      ...args,
+    ]);
+  } catch (error) {
+    if (error instanceof GitCommandError)
+      throw Object.assign(error, { code: error.exitCode, output: error.stdout });
+    throw error;
+  }
+}
+export interface ReviewInput {
+  version: { id: string; name: string; archived_at: string | null };
+  requirements: Array<{ id: string; key: string }>;
+  mounts: Array<{
+    repository_id: string;
+    requirement_id: string;
+    alias: string;
+    branch: string;
+    canonical_path: string;
+    remote_url: string | null;
+    review_enabled: number;
+  }>;
+}
+export async function auditLocalVersion(
+  initial: ReviewInput,
+  root: string,
+  runId: string,
+  inputHash: string,
+  body: { production?: string; staging?: string },
+  log: (line: string) => void,
+) {
+  const createdAt = new Date().toISOString();
+  if (!initial.version || initial.version.archived_at) throw new Error("请选择未归档版本");
+  const includedMounts = initial.mounts.filter((mount) => mount.review_enabled !== 0);
+  const excludedRepositories = [
+    ...new Map(
+      initial.mounts
+        .filter((mount) => mount.review_enabled === 0)
+        .map((mount) => [
+          mount.repository_id,
+          {
+            repositoryId: mount.repository_id,
+            alias: mount.alias,
+            reason: "配置项目（已关闭参与版本审查）",
+          },
+        ]),
+    ).values(),
+  ];
+  if (!includedMounts.length) throw new Error("所有关联仓库均已排除，无可审查的业务仓库");
+  const production = body.production || "production",
+    staging = body.staging || "staging";
+  const valid = (value: unknown) =>
+    typeof value === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
+    !value.includes("..") &&
+    !value.endsWith("/");
+  if (!valid(production) || !valid(staging) || production === staging)
+    throw new Error("请填写不同的有效生产、UAT 分支名");
+  fs.mkdirSync(root, { recursive: true });
+  const results: any[] = [],
+    folders: Array<{ name: string; path: string }> = [];
+  const groups = [...new Set(includedMounts.map((mount) => mount.repository_id))];
+  log("审查仓库总数：" + groups.length);
+  excludedRepositories.forEach((repo) => log("已排除：" + repo.alias + "（" + repo.reason + "）"));
+  for (const repositoryId of groups) {
+    const entries = includedMounts.filter((entry) => entry.repository_id === repositoryId),
+      repo = entries[0];
+    const directory = path.join(root, repositoryId.replace(/[^a-zA-Z0-9_-]/g, "_"));
+    const result: any = {
+      repositoryId,
+      alias: repo.alias,
+      status: "ERROR",
+      branches: [],
+      extraCommits: [],
+      manualChecks: [],
+      refs: {},
+    };
+    results.push(result);
+    try {
+      log("获取远端仓库：" + repo.alias);
+      let remote = repo.remote_url?.trim() || "";
+      let localOrigin = false;
+      if (!remote) {
+        if (!repo.canonical_path || !fs.existsSync(repo.canonical_path))
+          throw new Error("请配置远程仓库地址或有效本地来源");
+        remote = await git(repo.canonical_path, ["config", "--get", "remote.origin.url"]);
+        localOrigin = path.isAbsolute(remote) && fs.existsSync(remote);
+      }
+      if (
+        (!localOrigin && !/^(https:\/\/|ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(remote)) ||
+        remote.includes("::") ||
+        /[\s\x00-\x1f]/.test(remote) ||
+        /https?:\/\/[^/]*@/.test(remote)
+      )
+        throw new Error("远端地址无效");
+      await git(root, ["clone", "--no-checkout", "--no-local", "--", remote, directory]);
+      folders.push({ name: repo.alias, path: directory });
+      result.remoteRefs = await frozenRefs(git, directory);
+      log("仓库快照已获取：" + repo.alias);
+      const resolveBranch = async (branch: string) => {
+        if (!valid(branch)) throw new Error("需求分支名无效或缺失");
+        const clean = branch
+          .replace(/^refs\/remotes\/origin\//, "")
+          .replace(/^origin\//, "")
+          .replace(/^refs\/heads\//, "");
+        const ref = result.remoteRefs.find(
+          (item: { name: string; sha: string }) => item.name === clean,
+        );
+        if (!ref) throw new Error(repo.alias + "：远端分支不存在：" + clean);
+        return ref.sha as string;
+      };
+      const p = await resolveBranch(production),
+        s = await resolveBranch(staging);
+      result.refs = { production: p, staging: s };
+      for (const branch of [...new Set(entries.map((entry) => entry.branch))])
+        result.branches.push({
+          name: branch,
+          sha: await resolveBranch(branch),
+          requirementIds: entries
+            .filter((entry) => entry.branch === branch)
+            .map((entry) => entry.requirement_id),
+        });
+      log("开始完整性检查：" + repo.alias);
+      let mergeConflict = false;
+      try {
+        await git(directory, ["merge-tree", "--write-tree", p, s]);
+      } catch (error) {
+        const failure = error as { code?: number; output?: string };
+        if (failure.code !== 1) throw error;
+        mergeConflict = true;
+        result.conflicts = failure.output || "存在合并冲突";
+        log(repo.alias + "：staging 合入 production 冲突");
+      }
+      await git(directory, ["checkout", "--detach", s]);
+      Object.assign(
+        result,
+        await branchScope(
+          git,
+          directory,
+          p,
+          s,
+          result.remoteRefs,
+          result.branches,
+          production,
+          staging,
+        ),
+      );
+      result.status = scopeStatus(mergeConflict, result.branches, result.nonVersionEntries);
+      log(repo.alias + "：" + result.status);
+    } catch (error) {
+      result.error = error instanceof Error ? error.message : "仓库检查失败";
+      log(repo.alias + "：检查失败");
+    }
+  }
+  const uncoveredRequirements = (initial.requirements as Array<{ id: string; key: string }>).filter(
+    (requirement) => !initial.mounts.some((mount) => mount.requirement_id === requirement.id),
+  );
+  const stale = false;
+  const result = stale
+    ? "STALE"
+    : results.some((repo) => ["ERROR", "CONFLICT"].includes(repo.status))
+      ? "BLOCKED"
+      : uncoveredRequirements.length || results.some((repo) => repo.status === "WARN")
+        ? "WARN"
+        : "PASS";
+  const workspaceFile = path.join(
+    root,
+    "version-" + initial.version!.name.replace(/[^A-Za-z0-9._-]/g, "-") + ".code-workspace",
+  );
+  fs.writeFileSync(
+    workspaceFile,
+    JSON.stringify(
+      { folders, settings: { "codeWorkspace.description": "隔离审查快照；请勿用于发布推送" } },
+      null,
+      2,
+    ),
+  );
+  const snapshot = {
+    type: "release-integrity",
+    formatVersion: 4,
+    version: initial.version,
+    input: initial,
+    inputHash: inputHash,
+    production,
+    staging,
+    results,
+    excludedRepositories,
+    uncoveredRequirements,
+    workspaceFile,
+    stale,
+  };
+  const report = readableReport(snapshot, result, createdAt, runId);
+  fs.writeFileSync(path.join(root, "report.md"), report, { mode: 0o600 });
+  fs.writeFileSync(path.join(root, "snapshot.json"), JSON.stringify(snapshot, null, 2), {
+    mode: 0o600,
+  });
+
+  return { runId, result, report, workspaceFile, snapshot, createdAt };
+}

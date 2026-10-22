@@ -41,7 +41,13 @@ if (!fs.existsSync(settingsFile)) {
 }
 const port = Number(argument("--port") || process.env.CWM_PORT || 46321);
 const token = randomBytes(24).toString("hex");
-const server = await buildServer({ parent, projectRoot, token, settingsFile });
+const server = await buildServer({
+  parent,
+  projectRoot,
+  token,
+  settingsFile,
+  publicOrigin: process.env.CWM_PUBLIC_ORIGIN,
+});
 
 await server.listen({ host: "0.0.0.0", port });
 const url = `http://127.0.0.1:${port}/?bootstrap=${encodeURIComponent(token)}`;

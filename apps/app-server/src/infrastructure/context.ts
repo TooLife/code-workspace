@@ -31,11 +31,15 @@ export interface WorkbenchContext {
   reportsDirectory: string;
   db: WorkbenchDatabase;
   queue: JobQueue;
-  reindex(): { catalog: ReturnType<typeof loadCatalog>; workspaces: WorkspaceRecord[] };
+  reindex(workspaceFiles?: string[]): {
+    catalog: ReturnType<typeof loadCatalog>;
+    workspaces: WorkspaceRecord[];
+  };
   close(): Promise<void>;
 }
 
 export interface CreateWorkbenchContextOptions {
+  central?: boolean;
   settings: WorkbenchContextSettings;
   watch?: boolean;
   openDatabase?: typeof openDatabase;
@@ -71,9 +75,14 @@ export async function createWorkbenchContext(
     migrateCredentials(db);
     const queue = new JobQueue(db);
 
-    const reindex = () => {
+    const reindex = (workspaceFiles: string[] = []) => {
       const catalog = loadCatalog(db, parent);
-      const indexed = [...scanWorkspaces(parent), ...scanWorkspacePaths(settings.workspaceSources)];
+      if (options.central && getConfig(db, "migration.central-index"))
+        return { catalog, workspaces: [] };
+      const indexed = [
+        ...scanWorkspaces(parent),
+        ...scanWorkspacePaths([...settings.workspaceSources, ...workspaceFiles]),
+      ];
       const workspaces = [
         ...new Map(indexed.map((workspace) => [workspace.id, workspace])).values(),
       ];
@@ -153,8 +162,9 @@ export async function createWorkbenchContext(
     };
 
     reindex();
+    if (options.central) setConfig(db, "migration.central-index", { at: now() });
 
-    if (options.watch !== false) {
+    if (options.watch !== false && !options.central) {
       watcher = (options.watcherFactory ?? chokidar.watch)(parent, {
         depth: 2,
         ignoreInitial: true,

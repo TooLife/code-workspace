@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { directoryPickerCommand } from "../packages/runtime/src/index.ts";
 import { buildServer } from "./helpers/server.mjs";
+import { attachAssistant } from "./helpers/assistant.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -41,28 +42,22 @@ test("directory picker API returns an existing selected directory and treats can
     pickDirectory: async () => nextSelection,
   });
 
-  const success = await app.inject({
-    method: "POST",
-    url: "/api/dialogs/select-directory",
-    payload: { initialPath: parent },
+  const assistant = await attachAssistant(app, parent, {
+    pickDirectory: async () => nextSelection,
   });
+  const success = await assistant.local("POST", "/directories/select", { initialPath: parent });
   assert.equal(success.statusCode, 200);
   assert.equal(success.json().path, selected);
 
   nextSelection = null;
-  const cancelled = await app.inject({
-    method: "POST",
-    url: "/api/dialogs/select-directory",
-    payload: {},
-  });
+  const cancelled = await assistant.local("POST", "/directories/select", {});
   assert.equal(cancelled.statusCode, 204);
 
-  const invalid = await app.inject({
-    method: "POST",
-    url: "/api/dialogs/select-directory",
-    payload: { initialPath: "relative/path" },
+  const invalid = await assistant.local("POST", "/directories/select", {
+    initialPath: "relative/path",
   });
   assert.equal(invalid.statusCode, 400);
+  await assistant.app.close();
   await app.close();
 });
 

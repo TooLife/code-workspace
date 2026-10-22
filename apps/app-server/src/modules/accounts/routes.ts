@@ -20,6 +20,7 @@ export function registerAccountRoutes(
   contexts: WorkbenchContextManager,
   bootstrapToken: string,
   sessionToken: string,
+  secureCookies = false,
 ) {
   const issueCookie = (
     reply: { setCookie: Function },
@@ -31,7 +32,7 @@ export function registerAccountRoutes(
       httpOnly: true,
       sameSite: "strict",
       path: "/",
-      secure: false,
+      secure: secureCookies,
       maxAge: 7 * 24 * 60 * 60,
     });
     return { id: user.id, username: user.username };

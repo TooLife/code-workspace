@@ -15,9 +15,12 @@ import {
 import { allowedPageHost } from "./modules/accounts/access-policy.ts";
 import { registerAccountRoutes } from "./modules/accounts/routes.ts";
 import { readLogin } from "./modules/accounts/service.ts";
-import { registerAgentSessionRoutes } from "./modules/agent-sessions/routes.ts";
 import { registerArchives } from "./modules/archive/routes.ts";
-import { registerWorkspaceCommits } from "./modules/commits/service.ts";
+import { registerCentralBoundary } from "./modules/assistant/central.ts";
+import { registerMountReceipts } from "./modules/assistant/mount-receipts.ts";
+import { registerLocalOperations } from "./modules/assistant/operations.ts";
+import { registerAssistantReviews } from "./modules/assistant/reviews.ts";
+import { registerAssistantRoutes } from "./modules/assistant/routes.ts";
 import { registerJobRoutes } from "./modules/jobs/routes.ts";
 import { registerNotifications } from "./modules/notifications/routes.ts";
 import { registerVersionRoutes } from "./modules/releases/routes.ts";
@@ -26,9 +29,6 @@ import { registerRequirementRoutes } from "./modules/requirements/routes.ts";
 import { registerReleaseIntegrity } from "./modules/reviews/integrity.ts";
 import { registerReportRoutes } from "./modules/reviews/routes.ts";
 import { registerSettingsRoutes } from "./modules/settings/routes.ts";
-import { registerLaunchRoutes } from "./modules/tools/routes.ts";
-import { registerWorkspaceDeletion } from "./modules/workspaces/delete.ts";
-import { registerWorkspaceEditing } from "./modules/workspaces/edit.ts";
 import { registerWorkspaceRoutes } from "./modules/workspaces/routes.ts";
 import { type ServerOptions } from "./server-options.ts";
 export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
@@ -44,7 +44,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       workspaceSources: [...settings.workspaceSources],
       tools: { ...settings.tools },
     };
-    const context = await createWorkbenchContext({ settings: settingsRef, watch: options.watch });
+    const context = await createWorkbenchContext({
+      settings: settingsRef,
+      watch: options.watch,
+      central: true,
+    });
     contextSettings.set(context, settingsRef);
     return context;
   };
@@ -67,7 +71,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
   app.addHook("onRequest", async (request, reply) => {
     const host = request.headers.host ?? "";
-    if (!allowedPageHost(host, request.ip)) {
+    const configuredHost = options.publicOrigin ? new URL(options.publicOrigin).host : undefined;
+    if (!allowedPageHost(host, request.ip) && host !== configuredHost) {
       return reply.code(403).send({ error: "仅允许本机访问", code: "LOCAL_ONLY" });
     }
     const origin = request.headers.origin;
@@ -77,6 +82,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const pathOnly = request.url.split("?")[0];
     const open =
       pathOnly === "/api/health" ||
+      pathOnly === "/api/assistant/identity" ||
+      pathOnly === "/api/assistant/validate" ||
+      pathOnly === "/api/assistant/mount-receipts" ||
+      /^\/api\/local-operations\/[^/]+\/receipts$/.test(pathOnly) ||
       pathOnly === "/api/auth/status" ||
       pathOnly === "/api/auth/setup" ||
       pathOnly === "/api/auth/register" ||
@@ -90,19 +99,25 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   registerArchives(app, contexts);
 
   app.get("/api/health", async () => {
-    const { parent } = contexts.current();
-    return { ok: true, mode: "local", parent };
+    return { ok: true, mode: "central" };
   });
 
-  registerAccountRoutes(app, contexts, bootstrapToken, sessionToken);
+  registerAccountRoutes(
+    app,
+    contexts,
+    bootstrapToken,
+    sessionToken,
+    options.publicOrigin?.startsWith("https://"),
+  );
+  registerAssistantRoutes(app, contexts);
+  registerLocalOperations(app, contexts);
+  registerMountReceipts(app, contexts);
+  registerAssistantReviews(app, contexts);
+  registerCentralBoundary(app, contexts);
 
   registerSettingsRoutes(app, contexts, settingsFile, options, contextSettings);
 
   registerWorkspaceRoutes(app, contexts);
-  registerAgentSessionRoutes(app, contexts);
-  registerWorkspaceEditing(app, contexts);
-  registerWorkspaceDeletion(app, contexts);
-  registerWorkspaceCommits(app, contexts);
 
   registerRepositoryRoutes(app, contexts, settingsFile);
 
@@ -114,8 +129,6 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   registerNotifications(app, contexts);
 
   registerReportRoutes(app, contexts);
-
-  registerLaunchRoutes(app, contexts, settingsFile);
 
   registerJobRoutes(app, contexts);
 

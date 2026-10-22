@@ -1,6 +1,5 @@
 import type { WorkbenchDatabase } from "../../infrastructure/database.ts";
 import { type JsonObject } from "../../shared/json.ts";
-import { existingMountFolder } from "../commits/service.ts";
 export function workspaceRepositories(db: WorkbenchDatabase, workspaceId: string): JsonObject[] {
   return (
     db
@@ -9,12 +8,6 @@ export function workspaceRepositories(db: WorkbenchDatabase, workspaceId: string
       )
       .all(workspaceId) as JsonObject[]
   ).map((repo) => {
-    const folderPath = existingMountFolder(
-      db,
-      String(repo.repositoryId || ""),
-      String(repo.branch || ""),
-      String(repo.folderPath || ""),
-    );
-    return { ...repo, folderPath, pathExists: Boolean(folderPath) };
+    return { ...repo, folderPath: "", pathExists: false };
   });
 }

@@ -6,6 +6,7 @@ import { useApiQuery } from "../../shared/hooks/useApiQuery.ts";
 import { type Repository, type Requirement } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
+import { assistantAccount } from "../assistant/controller.ts";
 import { OptionalRequirementField } from "../requirements/OptionalRequirementField.tsx";
 import { draftsFromRequirement, workspaceSlugFrom } from "./workspace-draft.ts";
 import {
@@ -37,6 +38,11 @@ export function CreateWorkspaceDialog({
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
   const [linked, setLinked] = useState<Requirement | null>(null);
+  const draftKey = "cwm.workspace-draft." + assistantAccount() + "." + (requirement?.id || "new");
+  useEffect(() => {
+    if (open)
+      sessionStorage.setItem(draftKey, JSON.stringify({ drafts, slug, description, linked }));
+  }, [open, drafts, slug, description, linked, draftKey]);
   const mutation = useMutation({
     mutationFn: (body: unknown) =>
       api<{ jobId: string }>(
@@ -44,6 +50,7 @@ export function CreateWorkspaceDialog({
         { method: "POST", body: JSON.stringify(body) },
       ),
     onSuccess: ({ jobId }) => {
+      sessionStorage.removeItem(draftKey);
       onCreated(jobId);
       setOpen(false);
       onClose?.();
@@ -77,6 +84,17 @@ export function CreateWorkspaceDialog({
     setLinked(null);
     mutation.reset();
     pick.reset();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(draftKey) || "null");
+      if (saved) {
+        setDrafts(saved.drafts);
+        setSlug(saved.slug);
+        setDescription(saved.description);
+        setLinked(saved.linked);
+      }
+    } catch {
+      sessionStorage.removeItem(draftKey);
+    }
   }
   const inlineReady = useRef(false);
   useEffect(() => {
@@ -212,7 +230,10 @@ export function CreateWorkspaceDialog({
                   <div>
                     <h3>{repository.alias}</h3>
                     <p title={repository.path}>
-                      {repository.path || "请先到仓库管理中配置本地来源"}
+                      {repository.path ||
+                        (repository.remoteUrl
+                          ? "创建时从远程地址拉取到当前电脑"
+                          : "请先到仓库管理中配置本地来源")}
                     </p>
                   </div>
                 </div>
@@ -276,7 +297,7 @@ export function CreateWorkspaceDialog({
         <div className="we-feedback">
           {repos.error && <ErrorState error={repos.error} />}{" "}
           {pick.error && <ErrorState error={pick.error} />}{" "}
-          {mutation.error && <ErrorState error={mutation.error} />}
+          {mutation.error && <p role="alert">{mutation.error.message}</p>}
         </div>
         <footer className="we-footer">
           <small>

@@ -65,6 +65,7 @@ export function WorkspaceDetail() {
         </div>
         <div className="workspace-actions">
           {!remoteOnly && <DeleteWorkspaceDialog workspace={view} />}
+          {view.needsSync && !data.archivedAt && <MaterializeWorkspace workspace={view} />}
           {virtual ? (
             !data.archivedAt && <MaterializeWorkspace workspace={view} />
           ) : (

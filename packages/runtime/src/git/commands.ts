@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import { gitExecution } from "./context.ts";
 
 export class GitCommandError extends Error {
   readonly exitCode: number | null;
+  stdout = "";
 
   constructor(message: string, exitCode: number | null) {
     super(message);
@@ -17,7 +19,10 @@ export function runGit(
   options: { timeoutMs?: number; onLog?: (line: string) => void } = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", ["-C", cwd, ...args], {
+    const execution = gitExecution.getStore();
+    execution?.signal?.throwIfAborted();
+    const child = spawn(execution?.executable || "git", ["-C", cwd, ...args], {
+      signal: execution?.signal,
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -63,7 +68,10 @@ export function runGit(
       if (failure) return reject(failure);
       if (code !== 0)
         return reject(
-          new GitCommandError(stderr.trim() || `Git ${args[0]} 失败（退出码 ${code}）`, code),
+          Object.assign(
+            new GitCommandError(stderr.trim() || `Git ${args[0]} 失败（退出码 ${code}）`, code),
+            { stdout: stdout.trimEnd() },
+          ),
         );
       resolve(stdout.trimEnd());
     });

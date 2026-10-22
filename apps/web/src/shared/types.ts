@@ -12,6 +12,9 @@ export type RepoRef = {
 };
 
 export type Workspace = {
+  definitionRevision?: number;
+  localRevision?: number;
+  needsSync?: boolean;
   creatorName?: string | null;
   archivedAt?: string | null;
   kind?: "local" | "virtual";

@@ -1,0 +1,29 @@
+{
+  "name": "cwm-assistant",
+  "version": "0.1.0",
+  "description": "CWM browser workbench local Git and workspace assistant",
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "bin": {
+    "cwm-assistant": "dist/main.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "build": "tsup --config tsup.config.ts",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "fastify": "^5.6.0"
+  },
+  "devDependencies": {
+    "@code-workspace/contracts": "0.1.0",
+    "@code-workspace/runtime": "0.1.0",
+    "@code-workspace/core": "0.1.0"
+  }
+}

@@ -29,11 +29,20 @@ apps/
     modules/<module>/        模块路由、查询、校验和业务服务
     infrastructure/          数据库、迁移、配置、凭证和工作台上下文
     shared/                  JSON 和时间辅助函数
+  assistant/src/
+    main.ts                  npm CLI 入口
+    cli.ts、autostart.ts      生命周期和用户级自启动
+    server.ts、routes.ts      loopback 协议、鉴权和本机能力
+    jobs.ts、state.ts         串行写任务、原子状态及恢复
+    *-routes.ts、*-route.ts   导入、移除、审查、查询等业务入口
 packages/
   contracts/src/             跨层数据契约
   core/src/                  不依赖 UI、数据库的业务规则
   runtime/src/
-    git/                     Git 子进程调用
+    assistant/               授权签名与验证
+    agent-sessions/           本机会话发现、解析和 SQLite 适配
+    reviews/                 本机版本审查与报告生成
+    git/                     Git 子进程调用与提交查询
     platform/                跨系统路径、目录选择与 URI 打开
     repositories/            旧仓库目录格式读写
     settings/                工作台启动设置格式
@@ -90,7 +99,11 @@ packages → 数据契约与运行时依赖
 - 工作台会热切换，路由处理时从 `contexts.current()` 或 `contexts.forWrite()` 取上下文，
   不在模块加载时缓存数据库或工作台根目录。
 - 新增能力先确定所属功能模块，再创建文件；不把业务逻辑重新塞回入口或公共工具文件。
-- 这次调整不改变数据库结构、接口地址或跨平台执行方案，也不代表 Windows 功能已验收。
+- `features/assistant/` 提供统一连接、引导、设备恢复与传输路由。各业务页面不能自行回退到中心执行本机操作。
+- `modules/assistant/` 持有共享定义、设备绑定、签名授权和执行摘要；中心服务必须连接持久数据存储，不读取浏览器电脑的绝对路径。
+- 助手复用 `packages/runtime/`，不导入中心服务业务路由。共享定义先写库，本机创建再执行，稳定 ID 不由目录派生。
+- 创建、编辑、导入和移除共享同一助手写队列；重启后的删除只核对结果，不自动继续破坏性操作。
+- API 或自动化测试通过不等于 Windows、macOS 浏览器全流程已验收。
 
 ## 格式与检查
 

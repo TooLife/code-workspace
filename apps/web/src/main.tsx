@@ -4,7 +4,18 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
 import { AuthScreen } from "./features/accounts/AuthScreen";
+import { AssistantGuide } from "./features/assistant/AssistantGuide.tsx";
+import {
+  assistantSnapshot,
+  checkAssistant,
+  clearAssistant,
+  initializeAssistant,
+  subscribeAssistant,
+} from "./features/assistant/controller.ts";
+import { RecoveryPanel } from "./features/assistant/RecoveryPanel.tsx";
+import { assistantTransport } from "./features/assistant/transport.ts";
 import { authStatus, logout, type AuthUser } from "./shared/api/client";
+import { setApiTransport } from "./shared/api/client.ts";
 import { notify, ToastViewport } from "./shared/ui/notifications";
 import "./styles.css";
 
@@ -19,6 +30,34 @@ function Root() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [hasAccount, setHasAccount] = useState(false);
   const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!user) {
+      clearAssistant();
+      setApiTransport(undefined);
+      return;
+    }
+    initializeAssistant(user.id);
+    setApiTransport(assistantTransport);
+    const check = () => {
+      void checkAssistant(false);
+    };
+    const timer = setInterval(check, 10_000);
+    let previousStatus = assistantSnapshot().status;
+    const unsubscribe = subscribeAssistant(() => {
+      const next = assistantSnapshot().status;
+      if (next === "checking") return;
+      if (next !== previousStatus) void queryClient.invalidateQueries();
+      previousStatus = next;
+    });
+    window.addEventListener("focus", check);
+    return () => {
+      clearInterval(timer);
+      unsubscribe();
+      window.removeEventListener("focus", check);
+      clearAssistant();
+      setApiTransport(undefined);
+    };
+  }, [user?.id]);
   useEffect(() => {
     const showLogin = () => setUser(null);
     window.addEventListener("cwm-login-required", showLogin);
@@ -44,15 +83,19 @@ function Root() {
       />
     );
   return (
-    <App
-      username={user.username}
-      onLogout={() => {
-        void logout().then(() => {
-          setUser(null);
-          queryClient.clear();
-        });
-      }}
-    />
+    <>
+      <AssistantGuide />
+      <RecoveryPanel />
+      <App
+        username={user.username}
+        onLogout={() => {
+          void logout().then(() => {
+            setUser(null);
+            queryClient.clear();
+          });
+        }}
+      />
+    </>
   );
 }
 
