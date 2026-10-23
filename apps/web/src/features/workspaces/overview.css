@@ -48,6 +48,27 @@
   margin-top: auto;
   gap: 8px;
 }
+/* Creator and timestamp share the left slot; the creator truncates, the time never does. */
+.workspace-card-origin {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.workspace-card-origin > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.workspace-card-origin > span + span {
+  flex: none;
+}
+/* The separator belongs to the time: a truncated username must not clip it away. */
+.workspace-card-origin > span + span::before {
+  content: "·";
+  margin: 0 6px;
+}
 @media (max-width: 600px) {
   .workspace-grid .workspace-card {
     padding: 16px;

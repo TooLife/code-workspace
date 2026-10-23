@@ -72,7 +72,6 @@ export function WorkspaceList() {
                   }
                 >
                   {workspace.kind === "virtual" ? "虚拟" : "本地"}
-                  {workspace.creatorName ? " · " + workspace.creatorName : ""}
                 </span>
               </div>
               <p className={workspace.description ? undefined : "is-empty"}>
@@ -100,7 +99,12 @@ export function WorkspaceList() {
                 {workspace.archivedAt && <span className="archive-label">已归档</span>}
               </div>
               <footer>
-                <span>{formatTime(workspace.mtimeMs)}</span>
+                <span className="workspace-card-origin">
+                  {workspace.creatorName && (
+                    <span title={"创建人 " + workspace.creatorName}>{workspace.creatorName}</span>
+                  )}
+                  <span>{formatTime(workspace.mtimeMs)}</span>
+                </span>
                 <strong>{workspace.repositories.length} 个仓库</strong>
               </footer>
             </Link>
