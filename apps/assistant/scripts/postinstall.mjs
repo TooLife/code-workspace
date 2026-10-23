@@ -58,11 +58,15 @@ async function main() {
     quiet("安装包缺少构建产物，请运行 cwm-assistant start 手动启动。");
     return;
   }
-  const child = spawn(process.execPath, [entry, "install"], {
-    detached: true,
-    windowsHide: true,
-    stdio: "ignore",
-  });
+  const child = spawn(
+    process.execPath,
+    [entry, "install", "--prefix", process.env.npm_config_prefix],
+    {
+      detached: true,
+      windowsHide: true,
+      stdio: "ignore",
+    },
+  );
   child.unref();
 }
 

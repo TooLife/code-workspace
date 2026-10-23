@@ -12,6 +12,15 @@ export class GitCommandError extends Error {
   }
 }
 
+/**
+ * Git for Windows still caps paths at MAX_PATH unless told otherwise, and deep Java package
+ * trees exceed it. `-c core.longpaths=true` makes git handle the `\\?\` prefix itself, so it works
+ * without the machine-wide LongPathsEnabled policy. Harmless elsewhere, but only added on Windows.
+ */
+export function longPathArgs(platform: NodeJS.Platform = process.platform): string[] {
+  return platform === "win32" ? ["-c", "core.longpaths=true"] : [];
+}
+
 /** Execute Git directly: never interpolate arguments into a shell command. */
 export function runGit(
   cwd: string,
@@ -21,7 +30,7 @@ export function runGit(
   return new Promise((resolve, reject) => {
     const execution = gitExecution.getStore();
     execution?.signal?.throwIfAborted();
-    const child = spawn(execution?.executable || "git", ["-C", cwd, ...args], {
+    const child = spawn(execution?.executable || "git", [...longPathArgs(), "-C", cwd, ...args], {
       signal: execution?.signal,
       shell: false,
       windowsHide: true,

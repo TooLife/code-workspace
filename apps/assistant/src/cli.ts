@@ -76,7 +76,7 @@ export async function cli(args: string[], entry: string) {
     fs.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
     store.reload();
     store.recover();
-    const { app, jobs } = await buildAssistant(store);
+    const { app, jobs } = await buildAssistant(store, {}, entry);
     app.post("/control", async (request, reply) => {
       const action = (request.body as { action: string }).action;
       if (action === "status")
@@ -111,6 +111,11 @@ export async function cli(args: string[], entry: string) {
   }
   if (command === "start") return start();
   if (command === "install") {
+    const prefixIndex = args.indexOf("--prefix");
+    // Kept in a local as well: the reloads below rebuild state from disk, and a failed autostart
+    // registration skips the branch that would otherwise write this back.
+    const installPrefix = prefixIndex >= 0 ? args[prefixIndex + 1] : store.state.installPrefix;
+    if (installPrefix) store.state.installPrefix = installPrefix;
     // Driven by scripts/postinstall.mjs: the package was just (re)installed, so make it live
     // without asking the user anything. Working directory and workbench trust are settled later,
     // in the browser dialog.
@@ -129,16 +134,19 @@ export async function cli(args: string[], entry: string) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
+    let autostart = false;
     try {
       await configureAutostart(true, directory, entry);
-      store.reload();
-      store.state.autostart = true;
-      store.save();
+      autostart = true;
     } catch {
       // A root-owned HOME or a locked-down policy can reject LaunchAgents. A detached process
       // still gives the user a working assistant; the dialog can retry the login item later.
       console.error("未能注册登录自启动，助手将只作为后台进程运行。");
     }
+    store.reload();
+    store.state.autostart = autostart;
+    if (installPrefix) store.state.installPrefix = installPrefix;
+    store.save();
     await start();
     return;
   }

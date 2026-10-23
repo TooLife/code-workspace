@@ -14,6 +14,7 @@ import { fetchWorkbenchIdentity, trustedOrigin } from "./origins.ts";
 import { registerQueryRoutes } from "./query-routes.ts";
 import { registerReviewRoute } from "./review-route.ts";
 import { registerLocalRoutes } from "./routes.ts";
+import { registerUpgradeRoutes } from "./upgrade.ts";
 import { StateStore, digest } from "./state.ts";
 
 import { syncMountReceipts } from "./mount-receipts.ts";
@@ -28,6 +29,8 @@ interface PairingResult {
 export async function buildAssistant(
   store: StateStore,
   options: Parameters<typeof registerLocalRoutes>[2] = {},
+  entry?: string,
+  upgrade: Parameters<typeof registerUpgradeRoutes>[3] = {},
 ) {
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
   const jobs = new LocalJobs(store);
@@ -243,6 +246,8 @@ export async function buildAssistant(
         input: job.input,
         state: job.state,
         error: job.error,
+        // The list is used to pick the newest job per workspace, so ordering needs a timestamp.
+        updatedAt: "updatedAt" in job ? job.updatedAt : undefined,
         deviceId: store.state.identity.id,
       }));
   });
@@ -272,6 +277,7 @@ export async function buildAssistant(
     return { ok: true };
   });
   registerLocalRoutes(app, store, options);
+  if (entry) registerUpgradeRoutes(app, store, entry, upgrade);
   registerQueryRoutes(app, store);
   registerAdoptRoutes(app, store, jobs);
   registerDeleteRoute(app, store, jobs);

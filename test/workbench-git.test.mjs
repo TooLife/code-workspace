@@ -4,7 +4,7 @@ import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { runGit, tryGit } from "../packages/runtime/src/git/commands.ts";
+import { longPathArgs, runGit, tryGit } from "../packages/runtime/src/git/commands.ts";
 
 function processFixture(t, behavior) {
   const child = new EventEmitter();
@@ -43,6 +43,12 @@ test("Git arguments bypass the shell, progress lines survive stream chunk bounda
   });
   assert.equal(await runGit("/project", args, { onLog: (line) => logs.push(line) }), "result");
   assert.deepEqual(logs, ["progress", "next"]);
+});
+
+test("Windows gets core.longpaths so deep clone paths fit under MAX_PATH", () => {
+  assert.deepEqual(longPathArgs("win32"), ["-c", "core.longpaths=true"]);
+  assert.deepEqual(longPathArgs("darwin"), []);
+  assert.deepEqual(longPathArgs("linux"), []);
 });
 
 test("Git timeout terminates the child and rejects instead of retrying", async (t) => {

@@ -155,10 +155,17 @@ export class LocalJobs {
               const temporary = source + ".clone-" + randomUUID();
               log("克隆仓库：" + repo.alias);
               // Partial clones remain task-owned; never remove an existing user directory.
-              await runGit(namespace, ["clone", "--", repo.remoteUrl, temporary], {
-                onLog: log,
-                timeoutMs: 600_000,
-              });
+              try {
+                await runGit(namespace, ["clone", "--", repo.remoteUrl, temporary], {
+                  onLog: log,
+                  timeoutMs: 600_000,
+                });
+              } catch (error) {
+                // A failed clone still leaves a half-checked-out tree behind. It is ours to remove,
+                // and leaving it would strand the retry with a stale directory and wasted space.
+                fs.rmSync(temporary, { recursive: true, force: true });
+                throw error;
+              }
               fs.renameSync(temporary, source);
             }
             if ((await runGit(source, ["config", "--get", "remote.origin.url"])) !== repo.remoteUrl)

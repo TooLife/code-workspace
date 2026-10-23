@@ -12,7 +12,7 @@ import {
   initializeAssistant,
   subscribeAssistant,
 } from "./features/assistant/controller.ts";
-import { RecoveryPanel } from "./features/assistant/RecoveryPanel.tsx";
+import { AssistantRecoveryNotice } from "./features/assistant/recovery.tsx";
 import { assistantTransport } from "./features/assistant/transport.ts";
 import { authStatus, logout, type AuthUser } from "./shared/api/client";
 import { setApiTransport } from "./shared/api/client.ts";
@@ -85,7 +85,7 @@ function Root() {
   return (
     <>
       <AssistantGuide />
-      <RecoveryPanel />
+      <AssistantRecoveryNotice />
       <App
         username={user.username}
         onLogout={() => {

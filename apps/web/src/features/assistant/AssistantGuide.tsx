@@ -73,6 +73,16 @@ export function AssistantGuide() {
     node: string;
     git: string;
   }>();
+  const [upgrade, setUpgrade] = useState<{
+    version: string;
+    latest: string;
+    available: boolean;
+    upgradeable: boolean;
+    reason: string;
+    error: string;
+    busy: boolean;
+  }>();
+  const [upgrading, setUpgrading] = useState(false);
   useEffect(() => {
     if (state.open)
       void centralApi<{
@@ -87,7 +97,7 @@ export function AssistantGuide() {
   }, [state.open]);
   const installCommand = release?.published
     ? `npm install -g ${release.package}@${release.version}`
-    : "npm install -g ./cwm-assistant-0.2.0.tgz";
+    : "npm install -g ./cwm-assistant-0.3.0.tgz";
   useEffect(() => {
     if (state.capabilities) {
       dispatch({
@@ -98,6 +108,26 @@ export function AssistantGuide() {
       });
     }
   }, [state.capabilities, account]);
+  useEffect(() => {
+    if (!state.open || state.status !== "connected") return;
+    let cancelled = false;
+    void assistantAuthenticated<{
+      version: string;
+      latest: string;
+      available: boolean;
+      upgradeable: boolean;
+      reason: string;
+      error: string;
+      busy: boolean;
+    }>("/upgrade")
+      .then((value) => {
+        if (!cancelled) setUpgrade(value);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [state.open, state.status]);
   const configured = Boolean(state.capabilities);
   const label = assistantStatusLabel(state.status);
   async function action(fn: () => Promise<unknown>) {
@@ -127,6 +157,19 @@ export function AssistantGuide() {
     });
     setRoot(result.path);
   }
+  async function startUpgrade() {
+    if (!upgrade) return;
+    setUpgrading(true);
+    setError("");
+    try {
+      await assistantAuthenticated("/upgrade", { method: "POST", body: "{}" });
+      // The daemon exits to let npm replace it; the heartbeat reconnects once it is back.
+      notify("正在升级到 " + upgrade.latest + "，助手会短暂断开");
+    } catch (cause) {
+      setError((cause as Error).message);
+      setUpgrading(false);
+    }
+  }
   return (
     <Dialog.Root
       open={state.open}
@@ -142,7 +185,12 @@ export function AssistantGuide() {
               <Icon name="repo" />
             </span>
             <div>
-              <Dialog.Title>Workspace 助手</Dialog.Title>
+              <Dialog.Title>
+                Workspace 助手
+                {state.capabilities && (
+                  <span className="assistant-version">v{state.capabilities.device.version}</span>
+                )}
+              </Dialog.Title>
               <Dialog.Description>连接当前电脑，让 Workspace 在本机就绪。</Dialog.Description>
             </div>
             <Dialog.Close className="assistant-close" aria-label="关闭助手设置">
@@ -179,6 +227,31 @@ export function AssistantGuide() {
               <button className="primary" disabled={busy} onClick={() => action(pairAssistant)}>
                 {busy ? "连接中…" : "连接本机助手"}
               </button>
+            </section>
+          ) : null}
+          {upgrade?.available ? (
+            <section className="assistant-notice" data-tone="warn">
+              <h3>有新版本可用</h3>
+              <p>
+                当前 v{upgrade.version}，最新 v{upgrade.latest}。
+                {upgrade.upgradeable
+                  ? "升级会在后台进行，助手会短暂断开后自动重连。"
+                  : upgrade.reason}
+              </p>
+              {upgrade.upgradeable ? (
+                <button
+                  className="primary"
+                  disabled={upgrading || upgrade.busy}
+                  onClick={() => action(startUpgrade)}
+                >
+                  {upgrading ? "正在升级…" : "立即升级到 v" + upgrade.latest}
+                </button>
+              ) : (
+                <pre>{`npm install -g cwm-assistant@${upgrade.latest}`}</pre>
+              )}
+              {upgrade.busy && upgrade.upgradeable ? (
+                <p>有本地任务正在运行，完成后再升级。</p>
+              ) : null}
             </section>
           ) : null}
           <section className="assistant-config" data-disabled={!configured}>

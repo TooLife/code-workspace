@@ -41,6 +41,22 @@
   font-size: 19px;
   letter-spacing: -0.4px;
 }
+/* Version chip: reads as metadata on the title, not as a control. */
+.assistant-version {
+  display: inline-block;
+  margin-left: 7px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #f3f5f9;
+  color: #7d8899;
+  font:
+    10px/1.7 "DM Mono",
+    monospace;
+  font-weight: 500;
+  letter-spacing: 0;
+  vertical-align: 2px;
+}
 .assistant-heading p {
   margin: 0;
   color: var(--muted);
@@ -361,16 +377,6 @@
   50% {
     opacity: 0.35;
   }
-}
-.assistant-recovery {
-  margin: 12px 24px;
-  padding: 12px 18px;
-  border: 1px solid #ccd7ed;
-  border-radius: 12px;
-  background: #f5f8ff;
-}
-.assistant-recovery button {
-  margin: 4px 8px 4px 0;
 }
 @media (max-width: 480px) {
   .assistant-guide {

@@ -141,6 +141,151 @@ CWM_TRUSTED_HOSTS=127.0.0.1,localhost
 3. 把该域名写进 `CWM_TRUSTED_HOSTS`；
 4. 助手在各自电脑上单独安装、单独配对，每台电脑需要自己的 Node 24 与 Git 2.38+。
 
+### 用 UTM 中的 Windows 虚拟机访问
+
+虚拟机里连接助手要求页面是 HTTPS，非回环地址的 HTTP 会被 `workbenchOrigin`
+直接拒绝（`packages/runtime/src/assistant/tokens.ts`），所以必须走 TLS 入口。
+以下步骤在 macOS 宿主 + UTM 共享网络上实测可用；guest IP 是 `192.168.64.2`，
+宿主在该网段的地址是 `192.168.64.1`（`ifconfig bridge100` 可确认）。
+
+**1. 生成一套自签证书**
+
+放在仓库外，避免把私钥提交进去：
+
+```bash
+mkdir -p ~/.cwm-tls/certs && cd ~/.cwm-tls
+openssl req -x509 -newkey rsa:2048 -sha256 -days 825 -nodes \
+  -keyout ca.key -out ca.crt -subj "/CN=CWM Local Test CA" \
+  -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+```
+
+服务端证书的 SAN 必须包含虚拟机实际访问的那个地址，否则浏览器仍然报错：
+
+```bash
+cat > san.cnf <<'EOF'
+[req]
+distinguished_name=dn
+prompt=no
+[dn]
+CN=192.168.64.1
+[v3]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=IP:192.168.64.1,IP:127.0.0.1,DNS:localhost
+EOF
+openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -config san.cnf
+openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out server.crt -days 825 -sha256 -extfile san.cnf -extensions v3
+```
+
+**2. 用 Caddy 容器做 TLS 反代**
+
+站点地址写 `:46326` 而不是 IP：Caddy 跑在 compose 网络里，没有宿主机的
+`192.168.64.1` 这块网卡，IP 绑定会启动失败。
+
+```bash
+cat > ~/.cwm-tls/Caddyfile <<'EOF'
+:46326 {
+	tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+	reverse_proxy app-server:46321
+}
+EOF
+cp ~/.cwm-tls/{server.crt,server.key} ~/.cwm-tls/certs/
+```
+
+对应的 compose 覆盖文件与仓库的分开保存，`docker compose` 支持多文件叠加：
+
+```yaml
+services:
+  tls-proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "192.168.64.1:46326:46326"
+    volumes:
+      - /Users/<you>/.cwm-tls/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /Users/<you>/.cwm-tls/certs:/etc/caddy/certs:ro
+    depends_on:
+      - app-server
+```
+
+两个容器要同处一个 compose 网络，才能按服务名 `app-server` 反代。启动：
+
+```bash
+docker compose -f docker-compose.yml -f ~/.cwm-tls/compose.tls.yml up -d
+```
+
+本地构建镜像时再加一层 `-f docker-compose.build.yml`。
+
+**3. 让中心接受这个 Host**
+
+反代把 `Host: 192.168.64.1:46326` 原样透传给中心，`.env` 里必须列上这个主机名，
+否则返回 403（`LOCAL_ONLY`）：
+
+```env
+CWM_TRUSTED_HOSTS=127.0.0.1,localhost,192.168.64.1
+```
+
+`CWM_BIND_ADDRESS` 保持 `127.0.0.1` 即可——反代从 compose 网络内部访问
+`app-server:46321`，不需要把端口发布到宿主网卡。改完 `.env` 后
+`docker compose ... up -d` 会重建容器。
+
+**4. 虚拟机里信任这张 CA**
+
+先把宿主上的 `~/.cwm-tls/ca.crt` 送进虚拟机——用 UTM 的共享目录，或：
+
+```bash
+utmctl file push <vm-uuid> "C:\Users\Public\cwm-ca.crt" < ~/.cwm-tls/ca.crt
+```
+
+然后浏览器需要把它装进**计算机**的受信任根，而不是当前用户的存储：
+
+```powershell
+Import-Certificate -FilePath C:\Users\Public\cwm-ca.crt `
+  -CertStoreLocation Cert:\LocalMachine\Root
+```
+
+用 `utmctl exec` 时必须显式指定 `-CertStoreLocation Cert:\LocalMachine\Root`：
+该命令以 `NT AUTHORITY\SYSTEM` 身份运行，写 `CurrentUser` 会落到 SYSTEM 自己的存储里，
+浏览器和 PowerShell 都看不到。
+
+**5. 虚拟机里安装并配置助手**
+
+助手反向校验中心身份（`fetchWorkbenchIdentity`）也走 TLS，Node 不读 Windows
+证书存储，需要单独指一份 CA：
+
+```powershell
+mkdir $env:USERPROFILE\.cwm-tls -Force
+Copy-Item C:\Users\Public\cwm-ca.crt $env:USERPROFILE\.cwm-tls\cwm-ca.crt
+[Environment]::SetEnvironmentVariable(
+  'NODE_EXTRA_CA_CERTS',
+  "$env:USERPROFILE\.cwm-tls\cwm-ca.crt",
+  'User'
+)
+```
+
+之后正常安装助手（Node 24 + Git 2.38+），并在浏览器里配对：
+
+```powershell
+npm install -g cwm-assistant
+```
+
+**6. 验证**
+
+在虚拟机里执行，或直接用虚拟机浏览器打开地址：
+
+```powershell
+Invoke-WebRequest -UseBasicParsing -Uri https://192.168.64.1:46326/api/health
+# 期望 200 {"ok":true,"mode":"central"}
+```
+
+页面打开后登录，点顶栏的助手按钮完成配对，再试一次本机目录选择或仓库克隆。
+
+这套证书只覆盖测试网段，且需要手工续期。正式部署仍应使用域名 + 可续期证书，
+并按「需要从别的电脑访问」的四步配置。
+
 ## 已知限制
 
 - **通知 Webhook 凭证在本镜像中不可用。** `credential-store.ts` 在 Linux 上走

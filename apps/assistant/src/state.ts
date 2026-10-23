@@ -37,6 +37,8 @@ export interface AssistantState {
   removals: Record<string, WorkspaceMount>;
   pairing?: { hash: string; expiresAt: number; failures: number };
   autostart: boolean;
+  /** npm global prefix recorded at install time; the daemon itself has no npm env. */
+  installPrefix?: string;
   controlKey: string;
 }
 export interface LocalActivity {

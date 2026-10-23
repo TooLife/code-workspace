@@ -60,10 +60,6 @@ function update(values: Partial<Snapshot>) {
   listeners.forEach((fn) => fn());
 }
 const storageKey = () => "cwm.assistant." + account;
-/** The assistant auto-trusts origins it can reach on loopback, so pairing needs no user step there. */
-function loopbackPage() {
-  return ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
-}
 export const assistantBrowser = () => ({ browserId, ...binding });
 export const assistantAccount = () => account;
 async function request<T>(url: string, init: RequestInit = {}) {
@@ -142,13 +138,11 @@ export function closeAssistant() {
   waiters = [];
 }
 export async function checkAssistant(interactive = true) {
-  // A heartbeat with no binding is still worth one run: that is how a freshly installed assistant
-  // gets paired on a loopback page. Afterwards `autoPairTried` keeps the heartbeat cheap.
+  // The assistant accepts any workbench origin, so a heartbeat with no binding still runs once to
+  // finish pairing without a click. Afterwards `autoPairTried` keeps the heartbeat cheap.
   if (
     !interactive &&
-    ((!binding && (autoPairTried || !loopbackPage())) ||
-      permissionRetryRequired ||
-      Date.now() < retryAfter)
+    ((!binding && autoPairTried) || permissionRetryRequired || Date.now() < retryAfter)
   )
     return;
   if (interactive) permissionRetryRequired = false;
@@ -163,10 +157,10 @@ export async function checkAssistant(interactive = true) {
     deviceId = health.deviceId;
     if (!binding || binding.deviceId !== deviceId) {
       update({ status: "unpaired", capabilities: undefined });
-      // A freshly installed assistant already trusts this loopback page, so the first heartbeat
-      // finishes pairing instead of waiting for a click. Attempted once per page load: a failure
-      // leaves the manual button, and must not retry on every 10s heartbeat.
-      if (!binding && !autoPairTried && loopbackPage()) {
+      // The first heartbeat finishes pairing instead of waiting for a click, on any origin:
+      // the assistant decides whether to trust this page, not the page's own hostname.
+      // Attempted once per page load, so a failure leaves the manual button without retrying.
+      if (!binding && !autoPairTried) {
         autoPairTried = true;
         await pairAssistant().catch(() => {});
       }

@@ -1,6 +1,6 @@
 {
   "name": "cwm-assistant",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local Git and workspace assistant for the CWM browser workbench",
   "keywords": [
     "cwm",
@@ -30,6 +30,7 @@
   "files": [
     "dist",
     "scripts/postinstall.mjs",
+    "scripts/upgrade.mjs",
     "README.md",
     "LICENSE"
   ],
