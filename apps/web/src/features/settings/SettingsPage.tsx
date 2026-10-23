@@ -5,7 +5,6 @@ import { useApiQuery } from "../../shared/hooks/useApiQuery.ts";
 import { type Settings } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { ToastMessage } from "../../shared/ui/notifications";
-import { PathPicker } from "../../shared/ui/PathPicker.tsx";
 import { SoftPath } from "../../shared/ui/SoftPath.tsx";
 import { InvitePanel } from "../accounts/InvitePanel.tsx";
 import { AssistantStatus } from "../assistant/AssistantGuide.tsx";
@@ -13,7 +12,6 @@ import { ImportLocalWorkspaces } from "../assistant/ImportLocalWorkspaces.tsx";
 import { NotificationSettingsPanel } from "../notifications/NotificationSettingsPanel.tsx";
 import { VersionNumberingSettings } from "../releases/ReleasePlanning";
 import { ToolCommandFields } from "../tools/ToolCommandFields.tsx";
-import { WorkspaceSourcesPicker } from "./WorkspaceSourcesPicker.tsx";
 export function SettingsPage() {
   const client = useQueryClient();
   const { data, error } = useApiQuery<Settings>(["settings"], "/settings");
@@ -30,11 +28,6 @@ export function SettingsPage() {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     mutation.mutate({
-      parentFolder: form.get("parentFolder"),
-      workspaceSources: form
-        .getAll("workspaceSources")
-        .map((item) => String(item).trim())
-        .filter(Boolean),
       tools: {
         vscode: form.get("vscode"),
         cursor: form.get("cursor"),
@@ -93,14 +86,14 @@ export function SettingsPage() {
             <div className="settings-fields">
               <label>
                 工作台根目录
-                <PathPicker name="parentFolder" defaultValue={data.parentFolder} />
-                <small>当前电脑的 Workspace 根目录；中心数据库和报告存储不随此目录变化</small>
-              </label>
-              <p className="muted">仓库远程地址为共享配置，本机路径按设备保存。</p>
-              <label>
-                外部 Workspace 路径
-                <WorkspaceSourcesPicker sources={data.workspaceSources} />
-                <small>支持 .code-workspace 文件或目录；目录最多扫描 3 层</small>
+                <div className="path-static">
+                  {data.parentFolder ? (
+                    <SoftPath text={data.parentFolder} />
+                  ) : (
+                    <span className="path-static-empty">连接 CWM 助手后显示</span>
+                  )}
+                </div>
+                <small>由当前电脑的 CWM 助手维护，中心数据库和报告存储不随此目录变化</small>
               </label>
             </div>
             <ImportLocalWorkspaces />

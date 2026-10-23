@@ -35,7 +35,8 @@ export function ImportLocalWorkspaces() {
     <section>
       <h3>导入已有本机 Workspace</h3>
       <p>
-        扫描当前根目录和已保存的外部路径，可关联已有共享定义，或登记后导入。原有项目文件保持不变。
+        扫描工作台根目录下的 Workspace
+        文件，可关联已有共享定义，或登记后导入。原有项目文件保持不变。
       </p>
       <button type="button" onClick={scan}>
         扫描本机文件

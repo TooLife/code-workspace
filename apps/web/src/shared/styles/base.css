@@ -1168,6 +1168,24 @@ legend {
   flex-direction: column;
   gap: 5px;
 }
+.path-static {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #f4f6f9;
+}
+.path-static .soft-path {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #4b576b;
+}
+.path-static-empty {
+  color: var(--muted);
+  font-size: 12px;
+}
 .path-picker {
   display: flex;
   min-width: 0;

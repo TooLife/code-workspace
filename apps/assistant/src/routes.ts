@@ -51,26 +51,15 @@ export function registerLocalRoutes(
     parentFolder: store.state.root,
     git: store.state.git,
     tools: store.state.tools,
-    workspaceSources: store.state.workspaceSources,
   }));
   app.patch("/v1/settings", async (request) => {
     const body = request.body as {
       parentFolder?: string;
       git?: string;
       tools?: Record<string, string>;
-      workspaceSources?: string[];
     };
     let root = store.state.root;
     let gitPath = store.state.git;
-    const sources = body.workspaceSources ?? store.state.workspaceSources;
-    if (
-      !Array.isArray(sources) ||
-      sources.some(
-        (source) =>
-          typeof source !== "string" || !path.isAbsolute(source) || !fs.existsSync(source),
-      )
-    )
-      throw new Error("导入路径必须是本机已存在的绝对路径");
     if (body.parentFolder !== undefined) {
       if (!path.isAbsolute(body.parentFolder) || !fs.statSync(body.parentFolder).isDirectory())
         throw new Error("请选择本机已存在的绝对目录");
@@ -85,14 +74,12 @@ export function registerLocalRoutes(
     }
     store.state.root = root;
     store.state.git = gitPath;
-    store.state.workspaceSources = sources.map((source) => fs.realpathSync(source));
     if (body.tools) store.state.tools = { ...store.state.tools, ...body.tools };
     store.save();
     return {
       parentFolder: store.state.root,
       git: store.state.git,
       tools: store.state.tools,
-      workspaceSources: store.state.workspaceSources,
     };
   });
   app.post("/v1/directories/select", async (request, reply) => {

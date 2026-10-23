@@ -203,7 +203,6 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
       parentFolder: cap?.root || "",
       activeParent: cap?.root || "",
       tools: cap?.tools || {},
-      workspaceSources: [],
       hostPlatform: cap?.device.platform,
       paths: { database: "", reports: "", backups: "", workspaces: cap?.root || "" },
       ...local,

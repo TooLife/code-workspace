@@ -6,7 +6,6 @@ import { runGit } from "../../../packages/runtime/src/git/commands.ts";
 import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
 import {
   parseWorkspaceFile,
-  scanWorkspacePaths,
   scanWorkspaces,
 } from "../../../packages/runtime/src/workspaces/indexing.ts";
 import { LocalJobs } from "./jobs.ts";
@@ -17,7 +16,7 @@ import { queueMountReceipt, syncMountReceipts } from "./mount-receipts.ts";
 
 export function registerImportRoutes(app: FastifyInstance, store: StateStore, jobs: LocalJobs) {
   const candidates = () =>
-    [...scanWorkspaces(store.state.root), ...scanWorkspacePaths(store.state.workspaceSources)]
+    scanWorkspaces(store.state.root)
       .map((item) => parseWorkspaceFile(item.filePath))
       .filter((item) => item !== null);
   app.get("/v1/imports", async () =>

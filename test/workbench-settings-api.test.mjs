@@ -172,25 +172,21 @@ test("repository PATCH persists in the active database across restart without re
 });
 
 import { prepared } from "./helpers/prepared-workspace.mjs";
-import { StateStore } from "../apps/assistant/src/state.ts";
 
-test("assistant settings persist external import sources without server indexing", async (t) => {
+test("import scan covers only the assistant workspace root", async (t) => {
   const f = await prepared(t);
   const external = path.join(f.directory, "external");
   fs.mkdirSync(external);
-  const file = path.join(external, "existing.code-workspace");
   fs.writeFileSync(
-    file,
-    JSON.stringify({
-      folders: [{ name: "demo", path: f.source }],
-      settings: { "codeWorkspace.name": "existing" },
-    }),
+    path.join(external, "cw-external.code-workspace"),
+    JSON.stringify({ folders: [{ name: "demo", path: f.source }] }),
   );
-  const response = await f.local("PATCH", "/settings", { workspaceSources: [external] });
-  assert.equal(response.response.statusCode, 200);
-  assert.deepEqual(new StateStore(f.store.directory).state.workspaceSources, [
-    fs.realpathSync(external),
-  ]);
+  assert.deepEqual((await f.local("GET", "/imports")).body, [], "扫描只覆盖工作台根目录");
+
+  const inside = path.join(f.store.state.root, "cw-inside");
+  fs.mkdirSync(inside);
+  const file = path.join(inside, "cw-inside.code-workspace");
+  fs.writeFileSync(file, JSON.stringify({ folders: [{ name: "demo", path: f.source }] }));
   const candidates = (await f.local("GET", "/imports")).body;
   assert.equal(candidates.length, 1);
   assert.equal(fs.realpathSync(candidates[0].file), fs.realpathSync(file));
@@ -201,17 +197,15 @@ test("assistant settings persist external import sources without server indexing
   );
 });
 
-test("assistant settings reject relative and missing sources atomically", async (t) => {
+test("assistant settings reject a missing root atomically", async (t) => {
   const f = await prepared(t);
   const before = fs.readFileSync(f.store.file, "utf8");
-  for (const source of ["relative/path", path.join(f.directory, "missing")]) {
-    const result = await f.local("PATCH", "/settings", {
-      workspaceSources: [source],
-      tools: { cursor: "invalid" },
-    });
-    assert.equal(result.response.statusCode, 400);
-    assert.equal(fs.readFileSync(f.store.file, "utf8"), before);
-  }
+  const result = await f.local("PATCH", "/settings", {
+    parentFolder: path.join(f.directory, "missing"),
+    git: "invalid-relative-executable",
+  });
+  assert.equal(result.response.statusCode, 400);
+  assert.equal(fs.readFileSync(f.store.file, "utf8"), before);
 });
 
 test("changing local roots does not hot-switch shared accounts, requirements or definitions", async (t) => {
@@ -274,7 +268,9 @@ test("repository definitions reject browser absolute paths without creating serv
 
 test("import validates every repository before changing persistent mappings", async (t) => {
   const f = await prepared(t);
-  const file = path.join(f.store.state.root, "existing.code-workspace");
+  const folder = path.join(f.store.state.root, "cw-existing");
+  fs.mkdirSync(folder);
+  const file = path.join(folder, "cw-existing.code-workspace");
   fs.writeFileSync(
     file,
     JSON.stringify({
@@ -282,7 +278,6 @@ test("import validates every repository before changing persistent mappings", as
       settings: { "codeWorkspace.name": "existing" },
     }),
   );
-  await f.local("PATCH", "/settings", { workspaceSources: [file] });
   const definition = (await f.central("GET", `/workspaces/${f.id}/definition`)).body;
   const before = fs.readFileSync(f.store.file, "utf8");
   const invalid = await f.local("POST", "/imports/adopt", { file, definition });

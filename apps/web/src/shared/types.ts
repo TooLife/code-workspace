@@ -116,7 +116,6 @@ export type Settings = {
   parentFolder: string;
   activeParent: string;
   catalogFile: string;
-  workspaceSources: string[];
   restartRequired: boolean;
   tools: {
     vscode: string;

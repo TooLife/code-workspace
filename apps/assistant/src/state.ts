@@ -26,7 +26,6 @@ export interface AssistantState {
   identity: DeviceIdentity & { privateKey: string };
   port: number;
   root: string;
-  workspaceSources: string[];
   git: string;
   tools: Record<string, string>;
   workbenches: Record<string, { id: string; publicKey: string }>;
@@ -94,7 +93,6 @@ export class StateStore {
     this.state.removals ||= {};
     this.state.mountReceipts ||= {};
     this.state.mountSequence ||= 0;
-    this.state.workspaceSources ||= [];
     this.state.controlKey ||= randomBytes(32).toString("base64url");
     if (!existed) {
       try {
