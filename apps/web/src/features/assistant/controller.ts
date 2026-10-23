@@ -34,9 +34,34 @@ let account = "",
   deviceId = "",
   generation = 0;
 let failures = 0;
-let retryAfter = 0;
-let permissionRetryRequired = false;
-let autoPairTried = false;
+/** One probe at a time: the heartbeat, focus and a pending operation all ask for the same thing. */
+let inFlight: Promise<void> | undefined;
+/** Throttles automatic pairing; a rejection should not become a request loop. */
+let autoPairAt = 0;
+/** Set by an explicit revoke so the heartbeat does not undo the user's decision. */
+let pairingSuppressed = false;
+const PROBE_CONNECTED = 30_000;
+const PROBE_UNCONFIGURED = 10_000;
+const PROBE_UNPAIRED = 5_000;
+const PROBE_INCOMPATIBLE = 10_000;
+const PROBE_IDLE = 1_000;
+const PROBE_CEILING = 3_000;
+const AUTO_PAIR_INTERVAL = 30_000;
+
+/**
+ * How long the page waits before probing again. An unconnected page retries fast so a just-started
+ * assistant is picked up immediately; a connected one only needs a slow liveness check.
+ */
+export function nextAssistantProbeDelay(): number {
+  // Failures come first: a page still showing "connected" must not keep the slow cadence once a
+  // probe has failed, or a dead assistant stays on screen for up to a minute.
+  if (failures > 0) return Math.min(PROBE_CEILING, PROBE_IDLE * 2 ** Math.min(failures, 2));
+  if (snapshot.status === "connected") return PROBE_CONNECTED;
+  if (snapshot.status === "unconfigured") return PROBE_UNCONFIGURED;
+  if (snapshot.status === "incompatible") return PROBE_INCOMPATIBLE;
+  if (snapshot.status === "unpaired") return PROBE_UNPAIRED;
+  return PROBE_IDLE;
+}
 let waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
 const listeners = new Set<() => void>();
 const labels: Record<AssistantConnectionState, string> = {
@@ -113,15 +138,16 @@ export function initializeAssistant(userId: string) {
     open: !localStorage.getItem(storageKey() + ".seen"),
   });
   failures = 0;
-  retryAfter = 0;
-  permissionRetryRequired = false;
-  autoPairTried = false;
+  inFlight = undefined;
+  autoPairAt = 0;
+  pairingSuppressed = false;
   if (binding) void checkAssistant(false);
 }
 export function clearAssistant() {
   generation++;
   binding = undefined;
   deviceId = "";
+  inFlight = undefined;
   waiters.forEach(({ reject }) => reject(new Error("已退出登录")));
   waiters = [];
   update({ status: "disconnected", capabilities: undefined, open: false });
@@ -137,19 +163,34 @@ export function closeAssistant() {
   );
   waiters = [];
 }
+/**
+ * Probe the assistant. Nothing here latches the heartbeat off: a page that was opened before the
+ * assistant started must still connect once it does, without a click.
+ */
 export async function checkAssistant(interactive = true) {
-  // The assistant accepts any workbench origin, so a heartbeat with no binding still runs once to
-  // finish pairing without a click. Afterwards `autoPairTried` keeps the heartbeat cheap.
-  if (
-    !interactive &&
-    ((!binding && autoPairTried) || permissionRetryRequired || Date.now() < retryAfter)
-  )
-    return;
-  if (interactive) permissionRetryRequired = false;
   const current = generation;
+  if (inFlight) {
+    // A user click still surfaces the result of the probe already running.
+    if (!interactive) return inFlight;
+    await inFlight.catch(() => {});
+    if (current !== generation) return;
+  }
+  const running = runProbe(interactive, current);
+  inFlight = running;
+  try {
+    await running;
+  } finally {
+    if (inFlight === running) inFlight = undefined;
+  }
+}
+async function runProbe(interactive: boolean, current: number) {
   try {
     if (interactive) update({ status: "checking", error: "" });
     const health = await request<{ protocol: number; deviceId: string }>("/health");
+    if (current !== generation) return;
+    // The assistant answered, so reachability is no longer the question; the cadence follows the
+    // state this probe reaches instead of the failures before it.
+    failures = 0;
     if (health.protocol !== ASSISTANT_PROTOCOL) {
       update({ status: "incompatible" });
       return;
@@ -157,18 +198,23 @@ export async function checkAssistant(interactive = true) {
     deviceId = health.deviceId;
     if (!binding || binding.deviceId !== deviceId) {
       update({ status: "unpaired", capabilities: undefined });
-      // The first heartbeat finishes pairing instead of waiting for a click, on any origin:
-      // the assistant decides whether to trust this page, not the page's own hostname.
-      // Attempted once per page load, so a failure leaves the manual button without retrying.
-      if (!binding && !autoPairTried) {
-        autoPairTried = true;
-        await pairAssistant().catch(() => {});
+      // The assistant decides whether to trust this page, not the page's own hostname, so the
+      // heartbeat may finish pairing on its own. Throttled rather than one-shot: the assistant
+      // answers /health before pairing is possible, and a refusal must not become a loop.
+      if (
+        !pairingSuppressed &&
+        Date.now() - autoPairAt >= AUTO_PAIR_INTERVAL &&
+        !(binding && binding.deviceId === deviceId)
+      ) {
+        autoPairAt = Date.now();
+        await pairAssistant(false).catch(() => {});
       }
-      return;
+      // Pairing just succeeded: fall through and read capabilities in this same probe.
+      if (!binding || binding.deviceId !== deviceId) return;
     }
     const capabilities = await assistantAuthenticated<Capabilities>("/capabilities");
+    if (current !== generation) return;
     failures = 0;
-    retryAfter = 0;
     update({ status: capabilities.ready ? "connected" : "unconfigured", capabilities, error: "" });
     if (capabilities.ready) {
       waiters.forEach(({ resolve }) => resolve());
@@ -177,21 +223,16 @@ export async function checkAssistant(interactive = true) {
   } catch (error) {
     if (current !== generation) return;
     failures++;
-    retryAfter = Date.now() + Math.min(60_000, 10_000 * 2 ** Math.max(0, failures - 3));
-    // Browser network failures may be a denied local-network permission; only a user click retries these.
-    permissionRetryRequired = error instanceof TypeError;
     if ((error as AssistantError).code === "PAIRING_REQUIRED") {
       binding = undefined;
       localStorage.removeItem(storageKey());
       update({ status: "unpaired", capabilities: undefined, error: "绑定已失效，请重新配对" });
       return;
     }
-    if (interactive || failures >= 3 || permissionRetryRequired)
+    if (interactive || failures >= 3)
       update({
         status: "disconnected",
-        error:
-          "无法连接 Workspace 助手。请检查是否启动、工作台地址、端口及浏览器本地网络权限。" +
-          ((error as AssistantError).code === "PAIRING_REQUIRED" ? " 请重新配对。" : ""),
+        error: "无法连接 Workspace 助手。请检查是否启动、端口，以及浏览器的本地网络权限。",
       });
   }
 }
@@ -201,7 +242,7 @@ export async function checkAssistant(interactive = true) {
  * it for a binding, and register the device. The terminal code path remains for scripted
  * installs only.
  */
-export async function pairAssistant() {
+export async function pairAssistant(recheck = true) {
   const current = generation;
   if (!deviceId) throw new Error("请先检测连接");
   const { token } = await centralApi<{ token: string }>("/assistant/grants", {
@@ -218,8 +259,12 @@ export async function pairAssistant() {
   await centralApi("/devices", { method: "POST", body: JSON.stringify(paired) });
   if (current !== generation) throw new Error("账号已切换，请重新配对");
   binding = { deviceId, bindingId: paired.bindingId, secret: paired.secret };
+  // An explicit pairing (button or script) overrides an earlier revoke.
+  pairingSuppressed = false;
   localStorage.setItem(storageKey(), JSON.stringify(binding));
-  await checkAssistant();
+  // A probe that ran pairing itself continues in the same pass; calling back into checkAssistant
+  // there would wait on the probe that is doing the waiting.
+  if (recheck) await checkAssistant();
 }
 export async function revokeAssistant() {
   if (binding)
@@ -227,6 +272,8 @@ export async function revokeAssistant() {
       method: "DELETE",
     });
   binding = undefined;
+  // The heartbeat must not silently pair again what the user just removed.
+  pairingSuppressed = true;
   localStorage.removeItem(storageKey());
   update({ status: "unpaired", capabilities: undefined });
 }

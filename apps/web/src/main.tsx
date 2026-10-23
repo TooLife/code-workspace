@@ -10,6 +10,7 @@ import {
   checkAssistant,
   clearAssistant,
   initializeAssistant,
+  nextAssistantProbeDelay,
   subscribeAssistant,
 } from "./features/assistant/controller.ts";
 import { AssistantRecoveryNotice } from "./features/assistant/recovery.tsx";
@@ -38,22 +39,46 @@ function Root() {
     }
     initializeAssistant(user.id);
     setApiTransport(assistantTransport);
-    const check = () => {
-      void checkAssistant(false);
+    // The delay depends on the state the last probe reached, so the timer is rescheduled each
+    // round instead of ticking at one fixed interval.
+    let timer = 0;
+    let stopped = false;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(async () => {
+        await checkAssistant(false);
+        if (!stopped) schedule();
+      }, nextAssistantProbeDelay());
     };
-    const timer = setInterval(check, 10_000);
+    const wake = () => {
+      void checkAssistant(false).then(() => {
+        if (!stopped) schedule();
+      });
+    };
+    schedule();
     let previousStatus = assistantSnapshot().status;
     const unsubscribe = subscribeAssistant(() => {
       const next = assistantSnapshot().status;
       if (next === "checking") return;
-      if (next !== previousStatus) void queryClient.invalidateQueries();
+      if (next !== previousStatus) {
+        void queryClient.invalidateQueries();
+        // A state change (connected, unpaired, failed) changes the right cadence.
+        if (!stopped) schedule();
+      }
       previousStatus = next;
     });
-    window.addEventListener("focus", check);
+    // Coming back to the tab is the moment a user expects it to be live again.
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") wake();
+    };
+    window.addEventListener("focus", wake);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      clearInterval(timer);
+      stopped = true;
+      window.clearTimeout(timer);
       unsubscribe();
-      window.removeEventListener("focus", check);
+      window.removeEventListener("focus", wake);
+      document.removeEventListener("visibilitychange", onVisibility);
       clearAssistant();
       setApiTransport(undefined);
     };
