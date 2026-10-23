@@ -173,30 +173,6 @@ test("repository PATCH persists in the active database across restart without re
 
 import { prepared } from "./helpers/prepared-workspace.mjs";
 
-test("import scan covers only the assistant workspace root", async (t) => {
-  const f = await prepared(t);
-  const external = path.join(f.directory, "external");
-  fs.mkdirSync(external);
-  fs.writeFileSync(
-    path.join(external, "cw-external.code-workspace"),
-    JSON.stringify({ folders: [{ name: "demo", path: f.source }] }),
-  );
-  assert.deepEqual((await f.local("GET", "/imports")).body, [], "扫描只覆盖工作台根目录");
-
-  const inside = path.join(f.store.state.root, "cw-inside");
-  fs.mkdirSync(inside);
-  const file = path.join(inside, "cw-inside.code-workspace");
-  fs.writeFileSync(file, JSON.stringify({ folders: [{ name: "demo", path: f.source }] }));
-  const candidates = (await f.local("GET", "/imports")).body;
-  assert.equal(candidates.length, 1);
-  assert.equal(fs.realpathSync(candidates[0].file), fs.realpathSync(file));
-  assert.equal(
-    (await f.central("GET", "/workspaces")).body.length,
-    1,
-    "scan does not register shared objects implicitly",
-  );
-});
-
 test("assistant settings reject a missing root atomically", async (t) => {
   const f = await prepared(t);
   const before = fs.readFileSync(f.store.file, "utf8");
@@ -264,40 +240,4 @@ test("repository definitions reject browser absolute paths without creating serv
     assert.equal(result.response.status, 400);
   }
   assert.equal((await f.central("GET", "/repositories")).body.length, 1);
-});
-
-test("import validates every repository before changing persistent mappings", async (t) => {
-  const f = await prepared(t);
-  const folder = path.join(f.store.state.root, "cw-existing");
-  fs.mkdirSync(folder);
-  const file = path.join(folder, "cw-existing.code-workspace");
-  fs.writeFileSync(
-    file,
-    JSON.stringify({
-      folders: [{ name: "demo", path: f.source }],
-      settings: { "codeWorkspace.name": "existing" },
-    }),
-  );
-  const definition = (await f.central("GET", `/workspaces/${f.id}/definition`)).body;
-  const before = fs.readFileSync(f.store.file, "utf8");
-  const invalid = await f.local("POST", "/imports/adopt", { file, definition });
-  assert.equal(invalid.response.statusCode, 400, "actual main differs from feature/test");
-  assert.equal(fs.readFileSync(f.store.file, "utf8"), before);
-  await f.central(
-    "PUT",
-    `/workspaces/${f.id}/repositories`,
-    { ...f.payload, repositories: [{ repositoryId: f.repo.id, branch: "main", mode: "checkout" }] },
-    { "Idempotency-Key": "import-edit" },
-  );
-  const current = (await f.central("GET", `/workspaces/${f.id}/definition`)).body;
-  const adopted = await f.local("POST", "/imports/adopt", { file, definition: current });
-  assert.equal(adopted.response.statusCode, 200, JSON.stringify(adopted.body));
-  assert.equal((await f.local("GET", "/workspaces")).body[0].workspaceId, f.id);
-  assert.equal(
-    f.center.workbench.contexts
-      .current()
-      .db.prepare("SELECT state FROM workspace_mounts WHERE workspace_id=?")
-      .get(f.id).state,
-    "ready",
-  );
 });

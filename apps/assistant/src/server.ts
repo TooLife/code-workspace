@@ -8,7 +8,6 @@ import Fastify from "fastify";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { signMessage, verifyGrant } from "../../../packages/runtime/src/assistant/tokens.ts";
 import { registerDeleteRoute } from "./delete-route.ts";
-import { registerImportRoutes } from "./import-routes.ts";
 import { LocalJobs } from "./jobs.ts";
 import { registerQueryRoutes } from "./query-routes.ts";
 import { registerReviewRoute } from "./review-route.ts";
@@ -264,7 +263,6 @@ export async function buildAssistant(
   registerQueryRoutes(app, store);
   registerDeleteRoute(app, store, jobs);
   registerReviewRoute(app, store, jobs);
-  registerImportRoutes(app, store, jobs);
   const timer = setInterval(() => {
     void syncMountReceipts(store);
     for (const job of Object.values(store.state.jobs)) if (job.pendingSync) void jobs.sync(job);

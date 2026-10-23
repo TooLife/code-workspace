@@ -8,7 +8,6 @@ import { ToastMessage } from "../../shared/ui/notifications";
 import { SoftPath } from "../../shared/ui/SoftPath.tsx";
 import { InvitePanel } from "../accounts/InvitePanel.tsx";
 import { AssistantStatus } from "../assistant/AssistantGuide.tsx";
-import { ImportLocalWorkspaces } from "../assistant/ImportLocalWorkspaces.tsx";
 import { NotificationSettingsPanel } from "../notifications/NotificationSettingsPanel.tsx";
 import { VersionNumberingSettings } from "../releases/ReleasePlanning";
 import { ToolCommandFields } from "../tools/ToolCommandFields.tsx";
@@ -96,7 +95,6 @@ export function SettingsPage() {
                 <small>由当前电脑的 CWM 助手维护，中心数据库和报告存储不随此目录变化</small>
               </label>
             </div>
-            <ImportLocalWorkspaces />
           </article>
           <ToolCommandFields tools={data.tools} hostPlatform={data.hostPlatform} />
           <VersionNumberingSettings />
