@@ -5,7 +5,15 @@ import { type Workspace } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { materialize } from "../assistant/transport.ts";
 import { JobPanel } from "../jobs/JobPanel.tsx";
-export function MaterializeWorkspace({ workspace }: { workspace: Workspace }) {
+export function MaterializeWorkspace({
+  workspace,
+  label,
+  hint,
+}: {
+  workspace: Workspace;
+  label?: string;
+  hint?: string;
+}) {
   const navigate = useNavigate();
   const [jobId, setJobId] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -21,7 +29,7 @@ export function MaterializeWorkspace({ workspace }: { workspace: Workspace }) {
   return (
     <div className="materialize-controls">
       <span className="workspace-link-status virtual">
-        {workspace.needsSync ? "本机副本需要同步" : "已登记共享定义"}
+        {hint ?? (workspace.needsSync ? "本机副本需要同步" : "已登记共享定义")}
       </span>
       <button
         onClick={async () => {
@@ -33,7 +41,7 @@ export function MaterializeWorkspace({ workspace }: { workspace: Workspace }) {
           }
         }}
       >
-        {workspace.needsSync ? "同步本机副本" : "创建本机副本"}
+        {label ?? (workspace.needsSync ? "同步本机副本" : "创建本机副本")}
       </button>
       {jobId && <JobPanel jobId={jobId} onDone={finish} />}{" "}
       {Boolean(error) && <ErrorState error={error} />}

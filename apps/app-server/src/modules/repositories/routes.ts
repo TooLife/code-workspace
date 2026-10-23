@@ -51,7 +51,7 @@ export function registerRepositoryRoutes(
       subpath.includes("\0")
     )
       return reply.code(400).send({ error: "仓库名称、远程地址、子目录或对比分支无效" });
-    if (body.path) return reply.code(400).send({ error: "本机路径请登记到 CWM 助手" });
+    if (body.path) return reply.code(400).send({ error: "本机路径请登记到 Workspace 助手" });
     if (db.prepare("SELECT id FROM repositories WHERE alias=? AND id<>?").get(alias, id))
       return reply.code(409).send({ error: "仓库别名已存在" });
     const review = body.reviewEnabled === undefined ? 1 : Number(Boolean(body.reviewEnabled));

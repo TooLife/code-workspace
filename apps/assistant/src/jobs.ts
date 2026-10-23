@@ -281,6 +281,7 @@ export class LocalJobs {
           managedRoot: existingMount ? existingMount.managedRoot : root,
           workspaceFile: result.workspace,
           directory: result.path,
+          aliases: definition.repositories.map((repo) => repo.alias),
           verifiedAt: new Date().toISOString(),
         };
         queueMountReceipt(this.store, state.mounts[key], "ready");

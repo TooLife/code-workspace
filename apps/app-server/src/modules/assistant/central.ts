@@ -112,7 +112,9 @@ export function registerCentralBoundary(app: FastifyInstance, contexts: Workbenc
   app.put("/api/workspaces/:id/repositories", handle);
   app.delete("/api/workspaces/:id", handle);
   const required = async (_request: FastifyRequest, reply: FastifyReply) =>
-    reply.code(409).send({ error: "请通过当前电脑的 CWM 助手执行", code: "ASSISTANT_REQUIRED" });
+    reply
+      .code(409)
+      .send({ error: "请通过当前电脑的 Workspace 助手执行", code: "ASSISTANT_REQUIRED" });
   app.patch("/api/settings", required);
   app.post("/api/dialogs/select-directory", required);
   app.post("/api/settings/tools/detect", required);

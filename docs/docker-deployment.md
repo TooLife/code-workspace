@@ -1,7 +1,7 @@
 # Docker 部署说明
 
 中心服务在 Docker 中运行，SQLite 数据落在宿主机磁盘上的命名卷里。
-CWM 助手不容器化，仍以 npm 全局包装在浏览器所在电脑上（见「助手接入」）。
+Workspace 助手不容器化，仍以 npm 全局包装在浏览器所在电脑上（见「助手接入」）。
 
 ## 文件
 
@@ -105,16 +105,16 @@ macOS 上跨文件系统挂载 SQLite 时，WAL 依赖 `fsync`，绑定挂载可
 助手形态不变：npm 全局包、用户级自启动、只监听 `127.0.0.1:46322`。
 
 ```bash
-npm install -g /path/to/cwm-assistant-0.1.0.tgz   # 需要 Node 24 LTS
-cwm-assistant setup      # 工作台地址填 http://127.0.0.1:46321
+npm install -g cwm-assistant    # 需要 Node 22.13+（推荐 24 LTS）
 ```
+
+装完自动在后台启动，浏览器打开工作台即可连接，只需要选一次工作目录。
 
 连接方向是浏览器直连助手、助手反向回调中心，所以：
 
-- 端口发布绑在 `127.0.0.1` 时无需任何额外配置，助手 `setup` 接受 HTTP localhost 地址；
+- 端口发布绑在 `127.0.0.1` 时无需任何额外配置；
 - **不需要** `host.docker.internal`，中心不会主动拨号助手；
-- 助手 `setup` 对非 loopback 地址强制要求 HTTPS，所以容器化后不要让浏览器用
-  局域网 IP 访问中心，否则还要给中心另行配置 TLS 反向代理。
+- 助手接受任何工作台接入，但跨机器访问中心仍须走 HTTPS，否则浏览器侧会被中心判为非法来源。
 
 容器的 `os.networkInterfaces()` 是容器网卡，中心原来靠它判断「是否本机访问」。
 Docker 端口发布后，客户端地址是网关 IP（非回环），所以必须显式声明可信 Host：
@@ -149,7 +149,7 @@ CWM_TRUSTED_HOSTS=127.0.0.1,localhost
   macOS 钥匙串和 Windows 凭据管理器都不存在。启用通知前需要改动凭证存储方案
   （环境变量、Docker secret，或加密后入库）。
 - **仓库挂载与 Git 不在此容器内。** 中心不读写宿主机仓库路径；
-  克隆、worktree、打开 IDE、读取 Agent 会话全部由 CWM 助手在宿主机执行。
+  克隆、worktree、打开 IDE、读取 Agent 会话全部由 Workspace 助手在宿主机执行。
   中心的 `/api/workspaces/.../commits` 等端点已改为返回
   `409 ASSISTANT_REQUIRED`。
 - **镜像内没有 git 可执行文件**（刻意如此）。`apps/app-server/dist/main.js` 中仍打包了

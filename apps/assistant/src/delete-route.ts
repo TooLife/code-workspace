@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import path from "node:path";
 import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
 import { removeLocalWorkspace } from "../../../packages/runtime/src/workspaces/delete.ts";
 import { LocalJobs } from "./jobs.ts";
@@ -29,7 +30,10 @@ export function registerDeleteRoute(app: FastifyInstance, store: StateStore, job
               store.state.jobs[key].workbenchId === grant.workbenchId,
           ) || ""
         ]?.intent.definition;
-      const slug = definition?.slug || local.document.settings?.["codeWorkspace.name"];
+      const slug =
+        definition?.slug ||
+        local.document?.settings?.["codeWorkspace.name"] ||
+        path.basename(local.mount.directory).replace(/^(cw-|requirements-)/, "");
       if (!slug || body.confirmation !== slug) throw new Error("请输入完整 Workspace 名称确认移除");
       const otherMounts = Object.values(store.state.mounts)
         .filter((mount) => mount !== local.mount)

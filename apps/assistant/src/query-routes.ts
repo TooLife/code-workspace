@@ -54,7 +54,7 @@ export function registerQueryRoutes(app: FastifyInstance, store: StateStore) {
     if (!/^\d+$/.test(index) || !/^\d+$/.test(query.offset || "0")) throw new Error("分页参数无效");
     const { folders } = localWorkspace(store, requestGrant(request), id);
     const folder = folders[Number(index)];
-    if (!folder) throw Object.assign(new Error("挂载仓库不存在"), { statusCode: 404 });
+    if (!folder?.exists) throw Object.assign(new Error("挂载仓库不存在"), { statusCode: 404 });
     return git(() =>
       readWorkspaceCommits(
         { folder_path: folder.path, commit_compare_branch: query.compareBranch },

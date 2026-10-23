@@ -1,5 +1,4 @@
 import {
-  ASSISTANT_PORT,
   ASSISTANT_VERSION,
   type DeviceIdentity,
   type LocalJob,
@@ -24,7 +23,6 @@ export interface Binding {
 }
 export interface AssistantState {
   identity: DeviceIdentity & { privateKey: string };
-  port: number;
   root: string;
   git: string;
   tools: Record<string, string>;
@@ -77,7 +75,6 @@ export class StateStore {
             platform: process.platform,
             version: ASSISTANT_VERSION,
           },
-          port: ASSISTANT_PORT,
           root: "",
           git: "git",
           tools: {},

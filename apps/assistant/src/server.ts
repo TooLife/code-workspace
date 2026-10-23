@@ -3,18 +3,19 @@ import type {
   DeviceIdentity,
   LocalOperationIntent,
 } from "@code-workspace/contracts";
-import { ASSISTANT_PROTOCOL, ASSISTANT_VERSION } from "@code-workspace/contracts";
+import { ASSISTANT_PORT, ASSISTANT_PROTOCOL, ASSISTANT_VERSION } from "@code-workspace/contracts";
 import Fastify from "fastify";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { signMessage, verifyGrant } from "../../../packages/runtime/src/assistant/tokens.ts";
 import { registerDeleteRoute } from "./delete-route.ts";
+import { registerAdoptRoutes } from "./adopt-routes.ts";
 import { LocalJobs } from "./jobs.ts";
+import { fetchWorkbenchIdentity, trustedOrigin } from "./origins.ts";
 import { registerQueryRoutes } from "./query-routes.ts";
 import { registerReviewRoute } from "./review-route.ts";
 import { registerLocalRoutes } from "./routes.ts";
 import { StateStore, digest } from "./state.ts";
 
-import { registerDiagnostics } from "./diagnostics.ts";
 import { syncMountReceipts } from "./mount-receipts.ts";
 
 interface PairingResult {
@@ -37,8 +38,7 @@ export async function buildAssistant(
   );
   app.addHook("onRequest", async (request, reply) => {
     const host = request.headers.host;
-    if (host !== `127.0.0.1:${store.state.port}`)
-      return reply.code(403).send({ error: "Host 无效" });
+    if (host !== `127.0.0.1:${ASSISTANT_PORT}`) return reply.code(403).send({ error: "Host 无效" });
     if (request.url === "/control") {
       if (
         request.headers.origin ||
@@ -49,11 +49,21 @@ export async function buildAssistant(
     }
     const origin = request.headers.origin || "";
     const path = request.url.split("?")[0];
-    const workbench = store.state.workbenches[origin];
+    // Any web workbench may connect. What makes that safe is not the address but the identity
+    // fetch below: grants are only verifiable against a center's own key, so a page that is not a
+    // CWM center cannot complete a request no matter which origin it claims.
+    let workbench: { id: string; publicKey: string } | undefined = store.state.workbenches[origin];
+    if (!workbench && trustedOrigin(origin)) {
+      try {
+        workbench = await fetchWorkbenchIdentity(origin);
+        store.state.workbenches[origin] = workbench;
+        store.save();
+      } catch {
+        workbench = undefined;
+      }
+    }
     if (!workbench)
-      return reply
-        .code(403)
-        .send({ error: "请先通过 setup 授权此工作台", code: "ORIGIN_NOT_PAIRED" });
+      return reply.code(403).send({ error: "无法识别此工作台", code: "ORIGIN_NOT_PAIRED" });
     reply.header("Access-Control-Allow-Origin", origin);
     reply.header("Vary", "Origin");
     reply.header("Cache-Control", "no-store");
@@ -148,11 +158,14 @@ export async function buildAssistant(
   app.post("/v1/pairings", async (request, reply) => {
     const origin = request.headers.origin || "";
     const body = request.body as { token: string; code?: string };
-    const grant = verifyGrant(body.token, store.state.workbenches[origin].publicKey);
+    // onRequest admits /v1/pairings before checking a binding, so read the workbench defensively.
+    const workbench = store.state.workbenches[origin];
+    if (!workbench) return reply.code(403).send({ error: "请先通过 setup 授权此工作台" });
+    const grant = verifyGrant(body.token, workbench.publicKey);
     if (
       grant.origin !== origin ||
       grant.deviceId !== store.state.identity.id ||
-      grant.workbenchId !== store.state.workbenches[origin].id ||
+      grant.workbenchId !== workbench.id ||
       grant.kind !== "session"
     )
       return reply.code(403).send({ error: "授权不匹配" });
@@ -258,9 +271,9 @@ export async function buildAssistant(
     jobs.cancel(id);
     return { ok: true };
   });
-  registerDiagnostics(app, store);
   registerLocalRoutes(app, store, options);
   registerQueryRoutes(app, store);
+  registerAdoptRoutes(app, store, jobs);
   registerDeleteRoute(app, store, jobs);
   registerReviewRoute(app, store, jobs);
   const timer = setInterval(() => {

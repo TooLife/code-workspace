@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { ASSISTANT_PORT } from "@code-workspace/contracts";
 import { StateStore, scopeKey, digest } from "../../apps/assistant/src/state.ts";
 import { buildAssistant } from "../../apps/assistant/src/server.ts";
 import { assistantStorage } from "../../apps/app-server/src/modules/assistant/storage.ts";
@@ -66,7 +67,7 @@ export async function attachAssistant(center, parent, options = {}) {
       url: "/v1" + url,
       payload,
       headers: {
-        host: `127.0.0.1:${store.state.port}`,
+        host: `127.0.0.1:${ASSISTANT_PORT}`,
         origin,
         "x-cwm-binding": secret,
         authorization:

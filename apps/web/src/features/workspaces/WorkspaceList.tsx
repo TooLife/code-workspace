@@ -42,7 +42,7 @@ export function WorkspaceList() {
       ) : !jobId && filtered.length === 0 ? (
         <Empty
           title="还没有 Workspace"
-          detail="点击「创建 Workspace」选择仓库并生成本地目录，也可从设置导入已有 Workspace。"
+          detail="点击「创建 Workspace」选择仓库并生成本地目录；已存在于本机的工作台目录会自动识别。"
         />
       ) : (
         <div className="workspace-grid">

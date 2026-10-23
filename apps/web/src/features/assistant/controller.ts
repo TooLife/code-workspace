@@ -20,7 +20,6 @@ export interface Capabilities {
   git: string;
   device: DeviceIdentity;
   tools: Record<string, string>;
-  autostart: boolean;
 }
 interface Snapshot {
   status: AssistantConnectionState;
@@ -37,8 +36,18 @@ let account = "",
 let failures = 0;
 let retryAfter = 0;
 let permissionRetryRequired = false;
+let autoPairTried = false;
 let waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
 const listeners = new Set<() => void>();
+const labels: Record<AssistantConnectionState, string> = {
+  checking: "检测中",
+  disconnected: "未连接",
+  unpaired: "待连接",
+  unconfigured: "待配置",
+  connected: "已连接",
+  incompatible: "需要更新",
+};
+export const assistantStatusLabel = (status: AssistantConnectionState) => labels[status];
 export const assistantSnapshot = () => snapshot;
 export const subscribeAssistant = (fn: () => void) => {
   listeners.add(fn);
@@ -51,22 +60,15 @@ function update(values: Partial<Snapshot>) {
   listeners.forEach((fn) => fn());
 }
 const storageKey = () => "cwm.assistant." + account;
+/** The assistant auto-trusts origins it can reach on loopback, so pairing needs no user step there. */
+function loopbackPage() {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+}
 export const assistantBrowser = () => ({ browserId, ...binding });
 export const assistantAccount = () => account;
-export function assistantPort() {
-  return Number(localStorage.getItem("cwm.assistant.port")) || ASSISTANT_PORT;
-}
-export function setAssistantPort(port: number) {
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("端口无效");
-  localStorage.setItem("cwm.assistant.port", String(port));
-  binding = undefined;
-  deviceId = "";
-  localStorage.removeItem(storageKey());
-  update({ status: "disconnected" });
-}
 async function request<T>(url: string, init: RequestInit = {}) {
   const current = generation;
-  const response = await fetch(`http://127.0.0.1:${assistantPort()}/v1${url}`, {
+  const response = await fetch(`http://127.0.0.1:${ASSISTANT_PORT}/v1${url}`, {
     ...init,
     headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
     // Native dialogs complete when the user selects or cancels, not on the API deadline.
@@ -83,7 +85,7 @@ async function request<T>(url: string, init: RequestInit = {}) {
   return data as T;
 }
 export async function assistantAuthenticated<T>(url: string, init: RequestInit = {}) {
-  if (!binding) throw new Error("请先配对 CWM 助手");
+  if (!binding) throw new Error("请先配对 Workspace 助手");
   const current = generation;
   const { token } = await centralApi<{ token: string }>("/assistant/grants", {
     method: "POST",
@@ -117,6 +119,7 @@ export function initializeAssistant(userId: string) {
   failures = 0;
   retryAfter = 0;
   permissionRetryRequired = false;
+  autoPairTried = false;
   if (binding) void checkAssistant(false);
 }
 export function clearAssistant() {
@@ -139,7 +142,15 @@ export function closeAssistant() {
   waiters = [];
 }
 export async function checkAssistant(interactive = true) {
-  if (!interactive && (!binding || permissionRetryRequired || Date.now() < retryAfter)) return;
+  // A heartbeat with no binding is still worth one run: that is how a freshly installed assistant
+  // gets paired on a loopback page. Afterwards `autoPairTried` keeps the heartbeat cheap.
+  if (
+    !interactive &&
+    ((!binding && (autoPairTried || !loopbackPage())) ||
+      permissionRetryRequired ||
+      Date.now() < retryAfter)
+  )
+    return;
   if (interactive) permissionRetryRequired = false;
   const current = generation;
   try {
@@ -152,6 +163,13 @@ export async function checkAssistant(interactive = true) {
     deviceId = health.deviceId;
     if (!binding || binding.deviceId !== deviceId) {
       update({ status: "unpaired", capabilities: undefined });
+      // A freshly installed assistant already trusts this loopback page, so the first heartbeat
+      // finishes pairing instead of waiting for a click. Attempted once per page load: a failure
+      // leaves the manual button, and must not retry on every 10s heartbeat.
+      if (!binding && !autoPairTried && loopbackPage()) {
+        autoPairTried = true;
+        await pairAssistant().catch(() => {});
+      }
       return;
     }
     const capabilities = await assistantAuthenticated<Capabilities>("/capabilities");
@@ -178,7 +196,7 @@ export async function checkAssistant(interactive = true) {
       update({
         status: "disconnected",
         error:
-          "无法连接 CWM 助手。请检查是否启动、工作台地址、端口及浏览器本地网络权限。" +
+          "无法连接 Workspace 助手。请检查是否启动、工作台地址、端口及浏览器本地网络权限。" +
           ((error as AssistantError).code === "PAIRING_REQUIRED" ? " 请重新配对。" : ""),
       });
   }

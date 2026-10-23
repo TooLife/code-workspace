@@ -1,6 +1,7 @@
 import type { LocalOperationIntent, WorkspaceMount } from "@code-workspace/contracts";
 import { sharedReviewRecord } from "@code-workspace/core";
 import { centralApi } from "../../shared/api/client.ts";
+import { adoptCacheKey, missingMounts, type AdoptItem } from "./adopt-policy.ts";
 import {
   assistantAccount,
   assistantAuthenticated,
@@ -9,6 +10,23 @@ import {
   ensureLocalCapability,
   localApi,
 } from "./controller.ts";
+
+/**
+ * Adoption scans the local workbench root, so keep it off the hot path: one in-flight request
+ * at a time, and no retry for the same missing set within a minute.
+ */
+let adopting: Promise<unknown> | undefined;
+function adoptAllowed(items: AdoptItem[]) {
+  if (adopting) return false;
+  const key = adoptCacheKey(assistantBrowser().deviceId || "", "", items);
+  const saved = JSON.parse(sessionStorage.getItem("cwm.adopt.attempt") || "null") as {
+    key: string;
+    at: number;
+  } | null;
+  if (saved?.key === key && Date.now() - saved.at < 60_000) return false;
+  sessionStorage.setItem("cwm.adopt.attempt", JSON.stringify({ key, at: Date.now() }));
+  return true;
+}
 
 export async function materialize(workspaceId: string, operationId: string = crypto.randomUUID()) {
   await ensureLocalCapability();
@@ -228,18 +246,41 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
     assistantSnapshot().status === "connected"
   ) {
     try {
-      const mounts =
+      let mounts =
         await assistantAuthenticated<Array<WorkspaceMount & { exists: boolean }>>("/workspaces");
-      const details = new Map<string, Array<{ path: string; name: string }>>();
+      const missing = missingMounts(result, mounts);
+      if (missing.length && adoptAllowed(missing)) {
+        try {
+          adopting = assistantAuthenticated("/workspaces/adopt", {
+            method: "POST",
+            body: JSON.stringify({ items: missing }),
+          }).finally(() => {
+            adopting = undefined;
+          });
+          await adopting;
+          // Re-read once; a second adoption round would only repeat the same scan.
+          mounts =
+            await assistantAuthenticated<Array<WorkspaceMount & { exists: boolean }>>(
+              "/workspaces",
+            );
+        } catch {
+          /* An older assistant has no adoption route; the list stays readable without it. */
+        }
+      }
+      const details = new Map<string, Array<{ path: string; name: string; exists?: boolean }>>();
       const detailMatch = url.match(/^\/workspaces\/([^/?]+)$/);
       if (
         detailMatch &&
         mounts.some((mount) => mount.workspaceId === detailMatch[1] && mount.exists)
       ) {
-        const detail = await assistantAuthenticated<{
-          folders: Array<{ path: string; name: string }>;
-        }>(`/workspaces/${detailMatch[1]}/local-detail`);
-        details.set(detailMatch[1], detail.folders);
+        try {
+          const detail = await assistantAuthenticated<{
+            folders: Array<{ path: string; name: string; exists?: boolean }>;
+          }>(`/workspaces/${detailMatch[1]}/local-detail`);
+          details.set(detailMatch[1], detail.folders);
+        } catch {
+          /* Repository paths are optional detail; the local overlay still applies. */
+        }
       }
       const enrich = (value: unknown): unknown => {
         if (Array.isArray(value)) return value.map(enrich);
@@ -259,11 +300,17 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
                 storedPath: mount.workspaceFile,
                 ...(details.has(mount.workspaceId)
                   ? {
-                      repositories: (record.repositories as any[]).map((repo, index) => ({
-                        ...repo,
-                        folderPath: details.get(mount.workspaceId)?.[index]?.path || "",
-                        pathExists: Boolean(details.get(mount.workspaceId)?.[index]),
-                      })),
+                      repositories: (record.repositories as any[]).map((repo, index) => {
+                        const folders = details.get(mount.workspaceId) ?? [];
+                        const folder =
+                          folders.find((item) => item.name && item.name === repo.alias) ??
+                          folders[index];
+                        return {
+                          ...repo,
+                          folderPath: folder?.path || "",
+                          pathExists: folder?.exists ?? Boolean(folder),
+                        };
+                      }),
                     }
                   : {}),
               }

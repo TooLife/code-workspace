@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { buildServer } from "./server.mjs";
+import { ASSISTANT_PORT } from "@code-workspace/contracts";
 import { StateStore, scopeKey } from "../../apps/assistant/src/state.ts";
 import { buildAssistant } from "../../apps/assistant/src/server.ts";
 import { signMessage, verifyMessage } from "../../packages/runtime/src/assistant/tokens.ts";
@@ -53,7 +54,7 @@ export async function assistantFixture(t) {
   store.save();
   const { app, jobs } = await buildAssistant(store);
   t.after(() => app.close());
-  const host = `127.0.0.1:${store.state.port}`;
+  const host = `127.0.0.1:${ASSISTANT_PORT}`;
   const browserId = "browser-test";
   let binding;
   const local = async (method, url, payload, overrides = {}) => {

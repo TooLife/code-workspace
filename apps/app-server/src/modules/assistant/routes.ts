@@ -23,10 +23,10 @@ export function registerAssistantRoutes(app: FastifyInstance, contexts: Workbenc
   app.get("/api/assistant/releases", async () => ({
     version: ASSISTANT_VERSION,
     protocol: ASSISTANT_PROTOCOL,
-    node: "22",
+    node: "22.13",
     git: "2.38",
     package: "cwm-assistant",
-    published: false,
+    published: true,
   }));
   app.post("/api/assistant/grants", async (request, reply) => {
     const userId = (request as { userId?: string }).userId;

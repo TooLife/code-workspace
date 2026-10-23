@@ -1,7 +1,7 @@
 import type { RepositoryMode } from "./index.ts";
 
 export const ASSISTANT_PROTOCOL = 1;
-export const ASSISTANT_VERSION = "0.1.0";
+export const ASSISTANT_VERSION = "0.2.0";
 export const ASSISTANT_PORT = 46322;
 
 export type AssistantConnectionState =
@@ -63,6 +63,8 @@ export interface WorkspaceMount {
   managedRoot?: string;
   workspaceFile: string;
   directory: string;
+  /** Repository aliases from the shared definition; used when no .code-workspace exists. */
+  aliases?: string[];
   verifiedAt: string;
 }
 

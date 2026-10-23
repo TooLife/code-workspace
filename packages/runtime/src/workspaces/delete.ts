@@ -30,20 +30,23 @@ export function removeLocalWorkspace(options: {
     discardChanges,
   } = options;
   const parent = fs.realpathSync(parentDirectory);
-  const file = path.resolve(workspaceFile);
-  const root = path.dirname(file);
+  const requestedFile = path.resolve(workspaceFile);
+  // The .code-workspace document is optional; the directory itself is the workspace.
+  const hasFile = fs.existsSync(requestedFile);
+  // Resolve the workspace directory: a workbench root may itself be reached through a symlink.
+  const root = fs.realpathSync(path.dirname(requestedFile));
+  const file = path.join(root, path.basename(requestedFile));
   // Only dedicated, directly managed workspace directories may be removed.
   if (
     path.dirname(root) !== parent ||
     !/^(cw-|requirements-).+/.test(path.basename(root)) ||
-    fs.realpathSync(root) !== root ||
-    fs.lstatSync(file).isSymbolicLink()
+    (hasFile && fs.lstatSync(file).isSymbolicLink())
   )
     throw new Error("仅支持清理工作台父目录内独立的 Workspace 目录；外部目录或符号链接请手动处理");
   const repositories = new Set<string>();
   for (const mount of mounts) {
     const declared = path.resolve(mount.folder_path);
-    if (!inside(root, declared)) continue;
+    if (!inside(root, declared) || !fs.existsSync(declared)) continue;
     const real = fs.realpathSync(declared);
     if (real !== declared) throw new Error("Workspace 内有符号链接挂载，请先移除链接");
     const top = fs.realpathSync(git(real, "rev-parse", "--show-toplevel"));
@@ -71,7 +74,7 @@ export function removeLocalWorkspace(options: {
   const inspect = (directory: string) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const p = path.join(directory, entry.name);
-      if (p === file || repos.includes(p)) continue;
+      if ((hasFile && p === file) || repos.includes(p)) continue;
       if (isFinderMetadata(p) || entry.name === ".cwm-owner.json") {
         metadata.push(p);
         continue;
@@ -190,7 +193,7 @@ export function removeLocalWorkspace(options: {
     else fs.rmSync(plan.repo, { recursive: true });
   }
   // rmdir, not recursive rm: concurrent or unexpected new files are preserved.
-  fs.unlinkSync(file);
+  if (hasFile) fs.unlinkSync(file);
   const removeEmpty = (directory: string) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       if (entry.isDirectory()) removeEmpty(path.join(directory, entry.name));

@@ -45,8 +45,11 @@
 .brand-block .brand {
   margin-bottom: 0;
 }
+/* Line the glyph up with the wordmark's text, not the brand mark: 34px mark + 11px gap,
+   minus this pill's own 1px border and 5px left padding. */
 .brand-block .assistant-status {
-  margin-left: 45px;
+  align-self: flex-start;
+  margin-left: calc(34px + 11px - 6px);
   margin-bottom: 0;
 }
 .shared-device-control {
@@ -89,8 +92,6 @@
 }
 .account-menu {
   position: relative;
-  padding-left: 16px;
-  border-left: 1px solid #e0e5ed;
 }
 .account-menu summary {
   display: flex;
@@ -626,14 +627,15 @@
     gap: 7px;
     font-size: 13px;
   }
+  /* Same alignment at the narrower gap. */
+  .brand-block .assistant-status {
+    margin-left: calc(34px + 7px - 6px);
+  }
   .shared-device-control {
     gap: 8px;
   }
   .device-status > span {
     display: none;
-  }
-  .account-menu {
-    padding-left: 8px;
   }
   .account-name {
     max-width: 55px;

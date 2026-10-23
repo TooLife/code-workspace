@@ -4,47 +4,48 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: min(600px, calc(100vw - 32px));
+  width: min(560px, calc(100vw - 32px));
   max-height: calc(100dvh - 40px);
   overflow-y: auto;
-  padding: 28px;
+  padding: 26px 26px 0;
   border: 1px solid var(--line);
   border-radius: 20px;
   background: var(--surface-solid);
   color: var(--ink);
-  box-shadow: 0 24px 80px #14244430;
+  box-shadow:
+    0 34px 90px rgba(20, 29, 48, 0.22),
+    0 2px 6px #14244410;
 }
 .assistant-heading {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 13px;
 }
 .assistant-heading-icon {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   flex: none;
   border: 1px solid #dce7ff;
-  border-radius: 13px;
+  border-radius: 12px;
   color: var(--blue);
   background: var(--blue-soft);
 }
 .assistant-heading-icon .icon {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
 }
 .assistant-heading h2 {
-  margin: 0 0 5px;
-  font-size: 22px;
-  letter-spacing: -0.5px;
+  margin: 0 0 3px;
+  font-size: 19px;
+  letter-spacing: -0.4px;
 }
-.assistant-heading p,
-.assistant-guide .assistant-hint {
+.assistant-heading p {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.7;
+  line-height: 1.6;
 }
 .assistant-guide .assistant-close {
   width: 30px;
@@ -55,92 +56,122 @@
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 24px;
+  font-size: 22px;
   box-shadow: none;
 }
-.assistant-steps {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-  margin: 26px 0 20px;
-  padding: 0;
-  list-style: none;
-}
-.assistant-steps li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.assistant-steps li > span {
-  display: grid;
-  place-items: center;
-  width: 23px;
-  height: 23px;
-  flex: none;
-  border-radius: 50%;
-  background: #f0f2f6;
-  font-size: 11px;
-  font-weight: 700;
-}
-.assistant-steps li[data-state="done"] {
-  color: var(--green);
-}
-.assistant-steps li[data-state="done"] > span {
-  background: #e9f6ef;
-}
-.assistant-steps li[data-state="active"] {
-  color: var(--blue);
-  font-weight: 600;
-}
-.assistant-steps li[data-state="active"] > span {
-  background: var(--blue);
-  color: white;
-}
+/* Status strip: the one line that answers "is it on" before any control. */
 .assistant-connection {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 24px;
-  padding: 12px 14px;
+  margin: 18px 0 0;
+  padding: 10px 13px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #f7f9fc;
   font-size: 12px;
 }
+.assistant-connection strong {
+  font-weight: 600;
+}
 .assistant-connection > span:last-child {
   margin-left: auto;
   overflow-wrap: anywhere;
   color: var(--muted);
+  font:
+    11px/1.5 "DM Mono",
+    monospace;
 }
 .assistant-connection[data-state="connected"] {
   border-color: #d5eadd;
   background: #f3faf6;
 }
-.assistant-guide h3 {
+.assistant-connection[data-state="connected"] .assistant-dot {
+  background: var(--green);
+}
+.assistant-connection[data-state="disconnected"] .assistant-dot,
+.assistant-connection[data-state="unpaired"] .assistant-dot,
+.assistant-connection[data-state="unconfigured"] .assistant-dot,
+.assistant-connection[data-state="incompatible"] .assistant-dot {
+  background: var(--red);
+}
+.assistant-connection[data-state="checking"] .assistant-dot {
+  background: var(--amber);
+  animation: assistant-pulse 1.2s ease-in-out infinite;
+}
+.assistant-connection .assistant-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: #9aa5b5;
+}
+/* Inline guidance for the states that need action; it replaces the old four-step wizard. */
+.assistant-notice {
+  margin-top: 12px;
+  padding: 14px 15px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--red);
+  border-radius: 10px;
+  background: #fdfafb;
+}
+.assistant-notice[data-tone="warn"] {
+  border-left-color: var(--amber);
+  background: #fdfaf3;
+}
+.assistant-notice h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.assistant-notice p {
   margin: 0 0 8px;
-  font-size: 15px;
+  color: #6b7789;
+  font-size: 12px;
+  line-height: 1.7;
 }
-.assistant-guide section > p {
-  font-size: 13px;
-  line-height: 1.75;
+.assistant-notice p:last-child {
+  margin-bottom: 0;
 }
-.assistant-guide label {
-  display: grid;
-  gap: 8px;
-  margin: 18px 0 8px;
-  font-size: 13px;
+.assistant-notice pre {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  font:
+    11px/1.7 "DM Mono",
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-notice button {
+  margin: 2px 0 0;
+}
+.assistant-config {
+  margin-top: 18px;
+}
+.assistant-config[data-disabled="true"] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.assistant-field {
+  margin-bottom: 16px;
+}
+.assistant-field > label {
+  display: block;
+  margin-bottom: 7px;
+  color: #59677d;
+  font-size: 12px;
   font-weight: 600;
 }
-.assistant-guide input {
+.assistant-guide .assistant-field input {
   width: 100%;
   min-width: 0;
-  height: 40px;
-  padding: 9px 12px;
+  height: 38px;
+  padding: 8px 11px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: 8px;
   background: #fbfcfe;
   color: var(--ink);
   font:
@@ -148,17 +179,14 @@
     monospace;
   font-weight: 400;
 }
-.assistant-guide input:focus-visible {
+.assistant-guide .assistant-field input:focus-visible {
   outline: 2px solid #adc7ff;
   outline-offset: 2px;
   border-color: var(--blue);
   background: white;
 }
-.assistant-guide button {
-  height: 38px;
-  margin: 6px 8px 6px 0;
-  border-radius: 9px;
-  font-size: 12px;
+.assistant-guide .assistant-field input::placeholder {
+  color: #a2acba;
 }
 .assistant-directory-row {
   display: flex;
@@ -167,35 +195,59 @@
 }
 .assistant-directory-row button {
   flex: none;
-  height: 40px;
+  height: 38px;
   margin: 0;
+}
+.assistant-field-note,
+.assistant-field-hint {
+  margin: 7px 0 0;
+  color: #96a1b0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.assistant-field-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.assistant-link {
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.assistant-link:hover {
+  background: transparent;
+  color: #0b50da;
 }
 .assistant-guide pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  padding: 14px;
+  margin: 10px 0 0;
+  padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   background: #f6f8fc;
-  font-size: 12px;
-  line-height: 1.8;
+  font:
+    11px/1.7 "DM Mono",
+    monospace;
 }
 .assistant-guide code {
   overflow-wrap: anywhere;
   color: #435777;
-  font-size: 12px;
-}
-.assistant-guide details {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-}
-.assistant-guide summary {
-  color: var(--muted);
-  cursor: pointer;
+  font-size: 11px;
 }
 .assistant-guide .assistant-error {
+  margin: 14px 0 0;
   padding: 10px 12px;
   border-radius: 8px;
   background: #fff0f0;
@@ -203,18 +255,32 @@
   font-size: 12px;
   line-height: 1.6;
 }
+.assistant-guide button {
+  height: 34px;
+  margin: 0;
+  border-radius: 8px;
+  font-size: 12px;
+}
 .assistant-footer {
+  position: sticky;
+  bottom: 0;
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin: 24px -28px -28px;
-  padding: 16px 28px;
+  margin: 18px -26px 0;
+  padding: 14px 26px;
   border-top: 1px solid var(--line);
   background: #fafbfd;
 }
 .assistant-footer button {
   margin: 0;
 }
+/* The revoke action sits at the far left, away from the primary save button. */
+.assistant-footer .assistant-link {
+  margin-right: auto;
+  align-self: center;
+}
+/* Top-bar pill. */
 .assistant-status {
   display: inline-flex;
   align-items: center;
@@ -281,23 +347,6 @@
 .assistant-status[data-state="checking"] .assistant-glyph {
   animation: assistant-pulse 1.2s ease-in-out infinite;
 }
-/* The guide dialog keeps a plain dot next to its status word. */
-.assistant-connection .assistant-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: #9aa5b5;
-}
-.assistant-connection[data-state="connected"] .assistant-dot {
-  background: var(--green);
-}
-.assistant-connection[data-state="disconnected"] .assistant-dot,
-.assistant-connection[data-state="unpaired"] .assistant-dot,
-.assistant-connection[data-state="unconfigured"] .assistant-dot,
-.assistant-connection[data-state="incompatible"] .assistant-dot {
-  background: var(--red);
-}
 .assistant-status-label {
   color: #a8b1bf;
   font-weight: 400;
@@ -325,26 +374,19 @@
 }
 @media (max-width: 480px) {
   .assistant-guide {
-    padding: 20px;
-  }
-  .assistant-steps {
-    gap: 5px;
-  }
-  .assistant-steps li {
-    flex-direction: column;
-    font-size: 11px;
-  }
-  .assistant-heading {
-    gap: 10px;
+    padding: 20px 20px 0;
   }
   .assistant-heading h2 {
-    font-size: 20px;
-  }
-  .assistant-connection {
-    flex-wrap: wrap;
+    font-size: 17px;
   }
   .assistant-footer {
-    margin: 20px -20px -20px;
-    padding: 14px 20px;
+    margin: 16px -20px 0;
+    padding: 12px 20px;
+  }
+  .assistant-directory-row {
+    flex-wrap: wrap;
+  }
+  .assistant-directory-row button {
+    width: 100%;
   }
 }

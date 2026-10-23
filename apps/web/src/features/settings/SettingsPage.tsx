@@ -87,10 +87,10 @@ export function SettingsPage() {
                   {data.parentFolder ? (
                     <SoftPath text={data.parentFolder} />
                   ) : (
-                    <span className="path-static-empty">连接 CWM 助手后显示</span>
+                    <span className="path-static-empty">连接 Workspace 助手后显示</span>
                   )}
                 </div>
-                <small>由当前电脑的 CWM 助手维护，中心数据库和报告存储不随此目录变化</small>
+                <small>由当前电脑的 Workspace 助手维护，中心数据库和报告存储不随此目录变化</small>
               </label>
             </div>
           </article>
@@ -133,7 +133,7 @@ export function SettingsPage() {
           {mutation.error && <ErrorState error={mutation.error} />}
           <div className="settings-save">
             {mutation.isSuccess && <ToastMessage>设置已保存</ToastMessage>}
-            <span>路径和工具保存在当前电脑的 CWM 助手中</span>
+            <span>路径和工具保存在当前电脑的 Workspace 助手中</span>
             <button className="primary" disabled={mutation.isPending}>
               {mutation.isPending ? "保存中" : "保存设置"}
             </button>

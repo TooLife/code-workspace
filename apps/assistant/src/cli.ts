@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { workbenchOrigin } from "../../../packages/runtime/src/assistant/tokens.ts";
+import { ASSISTANT_PORT, ASSISTANT_VERSION } from "@code-workspace/contracts";
 import { runGit } from "../../../packages/runtime/src/git/commands.ts";
 import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
 import { configureAutostart, startAutostart } from "./autostart.ts";
@@ -11,12 +11,16 @@ import { buildAssistant } from "./server.ts";
 import { StateStore, defaultStateDirectory } from "./state.ts";
 
 export async function cli(args: string[], entry: string) {
+  if (["-v", "--version", "version"].includes(args[0])) {
+    console.log(ASSISTANT_VERSION);
+    return;
+  }
   const dirIndex = args.indexOf("--state-dir");
   const directory = dirIndex >= 0 ? path.resolve(args[dirIndex + 1]) : defaultStateDirectory();
   const command = args[0] || "status";
   const store = new StateStore(directory);
   const control = async (action: string) => {
-    const response = await fetch(`http://127.0.0.1:${store.state.port}/control`, {
+    const response = await fetch(`http://127.0.0.1:${ASSISTANT_PORT}/control`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -32,7 +36,7 @@ export async function cli(args: string[], entry: string) {
   async function start() {
     try {
       await control("status");
-      console.log("CWM 助手已运行");
+      console.log("Workspace 助手已运行");
       return;
     } catch {}
     if (store.state.autostart) await startAutostart();
@@ -51,7 +55,7 @@ export async function cli(args: string[], entry: string) {
       await new Promise((resolve) => setTimeout(resolve, 100));
       try {
         await control("status");
-        console.log("CWM 助手已启动");
+        console.log("Workspace 助手已启动");
         return;
       } catch {}
     }
@@ -63,7 +67,7 @@ export async function cli(args: string[], entry: string) {
       const pid = Number(fs.readFileSync(lock, "utf8"));
       try {
         process.kill(pid, 0);
-        throw new Error("CWM 助手已运行");
+        throw new Error("Workspace 助手已运行");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
         fs.unlinkSync(lock);
@@ -80,7 +84,7 @@ export async function cli(args: string[], entry: string) {
           running: true,
           busy: jobs.busy(),
           version: store.state.identity.version,
-          port: store.state.port,
+          port: ASSISTANT_PORT,
           autostart: store.state.autostart,
         };
       if (action === "pair") return { code: store.pairingCode() };
@@ -96,7 +100,7 @@ export async function cli(args: string[], entry: string) {
       fs.rmSync(lock, { force: true });
     });
     try {
-      await app.listen({ host: "127.0.0.1", port: store.state.port });
+      await app.listen({ host: "127.0.0.1", port: ASSISTANT_PORT });
     } catch (error) {
       fs.rmSync(lock, { force: true });
       throw error;
@@ -106,11 +110,43 @@ export async function cli(args: string[], entry: string) {
     return;
   }
   if (command === "start") return start();
+  if (command === "install") {
+    // Driven by scripts/postinstall.mjs: the package was just (re)installed, so make it live
+    // without asking the user anything. Working directory and workbench trust are settled later,
+    // in the browser dialog.
+    const running = await control("status").catch(() => undefined);
+    if (running?.busy) {
+      console.error(
+        "本地任务运行中，已保留当前进程；任务结束后运行 cwm-assistant restart 完成更新。",
+      );
+      return;
+    }
+    if (running) {
+      await configureAutostart(false, directory, entry).catch(() => {});
+      await control("stop").catch(() => {});
+      const deadline = Date.now() + 10_000;
+      while (fs.existsSync(path.join(directory, "process.lock")) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    try {
+      await configureAutostart(true, directory, entry);
+      store.reload();
+      store.state.autostart = true;
+      store.save();
+    } catch {
+      // A root-owned HOME or a locked-down policy can reject LaunchAgents. A detached process
+      // still gives the user a working assistant; the dialog can retry the login item later.
+      console.error("未能注册登录自启动，助手将只作为后台进程运行。");
+    }
+    await start();
+    return;
+  }
   if (command === "status") {
     try {
       console.log(JSON.stringify(await control("status"), null, 2));
     } catch {
-      console.log("CWM 助手未运行");
+      console.log("Workspace 助手未运行");
       process.exitCode = 1;
     }
     return;
@@ -199,16 +235,14 @@ export async function cli(args: string[], entry: string) {
       throw new Error(
         "助手已经运行。如需新浏览器配对，请执行 cwm-assistant pair；修改服务配置前请先 stop。",
       );
-    // --workbench/--root/--yes make setup a single non-interactive command:
-    //   cwm-assistant setup --workbench http://127.0.0.1:46321 --root ~/code-workspace --yes
-    // --workbench may repeat; every origin is authorised for this assistant.
+    // --root/--yes make setup a single non-interactive command:
+    //   cwm-assistant setup --root ~/code-workspace --yes
+    // Workbench origins are not recorded here: the assistant trusts any web workbench that
+    // answers its identity endpoint with a valid center key.
     const flag = (name: string) => {
       const index = args.indexOf(name);
       return index >= 0 ? args[index + 1] : undefined;
     };
-    const workbenchArgs = args
-      .map((value, index) => (value === "--workbench" ? args[index + 1] : undefined))
-      .filter((value): value is string => Boolean(value));
     const rootArg = flag("--root");
     const assumeYes = args.includes("--yes");
     const wantAutostart = args.includes("--autostart");
@@ -227,27 +261,6 @@ export async function cli(args: string[], entry: string) {
         } catch {
           console.log("尚未检测到 Git，完成配对后请在网页配置 Git 的绝对路径。");
         }
-      }
-      const portIndex = args.indexOf("--port");
-      if (portIndex >= 0) {
-        const port = Number(args[portIndex + 1]);
-        if (!Number.isInteger(port) || port < 1024 || port > 65535)
-          throw new Error("端口必须为 1024 至 65535 的整数");
-        store.state.port = port;
-      }
-      const origins = workbenchArgs.length
-        ? workbenchArgs.map(workbenchOrigin)
-        : [workbenchOrigin(await ask("工作台地址（HTTPS，或同机 localhost）："))];
-      for (const origin of origins) {
-        const response = await fetch(origin + "/api/assistant/identity", {
-          signal: AbortSignal.timeout(5000),
-          redirect: "error",
-        });
-        if (!response.ok) throw new Error("工作台身份接口不可用：" + origin);
-        const identity = (await response.json()) as { id: string; publicKey: string };
-        if (!identity.id || !identity.publicKey?.includes("PUBLIC KEY"))
-          throw new Error("工作台身份无效：" + origin);
-        store.state.workbenches[origin] = identity;
       }
       if (rootArg) {
         if (!path.isAbsolute(rootArg) || !fs.statSync(rootArg).isDirectory())
@@ -270,14 +283,13 @@ export async function cli(args: string[], entry: string) {
         }
       }
       await start();
-      console.log("配对码（5 分钟有效）：" + (await control("pair")).code);
-      console.log("请返回工作台页面确认连接并选择本机目录。");
+      console.log("请返回工作台页面，助手会自动完成连接。");
     } finally {
       input.close();
     }
     return;
   }
   throw new Error(
-    "命令：setup | start | stop | restart | status | doctor | pair | autostart enable/disable | logs | uninstall",
+    "命令：setup | install | start | stop | restart | status | doctor | pair | autostart enable/disable | logs | uninstall",
   );
 }

@@ -1,22 +1,47 @@
 {
   "name": "cwm-assistant",
-  "version": "0.1.0",
-  "description": "CWM browser workbench local Git and workspace assistant",
+  "version": "0.2.0",
+  "description": "Local Git and workspace assistant for the CWM browser workbench",
+  "keywords": [
+    "cwm",
+    "workspace",
+    "git",
+    "worktree",
+    "local"
+  ],
+  "license": "MIT",
+  "author": "tangzhijie <16620151962@163.com>",
+  "homepage": "https://github.com/TooLife/code-workspace/tree/main/apps/assistant#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TooLife/code-workspace.git",
+    "directory": "apps/assistant"
+  },
+  "bugs": {
+    "url": "https://github.com/TooLife/code-workspace/issues"
+  },
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "bin": {
     "cwm-assistant": "dist/main.js"
   },
   "files": [
     "dist",
-    "README.md"
+    "scripts/postinstall.mjs",
+    "README.md",
+    "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "scripts": {
     "dev": "tsx src/main.ts",
     "build": "tsup --config tsup.config.ts",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "postinstall": "node scripts/postinstall.mjs"
   },
   "dependencies": {
     "fastify": "^5.6.0"

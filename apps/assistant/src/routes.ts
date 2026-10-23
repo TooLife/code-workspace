@@ -44,7 +44,6 @@ export function registerLocalRoutes(
       root: store.state.root,
       git: store.state.git,
       tools: store.state.tools,
-      autostart: store.state.autostart,
     };
   });
   app.get("/v1/settings", async () => ({
@@ -90,12 +89,17 @@ export function registerLocalRoutes(
     const result = await (options.pickDirectory || openDirectoryPicker)(initial);
     return result ? { path: result } : reply.code(204).send();
   });
+  app.post("/v1/directories/default", async () => {
+    const preferred = path.join(os.homedir(), "Documents", "code-workspace");
+    fs.mkdirSync(preferred, { recursive: true });
+    return { path: fs.realpathSync(preferred) };
+  });
   app.post("/v1/tools/detect", async () => ({ tools: detectToolCommands() }));
   app.get("/v1/workspaces", async (request) => {
     const grant = requestGrant(request);
     return Object.values(store.state.mounts)
       .filter((mount) => mount.workbenchId === grant.workbenchId && mount.userId === grant.userId)
-      .map((mount) => ({ ...mount, exists: fs.existsSync(mount.workspaceFile) }));
+      .map((mount) => ({ ...mount, exists: fs.existsSync(mount.directory) }));
   });
   app.post("/v1/repositories", async (request) => {
     const grant = requestGrant(request),
@@ -134,13 +138,20 @@ export function registerLocalRoutes(
       throw new Error("工具类型无效");
     const mount = store.state.mounts[scopeKey(grant.workbenchId, grant.userId, body.workspaceId)];
     if (!mount) throw new Error("请先在当前电脑创建本地副本");
-    let target = checkedPath(mount.directory, mount.workspaceFile);
+    // A mount may be a plain directory: the .code-workspace document is optional.
+    const workspaceDocument = fs.existsSync(mount.workspaceFile);
+    let target = checkedPath(
+      mount.directory,
+      workspaceDocument ? mount.workspaceFile : mount.directory,
+    );
+    let targetKind: "workspace" | "directory" = workspaceDocument ? "workspace" : "directory";
     if (body.mountIndex !== undefined) {
       if (!Number.isInteger(body.mountIndex) || body.mountIndex < 0)
         throw new Error("仓库索引无效");
-      const folder = localWorkspace(store, grant, body.workspaceId).folders[body.mountIndex]?.path;
-      if (!folder) throw new Error("挂载仓库不存在");
-      target = folder;
+      const folder = localWorkspace(store, grant, body.workspaceId).folders[body.mountIndex];
+      if (!folder?.exists) throw new Error("挂载仓库不存在");
+      target = folder.path;
+      targetKind = "directory";
     }
     const key =
       (
@@ -152,12 +163,7 @@ export function registerLocalRoutes(
           "cursor-agent": "cursor",
         } as Record<string, string>
       )[body.ide] || body.ide;
-    await launchIde(
-      target,
-      body.ide,
-      store.state.tools[key] || "",
-      body.mountIndex === undefined ? "workspace" : "directory",
-    );
+    await launchIde(target, body.ide, store.state.tools[key] || "", targetKind);
     return reply.code(202).send({ opened: true, ide: body.ide });
   });
 }
