@@ -52,21 +52,9 @@ export function AssistantStatus() {
         ) : (
           <svg viewBox="0 0 12 12" fill="none">
             <path
-              d="M4.6 2.4 3.3 1.1M9.6 7.4l1.3 1.3"
+              d="M3.8 3.8 8.2 8.2M8.2 3.8 3.8 8.2"
               stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinecap="round"
-            />
-            <path
-              d="M4.9 7.1a2.2 2.2 0 0 1 0-3.1l1-1a2.2 2.2 0 0 1 3.1 3.1l-.6.6"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinecap="round"
-            />
-            <path
-              d="M7.1 4.9a2.2 2.2 0 0 1 0 3.1l-1 1a2.2 2.2 0 0 1-3.1-3.1l.6-.6"
-              stroke="currentColor"
-              strokeWidth="1.3"
+              strokeWidth="1.7"
               strokeLinecap="round"
             />
           </svg>

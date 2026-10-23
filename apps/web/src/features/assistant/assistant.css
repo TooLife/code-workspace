@@ -270,11 +270,10 @@
   color: #fff;
   background: var(--green);
 }
+/* Every state that needs the user's attention reads red; only "checking" stays neutral. */
+.assistant-status[data-state="disconnected"] .assistant-glyph,
 .assistant-status[data-state="unpaired"] .assistant-glyph,
-.assistant-status[data-state="unconfigured"] .assistant-glyph {
-  color: #fff;
-  background: var(--amber);
-}
+.assistant-status[data-state="unconfigured"] .assistant-glyph,
 .assistant-status[data-state="incompatible"] .assistant-glyph {
   color: #fff;
   background: var(--red);
@@ -293,10 +292,9 @@
 .assistant-connection[data-state="connected"] .assistant-dot {
   background: var(--green);
 }
+.assistant-connection[data-state="disconnected"] .assistant-dot,
 .assistant-connection[data-state="unpaired"] .assistant-dot,
-.assistant-connection[data-state="unconfigured"] .assistant-dot {
-  background: var(--amber);
-}
+.assistant-connection[data-state="unconfigured"] .assistant-dot,
 .assistant-connection[data-state="incompatible"] .assistant-dot {
   background: var(--red);
 }
@@ -304,10 +302,9 @@
   color: #a8b1bf;
   font-weight: 400;
 }
+.assistant-status[data-state="disconnected"] .assistant-status-label,
 .assistant-status[data-state="unpaired"] .assistant-status-label,
-.assistant-status[data-state="unconfigured"] .assistant-status-label {
-  color: var(--amber);
-}
+.assistant-status[data-state="unconfigured"] .assistant-status-label,
 .assistant-status[data-state="incompatible"] .assistant-status-label {
   color: var(--red);
 }
