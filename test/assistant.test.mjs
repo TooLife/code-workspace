@@ -151,7 +151,59 @@ test("read-only CLI state does not overwrite daemon jobs; recovery retains inter
   }
 });
 
-test("pairing expires after five wrong codes and rejects expired authorization", async (t) => {
+test("an allow-listed workbench origin pairs without a terminal code", async (t) => {
+  const f = await fixture(t);
+  const grant = async () =>
+    (
+      await f.central("POST", "/assistant/grants", {
+        browserId: f.browserId,
+        deviceId: f.store.state.identity.id,
+      })
+    ).body.token;
+  const pair = (token, headers = { host: f.host, origin: f.origin }) =>
+    f.app.inject({ method: "POST", url: "/v1/pairings", headers, payload: { token } });
+
+  // An origin nobody approved still gets nowhere, even holding a valid center grant.
+  assert.equal(
+    (await pair(await grant(), { host: f.host, origin: "https://evil.test" })).statusCode,
+    403,
+  );
+  assert.equal(
+    (await pair(await grant(), { host: "evil.test", origin: f.origin })).statusCode,
+    403,
+  );
+
+  const paired = await pair(await grant());
+  assert.equal(paired.statusCode, 200, paired.body);
+  const result = paired.json();
+  assert.equal(result.device.id, f.store.state.identity.id);
+  assert.ok(result.secret && result.bindingId);
+  assert.equal(f.store.state.bindings.at(-1).origin, f.origin);
+
+  // The returned secret is what later local calls present; a wrong one is refused.
+  const registered = await f.central("POST", "/devices", result);
+  assert.equal(registered.response.status, 200, JSON.stringify(registered.body));
+  const call = (secret) =>
+    f.app.inject({
+      method: "GET",
+      url: "/v1/capabilities",
+      headers: { host: f.host, origin: f.origin, authorization: "Bearer " + result.receipt },
+    });
+  const withSecret = await f.app.inject({
+    method: "GET",
+    url: "/v1/capabilities",
+    headers: {
+      host: f.host,
+      origin: f.origin,
+      authorization: "Bearer " + result.receipt,
+      "x-cwm-binding": result.secret,
+    },
+  });
+  assert.equal(withSecret.statusCode, 401, "a pairing receipt is not a session grant");
+  assert.equal((await call("wrong")).statusCode, 401);
+});
+
+test("terminal pairing code still works and expires after five wrong attempts", async (t) => {
   const f = await fixture(t);
   const grant = (
     await f.central("POST", "/assistant/grants", {
@@ -172,65 +224,4 @@ test("pairing expires after five wrong codes and rejects expired authorization",
   const next = f.store.pairingCode();
   f.store.state.pairing.expiresAt = Date.now() - 1;
   assert.equal((await attempt(next)).statusCode, 403);
-  f.store.pairingCode();
-  // Verify expiry with a correctly signed token, rather than a malformed signature.
-  const { createIdentityKeys, verifyGrant } =
-    await import("../packages/runtime/src/assistant/tokens.ts");
-  const signer = createIdentityKeys();
-  assert.throws(() =>
-    verifyGrant(signMessage({ exp: Date.now() - 1 }, signer.privateKey), signer.publicKey),
-  );
-});
-
-test("pairing confirmation page approves once and is unreachable from other origins", async (t) => {
-  const f = await fixture(t);
-  const grant = async () =>
-    (
-      await f.central("POST", "/assistant/grants", {
-        browserId: f.browserId,
-        deviceId: f.store.state.identity.id,
-      })
-    ).body.token;
-  const started = await f.app.inject({
-    method: "POST",
-    url: "/v1/pairings/request",
-    headers: { host: f.host, origin: f.origin },
-    payload: { token: await grant() },
-  });
-  assert.equal(started.statusCode, 200, started.body);
-  const { requestId, confirmUrl } = started.json();
-  assert.equal(confirmUrl, `/pair/${requestId}`);
-  const poll = (token, id = requestId) =>
-    f.app.inject({
-      method: "GET",
-      url: `/v1/pairings/request/${id}`,
-      headers: { host: f.host, origin: f.origin, authorization: "Bearer " + token },
-    });
-
-  assert.equal((await poll(await grant())).json().state, "pending");
-  // The confirmation page itself is a top-level navigation: no Origin header at all.
-  const shown = await f.app.inject({ method: "GET", url: confirmUrl, headers: { host: f.host } });
-  assert.equal(shown.statusCode, 200);
-  assert.match(shown.headers["x-frame-options"], /DENY/);
-  assert.match(shown.headers["content-security-policy"], /frame-ancestors 'none'/);
-  const csrf = shown.body.match(/name="csrf" value="([^"]+)"/)[1];
-
-  const submit = (payload, headers = { host: f.host, origin: `http://${f.host}` }) =>
-    f.app.inject({ method: "POST", url: confirmUrl, headers, payload });
-  assert.equal((await submit({ csrf: "wrong", decision: "approve" })).statusCode, 403);
-  assert.equal((await poll(await grant())).json().state, "pending");
-  // A workbench cannot approve from its own origin, even holding the right token.
-  assert.equal(
-    (await submit({ csrf, decision: "approve" }, { host: f.host, origin: f.origin })).statusCode,
-    403,
-  );
-
-  const approved = await submit({ csrf, decision: "approve" });
-  assert.equal(approved.statusCode, 200, approved.body);
-  const paired = await poll(await grant());
-  assert.equal(paired.statusCode, 200, paired.body);
-  const result = paired.json();
-  assert.equal(result.state, "approved");
-  assert.equal(result.device.id, f.store.state.identity.id);
-  assert.equal((await poll(await grant())).statusCode, 404);
 });

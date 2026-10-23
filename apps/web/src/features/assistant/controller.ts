@@ -183,7 +183,13 @@ export async function checkAssistant(interactive = true) {
       });
   }
 }
-export async function pairAssistant(code: string) {
+/**
+ * The assistant accepts this origin because setup put it on the allow-list, and it only
+ * listens on loopback. So pairing is a single call: sign the grant with the center, exchange
+ * it for a binding, and register the device. The terminal code path remains for scripted
+ * installs only.
+ */
+export async function pairAssistant() {
   const current = generation;
   if (!deviceId) throw new Error("请先检测连接");
   const { token } = await centralApi<{ token: string }>("/assistant/grants", {
@@ -196,71 +202,12 @@ export async function pairAssistant(code: string) {
     bindingId: string;
     secret: string;
     receipt: string;
-  }>("/pairings", { method: "POST", body: JSON.stringify({ token, code }) });
+  }>("/pairings", { method: "POST", body: JSON.stringify({ token }) });
   await centralApi("/devices", { method: "POST", body: JSON.stringify(paired) });
   if (current !== generation) throw new Error("账号已切换，请重新配对");
   binding = { deviceId, bindingId: paired.bindingId, secret: paired.secret };
   localStorage.setItem(storageKey(), JSON.stringify(binding));
   await checkAssistant();
-}
-/**
- * Opens the assistant's own confirmation page in a new tab and waits for the user to decide
- * there. The page is a different origin, so a script running on the workbench cannot approve
- * on the user's behalf — the approval has to come from someone at the machine.
- */
-export async function pairAssistantWithPrompt(): Promise<void> {
-  const current = generation;
-  if (!deviceId) throw new Error("请先检测连接");
-  const grant = async () =>
-    (
-      await centralApi<{ token: string }>("/assistant/grants", {
-        method: "POST",
-        body: JSON.stringify({ browserId, deviceId }),
-      })
-    ).token;
-  const { requestId, confirmUrl } = await request<{ requestId: string; confirmUrl: string }>(
-    "/pairings/request",
-    { method: "POST", body: JSON.stringify({ token: await grant() }) },
-  );
-  // Opened synchronously from the click handler's async chain; browsers may still block it,
-  // and the link stays visible in the guide so the user can open it by hand.
-  const tab = window.open(`http://127.0.0.1:${assistantPort()}${confirmUrl}`, "_blank");
-  if (!tab) throw new Error("浏览器拦截了新标签页，请手动打开配对确认页");
-  const deadline = Date.now() + 300_000;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    if (current !== generation) throw new Error("账号已切换，请重新配对");
-    const state = await request<{
-      state: "pending" | "approved" | "denied";
-      device?: DeviceIdentity;
-      bindingId?: string;
-      secret?: string;
-      receipt?: string;
-    }>(`/pairings/request/${requestId}`, {
-      headers: { Authorization: "Bearer " + (await grant()) },
-    }).catch((error) => {
-      if ((error as AssistantError).code === "REQUEST_EXPIRED") throw error;
-      return { state: "pending" as const };
-    });
-    if (state.state === "pending") continue;
-    if (state.state === "denied") throw new Error("已在确认页拒绝配对");
-    const paired = state as Required<typeof state>;
-    await centralApi("/devices", {
-      method: "POST",
-      body: JSON.stringify({
-        device: paired.device,
-        bindingId: paired.bindingId,
-        secret: paired.secret,
-        receipt: paired.receipt,
-      }),
-    });
-    if (current !== generation) throw new Error("账号已切换，请重新配对");
-    binding = { deviceId, bindingId: paired.bindingId, secret: paired.secret };
-    localStorage.setItem(storageKey(), JSON.stringify(binding));
-    await checkAssistant();
-    return;
-  }
-  throw new Error("配对确认超时，请重新发起");
 }
 export async function revokeAssistant() {
   if (binding)
