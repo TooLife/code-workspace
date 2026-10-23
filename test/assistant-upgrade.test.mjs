@@ -46,3 +46,50 @@ test("a package directly under a prefix node_modules counts as global", (t) => {
   assert.equal(isGlobalInstall(projectRoot, prefix), true);
   assert.equal(isGlobalInstall(globalRoot, undefined), false);
 });
+
+test("npm is located without depending on the launching PATH", async () => {
+  const { resolveNpm, npmCandidates } = await import("../apps/assistant/scripts/upgrade.mjs");
+  // A login item runs with a bare PATH, so the npm beside the running node must win.
+  const candidates = npmCandidates(process.platform, process.execPath);
+  assert.ok(candidates[0].startsWith(path.dirname(process.execPath)));
+  // Whatever it resolves to must be an existing file, or the bare name as a last resort.
+  const resolved = resolveNpm(process.platform, process.execPath);
+  assert.ok(resolved === "npm" || resolved === "npm.cmd" || fs.existsSync(resolved));
+});
+
+test("Windows resolves npm-cli.js instead of a .cmd shim", async () => {
+  const { npmCandidates } = await import("../apps/assistant/scripts/upgrade.mjs");
+  // Node refuses to spawn .cmd files without a shell, so the JS entry point has to come first.
+  const execPath = path.join("/node", "node.exe");
+  const candidates = npmCandidates("win32", execPath);
+  assert.equal(candidates[0], path.join("/node", "node_modules", "npm", "bin", "npm-cli.js"));
+  // The bare shim name stays as the last-resort fallback, never the first choice.
+  assert.equal(candidates.at(-1), "npm.cmd");
+});
+
+test("every detached child runs outside the package directory", async () => {
+  const sources = [
+    "apps/assistant/src/cli.ts",
+    "apps/assistant/src/upgrade.ts",
+    "apps/assistant/scripts/postinstall.mjs",
+    "apps/assistant/scripts/upgrade.mjs",
+  ];
+  for (const file of sources) {
+    // Comments mention spawn() in prose; only real calls matter here.
+    const text = fs
+      .readFileSync(path.join(import.meta.dirname, "..", file), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    let index = text.indexOf("spawn(");
+    assert.notEqual(index, -1, file + " has no spawn call to check");
+    while (index !== -1) {
+      // The options object always comes last, so a fixed window past the call is enough to see it.
+      const call = text.slice(index, index + 700);
+      // Windows refuses to rename a directory that is a live process's cwd (npm reports EBUSY),
+      // so no spawn may inherit or point at the package directory.
+      assert.match(call, /cwd:/, file + " spawns a child without an explicit cwd");
+      assert.doesNotMatch(call, /cwd:\s*root\b/, file + " spawns a child inside the package");
+      index = text.indexOf("spawn(", index + 1);
+    }
+  }
+});

@@ -64,11 +64,13 @@ export function isNewer(candidate: string, current: string): boolean {
  * must not be able to talk this machine into running an arbitrary `npm install`.
  */
 export async function latestPublished(): Promise<string> {
+  // The registry answers 406 to the abbreviated-metadata Accept type on the /latest endpoint;
+  // plain JSON is what npm itself falls back to. Ask for that and let it pick the encoding.
   const response = await fetch("https://registry.npmjs.org/cwm-assistant/latest", {
-    signal: AbortSignal.timeout(5000),
-    headers: { Accept: "application/vnd.npm.install-v1+json" },
+    signal: AbortSignal.timeout(8000),
+    headers: { Accept: "application/json" },
   });
-  if (!response.ok) throw new Error("无法查询 npm 上的最新版本");
+  if (!response.ok) throw new Error(`无法查询 npm 上的最新版本（HTTP ${response.status}）`);
   const data = (await response.json()) as { version?: string };
   if (!data.version) throw new Error("npm 返回的版本信息无效");
   return data.version;
@@ -153,7 +155,8 @@ export function registerUpgradeRoutes(
         "--state-dir",
         store.directory,
       ],
-      { detached: true, stdio: "ignore", windowsHide: true, cwd: root },
+      // Away from the package directory: on Windows a live cwd there blocks npm's rename.
+      { detached: true, stdio: "ignore", windowsHide: true, cwd: store.directory },
     );
     child.unref();
     // KeepAlive would otherwise restart the old build mid-install. postinstall re-registers it.

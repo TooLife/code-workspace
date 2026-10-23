@@ -7,6 +7,7 @@
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -65,6 +66,8 @@ async function main() {
       detached: true,
       windowsHide: true,
       stdio: "ignore",
+      // Inheriting the package directory would keep it busy for the next upgrade on Windows.
+      cwd: os.tmpdir(),
     },
   );
   child.unref();

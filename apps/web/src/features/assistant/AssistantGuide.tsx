@@ -81,6 +81,7 @@ export function AssistantGuide() {
     reason: string;
     error: string;
     busy: boolean;
+    previous?: { target: string; state: "running" | "ok" | "failed"; error?: string };
   }>();
   const [upgrading, setUpgrading] = useState(false);
   useEffect(() => {
@@ -97,7 +98,7 @@ export function AssistantGuide() {
   }, [state.open]);
   const installCommand = release?.published
     ? `npm install -g ${release.package}@${release.version}`
-    : "npm install -g ./cwm-assistant-0.3.0.tgz";
+    : "npm install -g ./cwm-assistant-0.3.7.tgz";
   useEffect(() => {
     if (state.capabilities) {
       dispatch({
@@ -148,7 +149,13 @@ export function AssistantGuide() {
     });
     dispatch({ type: "saved", scope: draft.scope, root, git });
     await checkAssistant();
-    if (assistantSnapshot().status === "connected") notify("本机配置已保存");
+    if (assistantSnapshot().status !== "connected") {
+      // The save landed but the probe still fails: keep the dialog open with its error visible.
+      throw new Error("配置已保存，但助手未就绪，请检查工作目录与 Git 路径");
+    }
+    notify("本机配置已保存");
+    // checkAssistant has already resolved any waiter, so closing cannot cancel a pending operation.
+    closeAssistant();
   }
   async function useDefaultDirectory() {
     const result = await assistantAuthenticated<{ path: string }>("/directories/default", {
@@ -252,6 +259,15 @@ export function AssistantGuide() {
               {upgrade.busy && upgrade.upgradeable ? (
                 <p>有本地任务正在运行，完成后再升级。</p>
               ) : null}
+              {/* A previous attempt that failed leaves the daemon at the old version; say why
+                  instead of showing the same "upgrade available" button again. */}
+              {upgrade.previous?.state === "failed" ? (
+                <p>
+                  上次升级到 v{upgrade.previous.target} 失败：
+                  {upgrade.previous.error || "未知原因"}。请运行{" "}
+                  <code>npm install -g cwm-assistant@{upgrade.previous.target}</code> 手动完成。
+                </p>
+              ) : null}
             </section>
           ) : null}
           <section className="assistant-config" data-disabled={!configured}>
@@ -336,13 +352,12 @@ export function AssistantGuide() {
             ) : (
               <span />
             )}
-            <button className="assistant-secondary" onClick={closeAssistant}>
-              关闭
-            </button>
             {configured && (
               <button
                 className="primary"
-                disabled={busy || !(draft.dirty.root || draft.dirty.git)}
+                // Always available: "nothing changed" is not a state the user has to reason about,
+                // and saving an unchanged form is harmless.
+                disabled={busy}
                 onClick={() => action(saveConfiguration)}
               >
                 {busy ? "正在保存…" : "保存"}

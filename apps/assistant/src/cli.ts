@@ -46,6 +46,9 @@ export async function cli(args: string[], entry: string) {
         detached: true,
         windowsHide: true,
         stdio: ["ignore", log, log],
+        // Never inherit the package directory: Windows refuses to rename a directory that is
+        // some live process's cwd, which makes `npm install -g` fail with EBUSY.
+        cwd: directory,
       });
       child.unref();
       fs.closeSync(log);

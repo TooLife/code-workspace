@@ -94,7 +94,11 @@ export function registerLocalRoutes(
     fs.mkdirSync(preferred, { recursive: true });
     return { path: fs.realpathSync(preferred) };
   });
-  app.post("/v1/tools/detect", async () => ({ tools: detectToolCommands() }));
+  // platform travels with the result: the page decides whether these paths belong to this browser.
+  app.post("/v1/tools/detect", async () => ({
+    tools: detectToolCommands(),
+    platform: process.platform,
+  }));
   app.get("/v1/workspaces", async (request) => {
     const grant = requestGrant(request);
     return Object.values(store.state.mounts)
