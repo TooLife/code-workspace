@@ -38,7 +38,40 @@ export function AssistantStatus() {
       aria-label={"本机助手：" + labels[state.status]}
       title={"本机助手 · " + labels[state.status]}
     >
-      <span className="assistant-dot" aria-hidden="true" />
+      <span className="assistant-glyph" aria-hidden="true">
+        {connected ? (
+          <svg viewBox="0 0 12 12" fill="none">
+            <path
+              d="M2.6 6.2 4.7 8.3 9.4 3.6"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 12 12" fill="none">
+            <path
+              d="M4.6 2.4 3.3 1.1M9.6 7.4l1.3 1.3"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
+            <path
+              d="M4.9 7.1a2.2 2.2 0 0 1 0-3.1l1-1a2.2 2.2 0 0 1 3.1 3.1l-.6.6"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
+            <path
+              d="M7.1 4.9a2.2 2.2 0 0 1 0 3.1l-1 1a2.2 2.2 0 0 1-3.1-3.1l.6-.6"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
+          </svg>
+        )}
+      </span>
       <span className="assistant-status-name">本机助手</span>
       {!connected && <span className="assistant-status-label">{labels[state.status]}</span>}
     </button>

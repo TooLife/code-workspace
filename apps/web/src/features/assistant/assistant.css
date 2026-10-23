@@ -248,30 +248,56 @@
   outline: 2px solid #8bb0fa;
   outline-offset: 1px;
 }
-.assistant-dot {
-  position: relative;
+.assistant-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: #9aa5b5;
+  border-radius: 50%;
+  background: #eef1f6;
+  transition:
+    background 0.16s ease,
+    color 0.16s ease;
+}
+.assistant-glyph svg {
+  width: 12px;
+  height: 12px;
+}
+.assistant-status[data-state="connected"] .assistant-glyph {
+  color: #fff;
+  background: var(--green);
+}
+.assistant-status[data-state="unpaired"] .assistant-glyph,
+.assistant-status[data-state="unconfigured"] .assistant-glyph {
+  color: #fff;
+  background: var(--amber);
+}
+.assistant-status[data-state="incompatible"] .assistant-glyph {
+  color: #fff;
+  background: var(--red);
+}
+.assistant-status[data-state="checking"] .assistant-glyph {
+  animation: assistant-pulse 1.2s ease-in-out infinite;
+}
+/* The guide dialog keeps a plain dot next to its status word. */
+.assistant-connection .assistant-dot {
   width: 6px;
   height: 6px;
   flex: none;
   border-radius: 50%;
-  background: #b6bfcc;
+  background: #9aa5b5;
 }
-.assistant-status[data-state="connected"] .assistant-dot {
+.assistant-connection[data-state="connected"] .assistant-dot {
   background: var(--green);
 }
-.assistant-status[data-state="connected"] .assistant-dot::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  background: var(--green);
-  opacity: 0.16;
-}
-.assistant-status[data-state="unpaired"] .assistant-dot,
-.assistant-status[data-state="unconfigured"] .assistant-dot {
+.assistant-connection[data-state="unpaired"] .assistant-dot,
+.assistant-connection[data-state="unconfigured"] .assistant-dot {
   background: var(--amber);
 }
-.assistant-status[data-state="incompatible"] .assistant-dot {
+.assistant-connection[data-state="incompatible"] .assistant-dot {
   background: var(--red);
 }
 .assistant-status-label {
@@ -284,9 +310,6 @@
 }
 .assistant-status[data-state="incompatible"] .assistant-status-label {
   color: var(--red);
-}
-.assistant-status[data-state="checking"] .assistant-dot {
-  animation: assistant-pulse 1.2s ease-in-out infinite;
 }
 @keyframes assistant-pulse {
   50% {
