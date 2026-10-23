@@ -32,10 +32,13 @@ export function Shell({
   return (
     <div className="app-shell">
       <header className="topbar shared-topbar">
-        <Link className="brand" to="/versions">
-          <span className="brand-mark">CW</span>
-          <span>Code Workspace</span>
-        </Link>
+        <div className="brand-block">
+          <Link className="brand" to="/versions">
+            <span className="brand-mark">CW</span>
+            <span>Code Workspace</span>
+          </Link>
+          <AssistantStatus />
+        </div>
         <nav>
           {nav.map(([to, label, icon, count]) => (
             <NavLink key={to} to={to} className={({ isActive }) => (isActive ? "active" : "")}>
@@ -46,7 +49,6 @@ export function Shell({
           ))}
         </nav>
         <div className="shared-device-control">
-          <AssistantStatus />
           <details className="account-menu">
             <summary aria-label={"账号菜单：" + (username || "账号")}>
               <span className="account-avatar" aria-hidden="true">

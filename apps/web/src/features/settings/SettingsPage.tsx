@@ -7,7 +7,6 @@ import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { ToastMessage } from "../../shared/ui/notifications";
 import { SoftPath } from "../../shared/ui/SoftPath.tsx";
 import { InvitePanel } from "../accounts/InvitePanel.tsx";
-import { AssistantStatus } from "../assistant/AssistantGuide.tsx";
 import { NotificationSettingsPanel } from "../notifications/NotificationSettingsPanel.tsx";
 import { VersionNumberingSettings } from "../releases/ReleasePlanning";
 import { ToolCommandFields } from "../tools/ToolCommandFields.tsx";
@@ -56,8 +55,7 @@ export function SettingsPage() {
         <div>
           <div className="eyebrow">SETTINGS</div>
           <h1>设置</h1>
-          <AssistantStatus />
-          <p>统一管理本地目录、外部 Workspace 来源和工具命令。</p>
+          <p>统一管理本地目录和工具命令。</p>
         </div>
       </div>
       {data.restartRequired && (

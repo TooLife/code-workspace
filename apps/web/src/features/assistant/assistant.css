@@ -221,29 +221,77 @@
   gap: 6px;
   flex: none;
   width: max-content;
-  height: 32px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-solid);
-  font-size: 12px;
-  white-space: nowrap;
-  box-shadow: none;
-}
-.assistant-status-label {
+  height: 22px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 7px 0 5px;
   color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
   font-size: 11px;
-  font-weight: 400;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+.assistant-status:hover {
+  color: var(--ink);
+  border-color: var(--line);
+  background: var(--surface-solid);
+}
+.assistant-status:focus-visible {
+  outline: 2px solid #8bb0fa;
+  outline-offset: 1px;
 }
 .assistant-dot {
+  position: relative;
   width: 6px;
   height: 6px;
   flex: none;
   border-radius: 50%;
-  background: #9aa5b5;
+  background: #b6bfcc;
 }
-[data-state="connected"] > .assistant-dot {
+.assistant-status[data-state="connected"] .assistant-dot {
   background: var(--green);
+}
+.assistant-status[data-state="connected"] .assistant-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: var(--green);
+  opacity: 0.16;
+}
+.assistant-status[data-state="unpaired"] .assistant-dot,
+.assistant-status[data-state="unconfigured"] .assistant-dot {
+  background: var(--amber);
+}
+.assistant-status[data-state="incompatible"] .assistant-dot {
+  background: var(--red);
+}
+.assistant-status-label {
+  color: #a8b1bf;
+  font-weight: 400;
+}
+.assistant-status[data-state="unpaired"] .assistant-status-label,
+.assistant-status[data-state="unconfigured"] .assistant-status-label {
+  color: var(--amber);
+}
+.assistant-status[data-state="incompatible"] .assistant-status-label {
+  color: var(--red);
+}
+.assistant-status[data-state="checking"] .assistant-dot {
+  animation: assistant-pulse 1.2s ease-in-out infinite;
+}
+@keyframes assistant-pulse {
+  50% {
+    opacity: 0.35;
+  }
 }
 .assistant-recovery {
   margin: 12px 24px;
@@ -278,8 +326,5 @@
   .assistant-footer {
     margin: 20px -20px -20px;
     padding: 14px 20px;
-  }
-  .assistant-status-label {
-    display: none;
   }
 }

@@ -29,11 +29,18 @@ const labels = {
 };
 export function AssistantStatus() {
   const state = useSyncExternalStore(subscribeAssistant, assistantSnapshot);
+  const connected = state.status === "connected";
   return (
-    <button className="assistant-status" data-state={state.status} onClick={showAssistant}>
+    <button
+      className="assistant-status"
+      data-state={state.status}
+      onClick={showAssistant}
+      aria-label={"本机助手：" + labels[state.status]}
+      title={"本机助手 · " + labels[state.status]}
+    >
       <span className="assistant-dot" aria-hidden="true" />
-      <span>CWM 助手</span>
-      <span className="assistant-status-label">{labels[state.status]}</span>
+      <span className="assistant-status-name">本机助手</span>
+      {!connected && <span className="assistant-status-label">{labels[state.status]}</span>}
     </button>
   );
 }

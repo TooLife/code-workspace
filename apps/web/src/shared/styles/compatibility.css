@@ -32,6 +32,23 @@
   gap: 24px;
   grid-template-columns: minmax(190px, 1fr) auto minmax(190px, 1fr);
 }
+/* Brand and the assistant status share the top-left cell: the status sits under the wordmark
+   so it never competes with the account controls on the right. */
+.brand-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-self: start;
+  gap: 2px;
+  min-width: 0;
+}
+.brand-block .brand {
+  margin-bottom: 0;
+}
+.brand-block .assistant-status {
+  margin-left: 45px;
+  margin-bottom: 0;
+}
 .shared-device-control {
   justify-self: end;
   display: flex;
@@ -580,7 +597,7 @@
     gap: 10px;
     padding: 12px 24px;
   }
-  .shared-topbar .brand {
+  .shared-topbar .brand-block {
     grid-area: brand;
   }
   .shared-topbar > nav {
