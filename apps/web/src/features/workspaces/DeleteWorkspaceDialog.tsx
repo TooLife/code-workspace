@@ -50,15 +50,13 @@ export function DeleteWorkspaceDialog({ workspace }: { workspace: Workspace }) {
     >
       <Dialog.Trigger asChild>
         <button className="repository-delete">
-          {workspace.kind === "virtual" ? "删除共享定义" : "移除本机副本"}
+          {workspace.kind === "virtual" ? "删除" : "移除本机副本"}
         </button>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content">
-          <Dialog.Title>
-            {workspace.kind === "virtual" ? "删除共享定义" : "移除本机副本"}
-          </Dialog.Title>
+          <Dialog.Title>{workspace.kind === "virtual" ? "删除" : "移除本机副本"}</Dialog.Title>
           <Dialog.Description>
             {workspace.kind === "virtual"
               ? "删除虚拟 Workspace 记录，不影响关联需求。"

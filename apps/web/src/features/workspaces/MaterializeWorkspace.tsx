@@ -26,11 +26,10 @@ export function MaterializeWorkspace({
       setError(cause);
     }
   }
+  const status = hint ?? (workspace.needsSync ? "本机副本需要同步" : "");
   return (
     <div className="materialize-controls">
-      <span className="workspace-link-status virtual">
-        {hint ?? (workspace.needsSync ? "本机副本需要同步" : "已登记共享定义")}
-      </span>
+      {status && <span className="workspace-link-status virtual">{status}</span>}
       <button
         onClick={async () => {
           setError(null);
@@ -41,7 +40,7 @@ export function MaterializeWorkspace({
           }
         }}
       >
-        {label ?? (workspace.needsSync ? "同步本机副本" : "创建本机副本")}
+        {label ?? (workspace.needsSync ? "同步本机副本" : "挂载到本机")}
       </button>
       {jobId && <JobPanel jobId={jobId} onDone={finish} />}{" "}
       {Boolean(error) && <ErrorState error={error} />}
