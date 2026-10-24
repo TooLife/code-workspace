@@ -1,5 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useEffect, useReducer, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useReducer, useState, useSyncExternalStore } from "react";
 import { centralApi } from "../../shared/api/client.ts";
 import { notify } from "../../shared/ui/notifications.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
@@ -17,6 +17,11 @@ import {
   subscribeAssistant,
 } from "./controller.ts";
 import { configurationDraft, emptyConfigurationDraft } from "./configuration-draft.ts";
+import {
+  type AssistantUpgradeStatus,
+  type UpgradeAttempt,
+  pendingUpgrade,
+} from "./upgrade-state.ts";
 
 export function AssistantStatus() {
   const state = useSyncExternalStore(subscribeAssistant, assistantSnapshot);
@@ -73,17 +78,20 @@ export function AssistantGuide() {
     node: string;
     git: string;
   }>();
-  const [upgrade, setUpgrade] = useState<{
-    version: string;
-    latest: string;
-    available: boolean;
-    upgradeable: boolean;
-    reason: string;
-    error: string;
-    busy: boolean;
-    previous?: { target: string; state: "running" | "ok" | "failed"; error?: string };
-  }>();
-  const [upgrading, setUpgrading] = useState(false);
+  const [upgrade, setUpgrade] = useState<AssistantUpgradeStatus>();
+  /** The upgrade this page started; the panel stops waiting once the assistant reports its target. */
+  const [attempt, setAttempt] = useState<UpgradeAttempt>();
+  const currentVersion = state.capabilities?.device.version || "";
+  // /upgrade is re-polled during an upgrade, so its answer is the fresher one; the heartbeat's
+  // capabilities (30 s) are the fallback while the assistant is away.
+  const upgrading = Boolean(
+    pendingUpgrade(attempt, upgrade, [upgrade?.version || "", currentVersion]),
+  );
+  const refreshUpgrade = useCallback(async () => {
+    const value = await assistantAuthenticated<AssistantUpgradeStatus>("/upgrade");
+    setUpgrade(value);
+    return value;
+  }, []);
   useEffect(() => {
     if (state.open)
       void centralApi<{
@@ -98,7 +106,7 @@ export function AssistantGuide() {
   }, [state.open]);
   const installCommand = release?.published
     ? `npm install -g ${release.package}@${release.version}`
-    : "npm install -g ./cwm-assistant-0.3.7.tgz";
+    : `npm install -g ${release?.package || "cwm-assistant"}@latest`;
   useEffect(() => {
     if (state.capabilities) {
       dispatch({
@@ -110,25 +118,39 @@ export function AssistantGuide() {
     }
   }, [state.capabilities, account]);
   useEffect(() => {
-    if (!state.open || state.status !== "connected") return;
+    // A pending upgrade keeps polling even if the connection blips: the daemon is deliberately
+    // down while npm runs, and the answer to "did it land" is the version /upgrade reports.
+    if (!state.open || (!upgrading && state.status !== "connected")) return;
     let cancelled = false;
-    void assistantAuthenticated<{
-      version: string;
-      latest: string;
-      available: boolean;
-      upgradeable: boolean;
-      reason: string;
-      error: string;
-      busy: boolean;
-    }>("/upgrade")
-      .then((value) => {
-        if (!cancelled) setUpgrade(value);
-      })
-      .catch(() => {});
+    let timer = 0;
+    const load = async () => {
+      window.clearTimeout(timer);
+      let value: AssistantUpgradeStatus | undefined;
+      try {
+        value = await refreshUpgrade();
+      } catch {
+        // npm has the daemon down for a few seconds at a time; the next round retries.
+      }
+      if (cancelled) return;
+      if (value && attempt && !pendingUpgrade(attempt, value, [value.version])) {
+        setAttempt(undefined);
+        if (value.version === attempt.target) {
+          notify("助手已升级到 v" + attempt.target);
+          // The dialog's badge reads the heartbeat's capabilities, which are up to 30 s stale;
+          // probe now so the panel and the top-bar dot agree with the version just installed.
+          void checkAssistant(false);
+        }
+      }
+      // Keep asking until the reported version catches up. The connection never leaves
+      // "connected", because the old build answers the first heartbeat after npm replaced it.
+      if (upgrading) timer = window.setTimeout(load, 2000);
+    };
+    void load();
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [state.open, state.status]);
+  }, [state.open, state.status, upgrading, attempt, refreshUpgrade]);
   const configured = Boolean(state.capabilities);
   const label = assistantStatusLabel(state.status);
   async function action(fn: () => Promise<unknown>) {
@@ -166,15 +188,17 @@ export function AssistantGuide() {
   }
   async function startUpgrade() {
     if (!upgrade) return;
-    setUpgrading(true);
+    const started: UpgradeAttempt = { target: upgrade.latest, startedAt: Date.now() };
+    setAttempt(started);
     setError("");
     try {
       await assistantAuthenticated("/upgrade", { method: "POST", body: "{}" });
       // The daemon exits to let npm replace it; the heartbeat reconnects once it is back.
       notify("正在升级到 " + upgrade.latest + "，助手会短暂断开");
     } catch (cause) {
+      // Nothing was started, so the panel must not sit on "正在升级…".
+      setAttempt(undefined);
       setError((cause as Error).message);
-      setUpgrading(false);
     }
   }
   return (
@@ -216,7 +240,9 @@ export function AssistantGuide() {
               <pre>{installCommand}</pre>
             </section>
           ) : null}
-          {["disconnected", "checking"].includes(state.status) ? (
+          {/* While an upgrade runs the daemon is meant to be down for a few seconds; the upgrade
+              notice above already says so, and "助手未运行" would read as a failed install. */}
+          {!upgrading && ["disconnected", "checking"].includes(state.status) ? (
             <section className="assistant-notice">
               <h3>{state.status === "checking" ? "正在连接" : "助手未运行"}</h3>
               <p>安装后助手会自动在后台启动并注册登录自启动，无需再执行 setup。若尚未安装：</p>
@@ -238,7 +264,7 @@ export function AssistantGuide() {
           ) : null}
           {upgrade?.available ? (
             <section className="assistant-notice" data-tone="warn">
-              <h3>有新版本可用</h3>
+              <h3>{upgrading ? "正在升级" : "有新版本可用"}</h3>
               <p>
                 当前 v{upgrade.version}，最新 v{upgrade.latest}。
                 {upgrade.upgradeable
@@ -260,8 +286,9 @@ export function AssistantGuide() {
                 <p>有本地任务正在运行，完成后再升级。</p>
               ) : null}
               {/* A previous attempt that failed leaves the daemon at the old version; say why
-                  instead of showing the same "upgrade available" button again. */}
-              {upgrade.previous?.state === "failed" ? (
+                  instead of showing the same "upgrade available" button again. It is hidden while
+                  this page retries, where it would only describe a condition already in motion. */}
+              {!upgrading && upgrade.previous?.state === "failed" ? (
                 <p>
                   上次升级到 v{upgrade.previous.target} 失败：
                   {upgrade.previous.error || "未知原因"}。请运行{" "}
