@@ -1,4 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useReducer, useState, useSyncExternalStore } from "react";
 import { centralApi } from "../../shared/api/client.ts";
 import { notify } from "../../shared/ui/notifications.tsx";
@@ -64,6 +65,7 @@ export function AssistantStatus() {
 }
 export function AssistantGuide() {
   const state = useSyncExternalStore(subscribeAssistant, assistantSnapshot);
+  const client = useQueryClient();
   const [draft, dispatch] = useReducer(configurationDraft, emptyConfigurationDraft);
   const { root, git } = draft;
   const account = assistantAccount();
@@ -176,6 +178,9 @@ export function AssistantGuide() {
       throw new Error("配置已保存，但助手未就绪，请检查工作目录与 Git 路径");
     }
     notify("本机配置已保存");
+    // The root decides which workspaces count as local, so every list that classifies them has to
+    // be refetched; otherwise the page keeps showing copies under the previous directory.
+    await client.invalidateQueries();
     // checkAssistant has already resolved any waiter, so closing cannot cancel a pending operation.
     closeAssistant();
   }

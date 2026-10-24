@@ -8,10 +8,11 @@ import { runGit } from "../../../packages/runtime/src/git/commands.ts";
 import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
 import type { WorkspaceInput } from "../../../packages/runtime/src/workspaces/create.ts";
 import { editLocalWorkspace } from "../../../packages/runtime/src/workspaces/edit.ts";
-import { checkedPath } from "./paths.ts";
+import { checkedPath, inside } from "./paths.ts";
 import { StateStore, scopeKey, type LocalActivity } from "./state.ts";
 
 import { queueMountReceipt, syncMountReceipts } from "./mount-receipts.ts";
+import { relocateMount } from "./mount-relocation.ts";
 import { localWorkspace } from "./workspace-files.ts";
 
 export class LocalJobs {
@@ -136,7 +137,20 @@ export class LocalJobs {
         const root = fs.realpathSync(state.root);
         const definition = job.intent.definition;
         const mountKey = scopeKey(job.workbenchId, job.userId, definition.id);
-        const existingMount = state.mounts[mountKey];
+        const recorded = state.mounts[mountKey];
+        // Only a copy inside the working directory is one the page shows as local. One left at an
+        // earlier root is moved here rather than reused, or mounting would report success with
+        // nothing under the current directory.
+        const existingMount =
+          recorded && inside(root, recorded.directory)
+            ? recorded
+            : recorded && fs.existsSync(recorded.directory)
+              ? await relocateMount({ root, mount: recorded, log })
+              : undefined;
+        if (existingMount !== recorded && existingMount) {
+          state.mounts[mountKey] = existingMount;
+          this.store.save();
+        }
         if (existingMount && definition.revision < existingMount.revision)
           throw new Error("任务定义已过期，请使用当前共享定义重新同步");
         const namespace = path.join(root, ".cwm", job.workbenchId, job.userId);
