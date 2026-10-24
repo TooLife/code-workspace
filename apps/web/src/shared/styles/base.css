@@ -1808,11 +1808,49 @@ legend {
   }
 }
 
-.materialize-controls {
+/* The trigger sits in the workspace header's nowrap row; the running job opens as a dialog
+   instead, so a long clone path can never stretch the header. */
+.materialize-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.materialize-dialog {
+  width: min(560px, calc(100vw - 30px));
+  max-height: min(560px, calc(100vh - 60px));
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  max-width: 480px;
-  min-width: 0;
+  overflow: hidden;
+}
+.materialize-dialog .dialog-actions {
+  padding-top: 14px;
+}
+.materialize-dialog-body {
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.materialize-dialog .job-panel {
+  max-height: 100%;
+  overflow: hidden;
+}
+/* The log is the only thing that grows: it scrolls, and long lines wrap instead of widening. */
+.materialize-dialog .job-logs {
+  max-height: 260px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.materialize-dialog .job-progress span {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.45;
+}
+.materialize-dialog-pending {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }

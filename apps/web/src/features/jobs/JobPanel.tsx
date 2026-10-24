@@ -25,10 +25,13 @@ export function jobStateLabel(state: string) {
 export function JobPanel({
   jobId,
   onDone,
+  onFinish,
   variant = "inline",
 }: {
   jobId: string;
   onDone?: (job: Job) => void;
+  /** Called once for every terminal state, so a host can also react to a failure. */
+  onFinish?: (job: Job) => void;
   variant?: "inline" | "card";
 }) {
   const client = useQueryClient();
@@ -57,10 +60,11 @@ export function JobPanel({
       );
       if (data.state === "succeeded") {
         void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "job" });
-        onDone?.(data);
       }
+      onFinish?.(data);
+      if (data.state === "succeeded") onDone?.(data);
     }
-  }, [data, jobId, client, onDone, logs]);
+  }, [data, jobId, client, onDone, onFinish, logs]);
   useEffect(() => {
     if (logsOpen && logsRef.current) logsRef.current.scrollTop = logsRef.current.scrollHeight;
   }, [logsOpen, logs]);
