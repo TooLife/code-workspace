@@ -108,7 +108,7 @@ export function WorkspaceDetail() {
           <h2>
             仓库挂载 <small>{data.repositories.length}</small>
           </h2>
-          {!remoteOnly && !data.archivedAt && <EditWorkspaceDialog workspace={view} />}
+          {!data.archivedAt && <EditWorkspaceDialog workspace={view} />}
         </div>
         {data.repositories.length === 0 && (
           <div className="workspace-repositories-empty">
