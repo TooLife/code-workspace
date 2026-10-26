@@ -5,13 +5,11 @@ import { useApiQuery } from "../../shared/hooks/useApiQuery.ts";
 import { type Settings } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { ToastMessage } from "../../shared/ui/notifications";
-import { PathPicker } from "../../shared/ui/PathPicker.tsx";
 import { SoftPath } from "../../shared/ui/SoftPath.tsx";
 import { InvitePanel } from "../accounts/InvitePanel.tsx";
 import { NotificationSettingsPanel } from "../notifications/NotificationSettingsPanel.tsx";
 import { VersionNumberingSettings } from "../releases/ReleasePlanning";
 import { ToolCommandFields } from "../tools/ToolCommandFields.tsx";
-import { WorkspaceSourcesPicker } from "./WorkspaceSourcesPicker.tsx";
 export function SettingsPage() {
   const client = useQueryClient();
   const { data, error } = useApiQuery<Settings>(["settings"], "/settings");
@@ -28,11 +26,6 @@ export function SettingsPage() {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     mutation.mutate({
-      parentFolder: form.get("parentFolder"),
-      workspaceSources: form
-        .getAll("workspaceSources")
-        .map((item) => String(item).trim())
-        .filter(Boolean),
       tools: {
         vscode: form.get("vscode"),
         cursor: form.get("cursor"),
@@ -62,7 +55,7 @@ export function SettingsPage() {
         <div>
           <div className="eyebrow">SETTINGS</div>
           <h1>设置</h1>
-          <p>统一管理本地目录、外部 Workspace 来源和工具命令。</p>
+          <p>统一管理本地目录和工具命令。</p>
         </div>
       </div>
       {data.restartRequired && (
@@ -79,25 +72,25 @@ export function SettingsPage() {
           <a href="#settings-notifications">通知配置</a>
           <a href="#settings-invites">邀请码</a>
           <a href="#settings-data">数据落点</a>
-          <p>所有配置仅保存在本机。</p>
+          <p>本机目录与工具配置保存在助手；账号、需求与版本保存在中心。</p>
         </nav>
         <form className="settings-form" onSubmit={submit}>
           <article id="settings-local" className="settings-section">
             <div className="settings-copy">
               <h2>本地路径</h2>
-              <p>业务文件全部保留在本机。导入路径只建立引用，不会复制或修改原文件。</p>
+              <p>Workspace 文件保留在当前电脑。中心数据存储独立管理。</p>
             </div>
             <div className="settings-fields">
               <label>
                 工作台根目录
-                <PathPicker name="parentFolder" defaultValue={data.parentFolder} />
-                <small>新需求 Workspace、数据库和报告的归档根目录</small>
-              </label>
-              <p className="muted">仓库配置统一保存在数据库中，请在仓库页面编辑。</p>
-              <label>
-                外部 Workspace 路径
-                <WorkspaceSourcesPicker sources={data.workspaceSources} />
-                <small>支持 .code-workspace 文件或目录；目录最多扫描 3 层</small>
+                <div className="path-static">
+                  {data.parentFolder ? (
+                    <SoftPath text={data.parentFolder} />
+                  ) : (
+                    <span className="path-static-empty">连接 Workspace 助手后显示</span>
+                  )}
+                </div>
+                <small>由当前电脑的 Workspace 助手维护，中心数据库和报告存储不随此目录变化</small>
               </label>
             </div>
           </article>
@@ -108,9 +101,7 @@ export function SettingsPage() {
           <article id="settings-data" className="settings-section derived">
             <div className="settings-copy">
               <h2>数据落点</h2>
-              <p>
-                Workspace、版本报告和备份目录跟随你的工作台根目录。服务端数据库不在这里展示，也不能修改。
-              </p>
+              <p>Workspace 位于当前电脑。业务数据库、共享报告和备份由中心服务独立保存。</p>
             </div>
             <dl className="path-list">
               <dt>Workspace</dt>
@@ -123,18 +114,26 @@ export function SettingsPage() {
               </dd>
               <dt>版本报告</dt>
               <dd>
-                {data.paths.reports ? <SoftPath text={data.paths.reports} /> : <code>未设置</code>}
+                {data.paths.reports ? (
+                  <SoftPath text={data.paths.reports} />
+                ) : (
+                  <code>由中心服务管理</code>
+                )}
               </dd>
               <dt>数据库备份</dt>
               <dd>
-                {data.paths.backups ? <SoftPath text={data.paths.backups} /> : <code>未设置</code>}
+                {data.paths.backups ? (
+                  <SoftPath text={data.paths.backups} />
+                ) : (
+                  <code>由中心服务管理</code>
+                )}
               </dd>
             </dl>
           </article>
           {mutation.error && <ErrorState error={mutation.error} />}
           <div className="settings-save">
-            {mutation.isSuccess && <ToastMessage>设置已保存并重新索引</ToastMessage>}
-            <span>路径和工具只保存在当前账号下</span>
+            {mutation.isSuccess && <ToastMessage>设置已保存</ToastMessage>}
+            <span>路径和工具保存在当前电脑的 Workspace 助手中</span>
             <button className="primary" disabled={mutation.isPending}>
               {mutation.isPending ? "保存中" : "保存设置"}
             </button>

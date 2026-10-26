@@ -4,3 +4,18 @@ dist/
 *.tsbuildinfo
 *.vsix
 shared-data/
+
+# Deployment env: local paths and credentials, never shared.
+.env
+.env.*
+!.env.example
+
+# SQLite WAL/SHM sidecars appear whenever the database is open; the snapshot itself is tracked.
+*.sqlite-shm
+*.sqlite-wal
+
+# Local tool logs.
+*.log
+
+# Editor/session scratch.
+.claude/

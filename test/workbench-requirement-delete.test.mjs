@@ -40,7 +40,9 @@ test("deletes a requirement after key confirmation, unlinks unpublished versions
       path.join(folder, "cw-keep.code-workspace"),
       JSON.stringify({ folders: [], settings: { "codeWorkspace.name": "keep" } }),
     );
-    app.workbench.contexts.current().reindex();
+    db.prepare(
+      "INSERT INTO workspaces(id,slug,workspace_file,description,mtime,snapshot_json,updated_at,kind) VALUES (?,?,?,'',?,'{}',?,'virtual')",
+    ).run("keep-id", "keep", "virtual:keep-id", Date.now(), new Date().toISOString());
     const workspace = (await app.inject({ method: "GET", url: "/api/workspaces" })).json()[0];
     assert.ok(workspace?.id);
     const req = (
@@ -110,7 +112,7 @@ test("deletes a requirement after key confirmation, unlinks unpublished versions
   });
 });
 
-test("deletes virtual workspace records with the requirement", async () => {
+test("retains shared Workspace definitions when deleting their requirement", async () => {
   await withApp(async (app) => {
     const req = (
       await app.inject({
@@ -139,10 +141,10 @@ test("deletes virtual workspace records with the requirement", async () => {
       payload: { confirmation: "REQ-DEL-VIRT" },
     });
     assert.equal(result.statusCode, 200, result.body);
-    assert.deepEqual(result.json(), { deleted: true, workspaceRetained: false });
+    assert.deepEqual(result.json(), { deleted: true, workspaceRetained: true });
     assert.equal(
       (await app.inject({ method: "GET", url: "/api/workspaces/" + workspaceId })).statusCode,
-      404,
+      200,
     );
   });
 });

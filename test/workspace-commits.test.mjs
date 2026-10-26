@@ -1,3 +1,4 @@
+import { attachAssistant } from "./helpers/assistant.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -190,13 +191,15 @@ test("repository configuration persists across indexing and restart and changes 
   };
   let app = await buildServer(options);
   t.after(() => app.close());
+  const helper = await attachAssistant(app, f.parent);
+  t.after(() => helper.app.close());
   const ws = (await app.inject({ url: "/api/workspaces" })).json()[0];
   const repo = (await app.inject({ url: "/api/repositories" })).json()[0];
   assert.equal(repo.commitCompareBranch, "production");
-  const route = `/api/workspaces/${ws.id}/repositories/0/commits`;
-  assert.equal((await app.inject({ url: route })).json().total, 1);
+  const route = `/workspaces/${ws.id}/repositories/0/commits`;
+  assert.equal((await helper.local("GET", route)).json().total, 1);
   const payload = {
-    path: f.repo,
+    path: "",
     subpath: "",
     remoteUrl: "",
     commitCompareBranch: "origin/release/next",
@@ -206,7 +209,10 @@ test("repository configuration persists across indexing and restart and changes 
   assert.equal(saved.statusCode, 200, saved.body);
   assert.equal(saved.json().commitCompareBranch, "release/next");
   assert.equal(saved.json().reviewEnabled, 0);
-  assert.equal((await app.inject({ url: route })).json().total, 0);
+  assert.equal(
+    (await helper.local("GET", route + "?compareBranch=release%2Fnext")).json().total,
+    0,
+  );
   assert.equal(
     (await app.inject({ url: `/api/workspaces/${ws.id}` })).json().repositories[0]
       .commitCompareBranch,
@@ -242,7 +248,7 @@ test("repository configuration persists across indexing and restart and changes 
   const preserved = await app.inject({
     method: "PATCH",
     url: "/api/repositories/" + repo.id,
-    payload: { path: f.repo, subpath: "", remoteUrl: "" },
+    payload: { path: "", subpath: "", remoteUrl: "" },
   });
   assert.equal(preserved.json().commitCompareBranch, "release/next");
   assert.equal(preserved.json().reviewEnabled, 0);
@@ -290,14 +296,16 @@ test("workspace commit API scopes mounts and validates paging, and web Codex con
     watch: false,
   });
   t.after(() => app.close());
+  const helper = await attachAssistant(app, f.parent);
+  t.after(() => helper.app.close());
   const id = (await app.inject({ url: "/api/workspaces" })).json()[0].id;
-  const route = `/api/workspaces/${id}/repositories/0/commits`;
-  const response = await app.inject({ url: route });
+  const route = `/workspaces/${id}/repositories/0/commits`;
+  const response = await helper.local("GET", route);
   assert.equal(response.statusCode, 200);
   assert.equal(response.json().commits[0].subject, "实际业务提交");
-  assert.equal((await app.inject({ url: route + "?offset=-1" })).statusCode, 400);
-  assert.equal((await app.inject({ url: route.replace("/0/", "/99/") })).statusCode, 404);
-  assert.equal((await app.inject({ url: route.replace(id, "missing") })).statusCode, 404);
+  assert.equal((await helper.local("GET", route + "?offset=-1")).statusCode, 400);
+  assert.equal((await helper.local("GET", route.replace("/0/", "/99/"))).statusCode, 404);
+  assert.equal((await helper.local("GET", route.replace(id, "missing"))).statusCode, 404);
   for (const [method, suffix] of [
     ["GET", ""],
     ["GET", "/events"],

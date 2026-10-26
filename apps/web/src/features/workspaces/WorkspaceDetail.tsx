@@ -34,6 +34,9 @@ export function WorkspaceDetail() {
   const view = clientWorkspace(data, root.parentFolder);
   const virtual = view.kind === "virtual";
   const remoteOnly = view.hostKind === "local" && virtual;
+  const missingRepositories = virtual
+    ? 0
+    : data.repositories.filter((repo) => !repo.pathExists).length;
   return (
     <section className="page enter workspace-detail-page">
       <ArchivedNotice archivedAt={data.archivedAt} />
@@ -65,8 +68,17 @@ export function WorkspaceDetail() {
         </div>
         <div className="workspace-actions">
           {!remoteOnly && <DeleteWorkspaceDialog workspace={view} />}
+          {view.needsSync && !data.archivedAt && <MaterializeWorkspace workspace={view} />}
           {virtual ? (
             !data.archivedAt && <MaterializeWorkspace workspace={view} />
+          ) : missingRepositories ? (
+            !data.archivedAt && (
+              <MaterializeWorkspace
+                workspace={view}
+                hint={`${missingRepositories} 个仓库未在本机就绪`}
+                label="补齐本机仓库"
+              />
+            )
           ) : (
             <LaunchControls workspace={view} />
           )}
@@ -96,7 +108,7 @@ export function WorkspaceDetail() {
           <h2>
             仓库挂载 <small>{data.repositories.length}</small>
           </h2>
-          {!remoteOnly && !data.archivedAt && <EditWorkspaceDialog workspace={view} />}
+          {!data.archivedAt && <EditWorkspaceDialog workspace={view} />}
         </div>
         {data.repositories.length === 0 && (
           <div className="workspace-repositories-empty">

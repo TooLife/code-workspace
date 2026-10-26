@@ -11,6 +11,7 @@ export function jobStateLabel(state: string) {
     (
       {
         pending: "排队中",
+        queued: "排队中",
         running: "进行中",
         succeeded: "已完成",
         failed: "失败",
@@ -24,20 +25,29 @@ export function jobStateLabel(state: string) {
 export function JobPanel({
   jobId,
   onDone,
+  onFinish,
   variant = "inline",
 }: {
   jobId: string;
   onDone?: (job: Job) => void;
+  /** Called once for every terminal state, so a host can also react to a failure. */
+  onFinish?: (job: Job) => void;
   variant?: "inline" | "card";
 }) {
   const client = useQueryClient();
   const notified = useRef("");
   const logsRef = useRef<HTMLDivElement>(null);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<unknown>(null);
   const { data, error } = useQuery({
     queryKey: ["job", jobId],
     queryFn: () => api<Job>("/jobs/" + jobId),
-    refetchInterval: (result) => (JOB_DONE.has(String(result.state.data?.state)) ? false : 800),
+    refetchInterval: (result) =>
+      JOB_DONE.has(String(result.state.data?.state)) &&
+      !(result.state.data as Job & { pendingSync?: boolean })?.pendingSync
+        ? false
+        : 800,
   });
   const logs = data?.logs || [];
   useEffect(() => {
@@ -50,14 +60,21 @@ export function JobPanel({
       );
       if (data.state === "succeeded") {
         void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "job" });
-        onDone?.(data);
       }
+      onFinish?.(data);
+      if (data.state === "succeeded") onDone?.(data);
     }
-  }, [data, jobId, client, onDone, logs]);
+  }, [data, jobId, client, onDone, onFinish, logs]);
   useEffect(() => {
     if (logsOpen && logsRef.current) logsRef.current.scrollTop = logsRef.current.scrollHeight;
   }, [logsOpen, logs]);
-  if (data && JOB_DONE.has(data.state)) return null;
+  const report = data?.result as { snapshot?: { version: { id: string } } } | undefined;
+  if (
+    data?.state === "succeeded" &&
+    !(data as Job & { pendingSync?: boolean }).pendingSync &&
+    !report?.snapshot
+  )
+    return null;
   const state = data?.state || "pending";
   const slug = data?.input?.slug || "正在创建";
   const progress = (
@@ -102,6 +119,29 @@ export function JobPanel({
     <article className="job-panel">
       {progress}
       {details}
+      {report?.snapshot && (
+        <button
+          disabled={saved}
+          onClick={async () => {
+            try {
+              await api(`/versions/${report.snapshot!.version.id}/local-reports`, {
+                method: "POST",
+                body: JSON.stringify(report),
+              });
+              setSaved(true);
+              void client.invalidateQueries();
+            } catch (cause) {
+              setSaveError(cause);
+            }
+          }}
+        >
+          {saved ? "报告已保存到中心" : "保存审查报告到中心"}
+        </button>
+      )}
+      {Boolean((data as Job & { pendingSync?: boolean })?.pendingSync) && (
+        <p>本地任务已结束，状态待同步；助手会自动重试。</p>
+      )}
+      {Boolean(saveError) && <ErrorState error={saveError} />}
       {Boolean(error) && <ErrorState error={error} />}
     </article>
   );

@@ -85,7 +85,7 @@ test("one requirement can link several workspaces, and a workspace stays with on
     assert.equal(
       (await app.inject({ method: "GET", url: "/api/workspaces/" + first.json().workspace.id }))
         .statusCode,
-      404,
+      200,
     );
     assert.equal(
       (await app.inject({ method: "GET", url: "/api/workspaces/" + local.id })).json()

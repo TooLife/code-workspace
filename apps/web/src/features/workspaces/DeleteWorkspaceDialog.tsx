@@ -15,7 +15,14 @@ export function DeleteWorkspaceDialog({ workspace }: { workspace: Workspace }) {
     mutationFn: (discardChanges: boolean) =>
       api<{ deleted?: boolean; requiresConfirmation?: boolean; warnings?: string[] }>(
         "/workspaces/" + workspace.id,
-        { method: "DELETE", body: JSON.stringify({ confirmation, discardChanges }) },
+        {
+          method: "DELETE",
+          body: JSON.stringify({
+            confirmation,
+            discardChanges,
+            localOnly: workspace.kind !== "virtual",
+          }),
+        },
       ),
     onSuccess: (result) => {
       if (result.requiresConfirmation) {
@@ -42,23 +49,25 @@ export function DeleteWorkspaceDialog({ workspace }: { workspace: Workspace }) {
       }}
     >
       <Dialog.Trigger asChild>
-        <button className="repository-delete">删除 Workspace</button>
+        <button className="repository-delete">
+          {workspace.kind === "virtual" ? "删除" : "移除本机副本"}
+        </button>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content">
-          <Dialog.Title>删除 Workspace</Dialog.Title>
+          <Dialog.Title>{workspace.kind === "virtual" ? "删除" : "移除本机副本"}</Dialog.Title>
           <Dialog.Description>
             {workspace.kind === "virtual"
               ? "删除虚拟 Workspace 记录，不影响关联需求。"
-              : "删除 Workspace 及其本地目录。外部挂载仓库、Git 分支和关联需求会保留。发现本地修改、未推送提交或 stash 等内容时会二次提醒，确认后仍可删除。"}
+              : "移除当前电脑的 Workspace 目录。共享定义、其他设备副本、Git 分支和关联需求保留。发现本地修改、未推送提交或 stash 时会再次确认。"}
           </Dialog.Description>
           {workspace.kind !== "virtual" && (
             <p style={{ overflowWrap: "anywhere" }}>
               清理目录：{workspace.filePath.replace(/[/\\][^/\\]+$/, "")}
               <br />
               <small>
-                独立克隆仓库的 Git 数据将备份至工作台的 .workbench/deleted-workspace-git。
+                独立克隆仓库的 Git 数据将备份至当前电脑的 .cwm-assistant/deleted-workspace-git。
               </small>
             </p>
           )}

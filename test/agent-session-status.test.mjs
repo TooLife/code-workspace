@@ -10,6 +10,7 @@ import {
   agentStoragePaths,
 } from "../apps/app-server/src/modules/agent-sessions/service.ts";
 import { buildServer } from "./helpers/server.mjs";
+import { attachAssistant } from "./helpers/assistant.mjs";
 
 function fixture(t) {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-status-"));
@@ -328,10 +329,11 @@ test("API returns source-derived states on every refresh and removes manual stat
     auth: false,
     watch: false,
   });
+  const helper = await attachAssistant(app, f.parent);
   try {
     const id = (await app.inject({ url: "/api/workspaces" })).json()[0].id;
     const read = async () =>
-      (await app.inject({ url: `/api/workspaces/${id}/agent-sessions` })).json().sessions[0].status;
+      (await helper.local("GET", `/workspaces/${id}/agent-sessions`)).json().sessions[0].status;
     assert.equal(await read(), "completed");
     fs.appendFileSync(file, JSON.stringify(claudeUser(f)) + "\n");
     assert.equal(await read(), "processing");
@@ -346,6 +348,7 @@ test("API returns source-derived states on every refresh and removes manual stat
       404,
     );
   } finally {
+    await helper.app.close();
     await app.close();
   }
 });
@@ -386,11 +389,12 @@ test("API reports processing for all three Agents after resuming an interrupted 
     auth: false,
     watch: false,
   });
+  const helper = await attachAssistant(app, f.parent);
   try {
     const id = (await app.inject({ url: "/api/workspaces" })).json()[0].id;
     const states = async () =>
       Object.fromEntries(
-        (await app.inject({ url: `/api/workspaces/${id}/agent-sessions` }))
+        (await helper.local("GET", `/workspaces/${id}/agent-sessions`))
           .json()
           .sessions.map((item) => [item.tool, item.status]),
       );
@@ -441,6 +445,7 @@ test("API reports processing for all three Agents after resuming an interrupted 
       opencode: "completed",
     });
   } finally {
+    await helper.app.close();
     await app.close();
     db.close();
   }

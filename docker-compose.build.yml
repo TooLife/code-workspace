@@ -1,0 +1,15 @@
+name: code-workspace-manager
+
+# Local build override. Keep docker-compose.yml as the deployment file and layer this on
+# top when you want the image built from the working tree instead of pulled:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+
+services:
+  app-server:
+    # Local-only tag: never overwrite the tag CI publishes.
+    image: code-workspace-manager/app-server:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile

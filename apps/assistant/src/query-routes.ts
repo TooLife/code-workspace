@@ -1,0 +1,89 @@
+import type { FastifyInstance } from "fastify";
+import os from "node:os";
+import {
+  agentSessionTarget,
+  listAgentSessions,
+  openAgentSession,
+} from "../../../packages/runtime/src/agent-sessions/service.ts";
+import { runGit } from "../../../packages/runtime/src/git/commands.ts";
+import { readWorkspaceCommits } from "../../../packages/runtime/src/git/commits.ts";
+import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
+import { requestGrant } from "./routes.ts";
+import { StateStore, scopeKey } from "./state.ts";
+import { localWorkspace } from "./workspace-files.ts";
+
+export function registerQueryRoutes(app: FastifyInstance, store: StateStore) {
+  const git = <T>(fn: () => Promise<T>) => gitExecution.run({ executable: store.state.git }, fn);
+  app.get("/v1/repositories", async (request) => {
+    const grant = requestGrant(request);
+    const prefix = scopeKey(grant.workbenchId, grant.userId, "");
+    return Object.entries(store.state.repositories)
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, path]) => ({ id: key.slice(prefix.length), path }));
+  });
+  app.post("/v1/repositories/inspect", async (request) => {
+    const body = request.body as { path: string };
+    // This is an explicit user directory selection, never a command or arbitrary Git argument.
+    const path = body.path;
+    if (!path || !(await import("node:path")).default.isAbsolute(path))
+      throw new Error("请选择绝对路径");
+    return git(async () => ({
+      root: await runGit(path, ["rev-parse", "--show-toplevel"]),
+      remoteUrl: (await runGit(path, ["remote", "get-url", "origin"]).catch(() => "")).replace(
+        /(https?:\/\/)[^/@\s]+@/gi,
+        "$1",
+      ),
+      branches: (
+        await runGit(path, [
+          "for-each-ref",
+          "--format=%(refname:short)",
+          "refs/heads",
+          "refs/remotes/origin",
+        ])
+      ).split("\n"),
+    }));
+  });
+  app.get("/v1/workspaces/:id/local-detail", async (request) => {
+    const id = (request.params as { id: string }).id;
+    const { mount, folders } = localWorkspace(store, requestGrant(request), id);
+    return { ...mount, folders };
+  });
+  app.get("/v1/workspaces/:id/repositories/:index/commits", async (request) => {
+    const { id, index } = request.params as { id: string; index: string };
+    const query = request.query as { offset?: string; refresh?: string; compareBranch?: string };
+    if (!/^\d+$/.test(index) || !/^\d+$/.test(query.offset || "0")) throw new Error("分页参数无效");
+    const { folders } = localWorkspace(store, requestGrant(request), id);
+    const folder = folders[Number(index)];
+    if (!folder?.exists) throw Object.assign(new Error("挂载仓库不存在"), { statusCode: 404 });
+    return git(() =>
+      readWorkspaceCommits(
+        { folder_path: folder.path, commit_compare_branch: query.compareBranch },
+        Number(query.offset || 0),
+        query.refresh === "true",
+      ),
+    );
+  });
+  function sessions(request: Parameters<typeof requestGrant>[0]) {
+    const { id } = request.params as { id: string };
+    const local = localWorkspace(store, requestGrant(request), id);
+    return listAgentSessions(os.homedir(), {
+      containerDir: local.mount.directory,
+      workspaceFile: local.file,
+      mountPaths: local.folders.map((folder) => folder.path),
+    });
+  }
+  app.get("/v1/workspaces/:id/agent-sessions", async (request) => ({
+    linked: true,
+    sessions: sessions(request),
+  }));
+  app.post("/v1/workspaces/:id/agent-sessions/open", async (request) => {
+    const body = request.body as { tool: string; id: string };
+    const session = sessions(request).find(
+      (item) => item.id === body.id && item.tool === body.tool,
+    );
+    const target = session && agentSessionTarget(session);
+    if (!target) throw new Error("会话不存在或不属于此 Workspace");
+    await openAgentSession(target);
+    return { opened: true, tool: session.tool };
+  });
+}

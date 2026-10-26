@@ -16,6 +16,10 @@ function styles(file = "styles.css") {
   );
 }
 
+test("startup styles do not block module execution on external stylesheet requests", () => {
+  assert.doesNotMatch(styles(), /@import\s+(?:url\(\s*)?["']?(?:https?:)?\/\//i);
+});
+
 test("repository detail query stays disabled on the repository list route", () => {
   const source = compact(web("features/repositories/Repositories.tsx"));
   assert.match(source, /queryKey:\s*\["repository".*?enabled:\s*Boolean\(id\)/);

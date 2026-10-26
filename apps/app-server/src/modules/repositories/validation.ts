@@ -1,18 +1,12 @@
 import type { RepositoryMode } from "@code-workspace/contracts";
 import { isForeignAbsolutePath } from "@code-workspace/runtime";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { WorkbenchDatabase } from "../../infrastructure/database.ts";
 import { type JsonObject } from "../../shared/json.ts";
 import { normalizeCommitCompareBranch } from "../commits/service.ts";
 export function validGitRef(value: string): boolean {
-  try {
-    execFileSync("git", ["check-ref-format", "--branch", value], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
+  return Boolean(normalizeCommitCompareBranch(value));
 }
 
 export function parseRemoteUrl(value: string) {

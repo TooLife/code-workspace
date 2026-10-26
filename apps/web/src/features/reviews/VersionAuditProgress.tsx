@@ -17,8 +17,10 @@ export function VersionAuditProgress({ versionId }: { versionId: string }) {
     reviewing: boolean;
     delivery: { state: string; message: string } | null;
     workspaceFile: string | null;
+    localResult?: unknown;
   };
   const [open, setOpen] = useState(false);
+  const [saved, setSaved] = useState(false);
   const client = useQueryClient();
   const progress = useQuery({
     queryKey: ["audit-progress", versionId],
@@ -44,6 +46,9 @@ export function VersionAuditProgress({ versionId }: { versionId: string }) {
       client.invalidateQueries({ queryKey: ["version", versionId] });
     }
   }, [data?.state, data?.runId, versionId, client]);
+  useEffect(() => {
+    setSaved(false);
+  }, [data?.runId]);
   const sent = data?.delivery?.state === "sent";
   const stages = [
     {
@@ -135,7 +140,28 @@ export function VersionAuditProgress({ versionId }: { versionId: string }) {
               <Dialog.Close asChild>
                 <button type="button">关闭</button>
               </Dialog.Close>
-              {finished && data && <ReportNotificationDialog reportId={data.runId} />}
+              {finished && Boolean(data?.localResult) && (
+                <button
+                  onClick={async () => {
+                    try {
+                      await api(`/versions/${versionId}/local-reports`, {
+                        method: "POST",
+                        body: JSON.stringify(data.localResult),
+                      });
+                      setSaved(true);
+                      void client.invalidateQueries();
+                    } catch (error) {
+                      window.alert((error as Error).message);
+                    }
+                  }}
+                  disabled={saved}
+                >
+                  {saved ? "报告已保存到中心" : "保存审查报告到中心"}
+                </button>
+              )}
+              {finished && data && (!data.localResult || saved) && (
+                <ReportNotificationDialog reportId={data.runId} />
+              )}
               <button type="button" disabled={active} onClick={() => start.mutate()}>
                 {data ? "重新审查" : "开始审查"}
               </button>

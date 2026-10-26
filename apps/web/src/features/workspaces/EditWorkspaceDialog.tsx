@@ -224,8 +224,8 @@ export function EditWorkspaceDialog({ workspace }: { workspace: Workspace }) {
                         <div className="we-current">
                           <span>当前分支</span>
                           <code>{mounted.branch || "未记录"}</code>
-                          <span>原 From Branch</span>
-                          <code>{mounted.fromBranch || "未记录"}</code>
+                          <span>Commit 对比分支</span>
+                          <code>{mounted.commitCompareBranch || "production"}</code>
                         </div>
                       )}
                       {!virtual && (

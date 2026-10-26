@@ -268,202 +268,96 @@ test("does not overwrite a workspace document changed during a Git operation", a
   assert.equal(fs.existsSync(path.join(directory, "demo")), true);
 });
 
-test("Web API creates, adds repositories and converts mounts through the TypeScript runtime", async (t) => {
-  const { parent, source } = fixture(t);
-  const second = path.join(parent, "second");
-  git(parent, "clone", source, second);
-  const app = await buildServer({
-    parent,
-    projectRoot: process.cwd(),
-    settingsFile: path.join(parent, "settings.json"),
-    auth: false,
-    watch: false,
-  });
-  const request = (method, url, payload) => app.inject({ method, url: "/api" + url, payload });
-  try {
-    for (const [alias, repoPath] of [
-      ["first", source],
-      ["second", second],
-    ]) {
-      const response = await request("POST", "/repositories", { alias, path: repoPath });
-      assert.equal(response.statusCode, 201, response.body);
-    }
-    const repositories = (await request("GET", "/repositories")).json();
-    const firstRepo = repositories.find((repo) => repo.alias === "first");
-    const secondRepo = repositories.find((repo) => repo.alias === "second");
-    const req = (
-      await request("POST", "/requirements", { key: "TS-WORKSPACE", title: "TypeScript workspace" })
-    ).json();
-    const waitForJob = async (response) => {
-      assert.equal(response.statusCode, 202, response.body);
-      await app.workbench.contexts.current().queue.whenIdle();
-      const job = (await request("GET", "/jobs/" + response.json().jobId)).json();
-      assert.equal(job.state, "succeeded", JSON.stringify(job));
-      return job.result;
-    };
-    const created = await waitForJob(
-      await request("POST", "/requirements/" + req.id + "/workspace", {
-        slug: "api-ts",
-        repositories: [{ repositoryId: firstRepo.id, branch: "feature/x", mode: "worktree" }],
-      }),
-    );
-    await waitForJob(
-      await request("PUT", "/workspaces/" + created.workspaceId + "/repositories", {
-        repositories: [
-          { repositoryId: firstRepo.id, branch: "feature/x", mode: "worktree" },
-          { repositoryId: secondRepo.id, branch: "main", mode: "checkout" },
-        ],
-      }),
-    );
-    const before = JSON.parse(fs.readFileSync(created.workspace));
-    assert.equal(before.folders.length, 2);
-    await waitForJob(
-      await request("PUT", "/workspaces/" + created.workspaceId + "/repositories", {
-        repositories: [
-          { repositoryId: firstRepo.id, branch: "feature/x", mode: "checkout" },
-          { repositoryId: secondRepo.id, branch: "main", mode: "checkout" },
-        ],
-      }),
-    );
-    const after = JSON.parse(fs.readFileSync(created.workspace));
-    const mount = after.folders.find((folder) => folder.name === "first");
-    const dest = path.resolve(path.dirname(created.workspace), mount.path);
-    assert.equal(git(dest, "branch", "--show-current"), "feature/x");
-    assert.notEqual(
-      git(dest, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-      git(source, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-    );
-    assert.equal(fs.existsSync(path.join(created.path, "first")), true);
-    assert.equal(
-      after.settings["codeWorkspace.repos"].find((repo) => repo.alias === "first").from_mode,
-      "checkout",
-    );
-    assert.deepEqual(app.workbench.contexts.current().db.pragma("foreign_key_check"), []);
-  } finally {
-    await app.close();
-  }
-});
+import { prepared } from "./helpers/prepared-workspace.mjs";
 
-test("Web API creates a local workspace without binding a requirement", async (t) => {
-  const { parent, source } = fixture(t);
-  const app = await buildServer({
-    parent,
-    projectRoot: process.cwd(),
-    settingsFile: path.join(parent, "settings.json"),
-    auth: false,
-    watch: false,
-  });
-  const request = (method, url, payload) => app.inject({ method, url: "/api" + url, payload });
-  try {
-    const registered = await request("POST", "/repositories", { alias: "demo", path: source });
-    assert.equal(registered.statusCode, 201, registered.body);
-    const repository = (await request("GET", "/repositories"))
-      .json()
-      .find((repo) => repo.alias === "demo");
-    const missing = await request("POST", "/workspaces", { slug: "standalone" });
-    assert.equal(missing.statusCode, 400, missing.body);
-    const created = await request("POST", "/workspaces", {
-      slug: "standalone",
-      description: "list create",
-      repositories: [{ repositoryId: repository.id, branch: "feature/x", mode: "worktree" }],
-    });
-    assert.equal(created.statusCode, 202, created.body);
-    await app.workbench.contexts.current().queue.whenIdle();
-    const job = (await request("GET", "/jobs/" + created.json().jobId)).json();
+test("Web and assistant APIs add repositories and convert mounts while preserving the shared ID", async (t) => {
+  const f = await prepared(t);
+  assert.equal((await f.execute()).state, "succeeded");
+  const second = path.join(f.directory, "second");
+  git(f.directory, "clone", f.source, second);
+  const repo = (await f.central("POST", "/repositories", { alias: "second" })).body;
+  await f.local("POST", "/repositories", { repositoryId: repo.id, path: second });
+  let revision = 0;
+  for (const mode of ["worktree", "checkout"]) {
+    const changed = await f.central(
+      "PUT",
+      `/workspaces/${f.id}/repositories`,
+      {
+        ...f.payload,
+        repositories: [
+          { ...f.payload.repositories[0], mode },
+          { repositoryId: repo.id, branch: "main", mode: "checkout" },
+        ],
+      },
+      { "Idempotency-Key": "edit-" + ++revision },
+    );
+    assert.equal(changed.response.status, 200, JSON.stringify(changed.body));
+    const job = await f.execute("edit-" + revision);
     assert.equal(job.state, "succeeded", JSON.stringify(job));
-    assert.ok(job.result.workspaceId);
-    const workspace = (await request("GET", "/workspaces/" + job.result.workspaceId)).json();
-    assert.equal(workspace.slug, "standalone");
-    assert.equal(workspace.requirementId, null);
-    assert.equal(workspace.kind, "local");
-    assert.equal(workspace.repositories.length, 1);
-    assert.equal(fs.existsSync(workspace.filePath), true);
-    const duplicate = await request("POST", "/workspaces", {
-      slug: "standalone",
-      repositories: [{ repositoryId: repository.id, branch: "main", mode: "checkout" }],
-    });
-    assert.equal(duplicate.statusCode, 409, duplicate.body);
-  } finally {
-    await app.close();
   }
+  const detail = (await f.local("GET", `/workspaces/${f.id}/local-detail`)).body;
+  assert.equal(detail.folders.length, 2);
+  const first = detail.folders.find((folder) => folder.name === "demo").path;
+  assert.equal(git(first, "branch", "--show-current"), "feature/test");
+  assert.notEqual(
+    git(first, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+    git(f.source, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+  );
+  assert.deepEqual(f.center.workbench.contexts.current().db.pragma("foreign_key_check"), []);
 });
 
-test("Web API creates multiple workspaces for a requirement without rewriting its repository mapping", async (t) => {
-  const { parent, source } = fixture(t);
-  const app = await buildServer({
-    parent,
-    projectRoot: process.cwd(),
-    settingsFile: path.join(parent, "settings.json"),
-    auth: false,
-    watch: false,
+test("standalone registration is idempotent and local creation retains the same Workspace ID", async (t) => {
+  const f = await prepared(t);
+  const replay = await f.central("POST", "/workspaces", f.payload, {
+    "Idempotency-Key": "definition",
   });
-  const request = (method, url, payload) => app.inject({ method, url: "/api" + url, payload });
-  try {
-    const registered = await request("POST", "/repositories", { alias: "demo", path: source });
-    assert.equal(registered.statusCode, 201, registered.body);
-    const repository = (await request("GET", "/repositories"))
-      .json()
-      .find((repo) => repo.alias === "demo");
-    const requirement = (
-      await request("POST", "/requirements", {
-        key: "REQ-BIND",
-        title: "Keep mapping",
-        repositories: [{ repositoryId: repository.id, branch: "main", mode: "worktree" }],
+  assert.equal(replay.body.workspaceId, f.id);
+  const duplicate = await f.central("POST", "/workspaces", f.payload, {
+    "Idempotency-Key": "different-request",
+  });
+  assert.equal(duplicate.response.status, 400);
+  assert.equal((await f.execute()).result.workspaceId, f.id);
+  const shared = (await f.central("GET", `/workspaces/${f.id}`)).body;
+  assert.equal(shared.requirementId, null);
+  assert.equal(shared.kind, "virtual", "center cannot infer browser-local availability");
+  assert.equal((await f.local("GET", "/workspaces")).body[0].workspaceId, f.id);
+});
+
+test("multiple Workspace definitions retain a requirement's own repository mapping", async (t) => {
+  const f = await prepared(t);
+  const requirement = (
+    await f.central("POST", "/requirements", {
+      key: "REQ-BIND",
+      title: "Keep mapping",
+      repositories: [{ repositoryId: f.repo.id, branch: "main", mode: "worktree" }],
+    })
+  ).body;
+  const ids = [];
+  for (const [index, branch] of ["feature/one", "feature/two"].entries()) {
+    const created = await f.central(
+      "POST",
+      `/requirements/${requirement.id}/workspace`,
+      {
+        slug: "bound-" + index,
+        repositories: [{ repositoryId: f.repo.id, branch, fromRef: "main", mode: "worktree" }],
+      },
+      { "Idempotency-Key": "bound-" + index },
+    );
+    assert.equal(created.response.status, 201, JSON.stringify(created.body));
+    ids.push(created.body.workspaceId);
+    const intent = (
+      await f.central("POST", `/workspaces/${created.body.workspaceId}/materialization-intents`, {
+        requestId: "bound-op-" + index,
+        browserId: f.browserId,
+        deviceId: f.store.state.identity.id,
+        bindingId: f.binding.bindingId,
       })
-    ).json();
-    assert.equal(requirement.repositories[0].branch, "main");
-    const missing = await request("POST", "/workspaces", {
-      slug: "bound",
-      requirementId: "missing-requirement",
-      repositories: [{ repositoryId: repository.id, branch: "feature/x", mode: "worktree" }],
-    });
-    assert.equal(missing.statusCode, 404, missing.body);
-    const created = await request("POST", "/workspaces", {
-      slug: "bound",
-      requirementId: requirement.id,
-      repositories: [{ repositoryId: repository.id, branch: "feature/x", mode: "worktree" }],
-    });
-    assert.equal(created.statusCode, 202, created.body);
-    await app.workbench.contexts.current().queue.whenIdle();
-    const job = (await request("GET", "/jobs/" + created.json().jobId)).json();
-    assert.equal(job.state, "succeeded", JSON.stringify(job));
-    const workspace = (await request("GET", "/workspaces/" + job.result.workspaceId)).json();
-    assert.equal(workspace.requirementId, requirement.id);
-    assert.equal(workspace.repositories[0].branch, "feature/x");
-    const still = (await request("GET", "/requirements/" + requirement.id)).json();
-    assert.equal(still.workspace.id, workspace.id);
-    assert.equal(still.repositories[0].branch, "main");
-    const second = await request("POST", "/workspaces", {
-      slug: "bound-again",
-      requirementId: requirement.id,
-      repositories: [{ repositoryId: repository.id, branch: "main", mode: "checkout" }],
-    });
-    assert.equal(second.statusCode, 202, second.body);
-    await app.workbench.contexts.current().queue.whenIdle();
-    const secondJob = (await request("GET", "/jobs/" + second.json().jobId)).json();
-    assert.equal(secondJob.state, "succeeded", JSON.stringify(secondJob));
-    const secondWorkspace = (
-      await request("GET", "/workspaces/" + secondJob.result.workspaceId)
-    ).json();
-    assert.equal(secondWorkspace.requirementId, requirement.id);
-    assert.equal(fs.existsSync(secondWorkspace.filePath), true);
-    assert.equal(
-      git(secondWorkspace.repositories[0].folderPath, "branch", "--show-current"),
-      "main",
-    );
-    const detail = (await request("GET", "/requirements/" + requirement.id)).json();
-    assert.deepEqual(
-      detail.workspaces.map((item) => item.id).sort(),
-      [workspace.id, secondWorkspace.id].sort(),
-    );
-    assert.deepEqual(detail.repositories, requirement.repositories);
-    const duplicate = await request("POST", "/workspaces", {
-      slug: "bound-again",
-      requirementId: requirement.id,
-      repositories: [{ repositoryId: repository.id, branch: "main", mode: "checkout" }],
-    });
-    assert.equal(duplicate.statusCode, 409, duplicate.body);
-  } finally {
-    await app.close();
+    ).body;
+    assert.equal((await f.local("POST", "/jobs", intent)).response.statusCode, 200);
+    await f.jobs.idle();
+    assert.equal((await f.local("GET", "/jobs/bound-op-" + index)).body.state, "succeeded");
   }
+  const detail = (await f.central("GET", "/requirements/" + requirement.id)).body;
+  assert.deepEqual(detail.workspaces.map((item) => item.id).sort(), ids.sort());
+  assert.deepEqual(detail.repositories, requirement.repositories);
 });

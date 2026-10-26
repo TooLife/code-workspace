@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../shared/api/client";
 import { useApiQuery } from "../../shared/hooks/useApiQuery.ts";
+import { uuid } from "../../shared/lib/uuid.ts";
 import { type Requirement, type Version } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { notify } from "../../shared/ui/notifications";
@@ -53,7 +54,7 @@ export function ImportRequirementsDialog() {
           .trim()
           .replace(/^待录入(?:[\t ]+|$)/, "")
           .trim();
-        if (title) good.push({ key: "DRAFT-" + crypto.randomUUID().slice(0, 12), title });
+        if (title) good.push({ key: "DRAFT-" + uuid().slice(0, 12), title });
         else bad.push("第 " + (i + 1) + " 行：请填写需求标题");
       }
     });

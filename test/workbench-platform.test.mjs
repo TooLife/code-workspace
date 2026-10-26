@@ -79,7 +79,7 @@ test("a local workspace missing on this platform is presented as virtual and kep
       payload: { workspaceId: "foreign-local", ide: "cursor", agent: "none" },
     });
     assert.equal(launch.statusCode, 409);
-    assert.equal(launch.json().code, "VIRTUAL_WORKSPACE");
+    assert.equal(launch.json().code, "ASSISTANT_REQUIRED");
 
     db.prepare(
       "INSERT INTO requirements(id, key, title, content_md, created_at, updated_at) VALUES (?, ?, ?, '', ?, ?)",
@@ -101,8 +101,8 @@ test("a local workspace missing on this platform is presented as virtual and kep
         repositories: [{ repositoryId: "repo-foreign", branch: "main", mode: "worktree" }],
       },
     });
-    assert.equal(materialize.statusCode, 400, materialize.body);
-    assert.match(materialize.json().error, /远程地址/);
+    assert.equal(materialize.statusCode, 401, materialize.body);
+    assert.match(materialize.json().error, /登录/);
     assert.equal(
       db.prepare("SELECT workspace_file FROM workspaces WHERE id = ?").get("foreign-local")
         .workspace_file,

@@ -31,12 +31,22 @@ export interface WorkbenchContext {
   reportsDirectory: string;
   db: WorkbenchDatabase;
   queue: JobQueue;
-  reindex(): { catalog: ReturnType<typeof loadCatalog>; workspaces: WorkspaceRecord[] };
+  reindex(workspaceFiles?: string[]): {
+    catalog: ReturnType<typeof loadCatalog>;
+    workspaces: WorkspaceRecord[];
+  };
   close(): Promise<void>;
 }
 
 export interface CreateWorkbenchContextOptions {
+  central?: boolean;
   settings: WorkbenchContextSettings;
+  /**
+   * Where the SQLite file and its reports/backups live, when it is not <parentFolder>/.workbench.
+   * A container mounts the database at a fixed path while the settings still record the
+   * workspace root as the host's absolute path, so the stored parentFolder must not decide this.
+   */
+  dataDirectory?: string;
   watch?: boolean;
   openDatabase?: typeof openDatabase;
   backupDatabase?: typeof backupDatabase;
@@ -56,7 +66,7 @@ export async function createWorkbenchContext(
 ): Promise<WorkbenchContext> {
   const { settings } = options;
   const parent = path.resolve(settings.parentFolder);
-  const dataDirectory = path.join(parent, ".workbench");
+  const dataDirectory = path.resolve(options.dataDirectory ?? path.join(parent, ".workbench"));
   const reportsDirectory = path.join(dataDirectory, "reports");
   fs.mkdirSync(reportsDirectory, { recursive: true });
   const db = (options.openDatabase ?? openDatabase)(dataDirectory);
@@ -71,9 +81,14 @@ export async function createWorkbenchContext(
     migrateCredentials(db);
     const queue = new JobQueue(db);
 
-    const reindex = () => {
+    const reindex = (workspaceFiles: string[] = []) => {
       const catalog = loadCatalog(db, parent);
-      const indexed = [...scanWorkspaces(parent), ...scanWorkspacePaths(settings.workspaceSources)];
+      if (options.central && getConfig(db, "migration.central-index"))
+        return { catalog, workspaces: [] };
+      const indexed = [
+        ...scanWorkspaces(parent),
+        ...scanWorkspacePaths([...settings.workspaceSources, ...workspaceFiles]),
+      ];
       const workspaces = [
         ...new Map(indexed.map((workspace) => [workspace.id, workspace])).values(),
       ];
@@ -153,8 +168,9 @@ export async function createWorkbenchContext(
     };
 
     reindex();
+    if (options.central) setConfig(db, "migration.central-index", { at: now() });
 
-    if (options.watch !== false) {
+    if (options.watch !== false && !options.central) {
       watcher = (options.watcherFactory ?? chokidar.watch)(parent, {
         depth: 2,
         ignoreInitial: true,

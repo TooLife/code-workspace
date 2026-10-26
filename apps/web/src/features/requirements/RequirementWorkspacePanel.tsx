@@ -59,7 +59,6 @@ export function RequirementWorkspacePanel({ data, jobId }: { data: Requirement; 
                         }
                       >
                         {workspace.kind === "virtual" ? "虚拟" : "本地"}
-                        {workspace.creatorName ? " · " + workspace.creatorName : ""}
                       </span>
                     </div>
                     <Link to={"/workspaces/" + workspace.id}>

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildServer } from "./helpers/server.mjs";
+import { attachAssistant } from "./helpers/assistant.mjs";
 import {
   loadWorkbenchSettings,
   saveWorkbenchSettings,
@@ -13,7 +14,7 @@ test(
   "web launch opens the IDE directly and rejects removed companion behavior",
   { skip: process.platform === "win32" },
   async () => {
-    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-web-launch-"));
+    const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cwm-web-launch-")));
     const settingsFile = path.join(parent, "settings.json");
     const directory = path.join(parent, "cw-demo");
     fs.mkdirSync(directory);
@@ -39,6 +40,17 @@ test(
       auth: false,
       watch: false,
     });
+    const assistant = await attachAssistant(app, parent);
+    assistant.store.state.tools = {
+      vscode: command,
+      cursor: command,
+      idea: command,
+      cursorCli: command,
+    };
+    const inject = ({ method, url, payload }) =>
+      url === "/api/launches"
+        ? assistant.local(method, "/tools/launch", payload)
+        : app.inject({ method, url, payload });
     try {
       const workspace = app.workbench.contexts
         .current()
@@ -46,7 +58,7 @@ test(
         .get(workspaceFile);
       assert.ok(workspace);
       for (const ide of ["vscode", "cursor"]) {
-        const response = await app.inject({
+        const response = await inject({
           method: "POST",
           url: "/api/launches",
           payload: { workspaceId: workspace.id, ide, agent: "none" },
@@ -58,7 +70,7 @@ test(
           `--new-window\n${workspaceFile}\n`,
         );
       }
-      const idea = await app.inject({
+      const idea = await inject({
         method: "POST",
         url: "/api/launches",
         payload: { workspaceId: workspace.id, ide: "idea", agent: "none" },
@@ -66,7 +78,7 @@ test(
       assert.equal(idea.statusCode, 202, idea.body);
       assert.deepEqual(idea.json(), { opened: true, ide: "idea" });
       assert.equal(fs.readFileSync(command + ".args", "utf8"), `${directory}\n`);
-      const agent = await app.inject({
+      const agent = await inject({
         method: "POST",
         url: "/api/launches",
         payload: { workspaceId: workspace.id, ide: "cursor-agent", agent: "none" },
@@ -74,7 +86,7 @@ test(
       assert.equal(agent.statusCode, 202, agent.body);
       assert.deepEqual(agent.json(), { opened: true, ide: "cursor-agent" });
       assert.equal(fs.readFileSync(command + ".args", "utf8"), `${directory}\n`);
-      const rejected = await app.inject({
+      const rejected = await inject({
         method: "POST",
         url: "/api/launches",
         payload: { workspaceId: workspace.id, ide: "vscode", agent: "claude" },
@@ -83,7 +95,7 @@ test(
       assert.equal(rejected.json().code, "AGENT_COMPANION_REMOVED");
       assert.equal(
         (
-          await app.inject({
+          await inject({
             method: "POST",
             url: "/api/launches/claim",
             payload: { workspaceFile },
@@ -114,13 +126,13 @@ test(
       db.prepare("UPDATE workspaces SET requirement_id = 'req-archived' WHERE id = ?").run(
         workspace.id,
       );
-      const archivedLaunch = await app.inject({
+      const archivedLaunch = await inject({
         method: "POST",
         url: "/api/launches",
         payload: { workspaceId: workspace.id, ide: "vscode", agent: "none" },
       });
       assert.equal(archivedLaunch.statusCode, 202, archivedLaunch.body);
-      const archivedEdit = await app.inject({
+      const archivedEdit = await inject({
         method: "PUT",
         url: "/api/workspaces/" + workspace.id + "/repositories",
         payload: { slug: "cw-demo", description: "", repositories: [] },
@@ -128,6 +140,7 @@ test(
       assert.equal(archivedEdit.statusCode, 409);
       assert.equal(archivedEdit.json().code, "ARCHIVED_READ_ONLY");
     } finally {
+      await assistant.app.close();
       await app.close();
       fs.rmSync(parent, { recursive: true, force: true });
     }

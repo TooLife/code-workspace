@@ -1,4 +1,5 @@
 import { Type, type Static } from "@sinclair/typebox";
+export * from "./assistant.ts";
 
 export const IdeSchema = Type.Union([
   Type.Literal("vscode"),

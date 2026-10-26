@@ -32,11 +32,22 @@ export async function logout(): Promise<void> {
   sessionGeneration += 1;
 }
 
+type ApiTransport = (url: string, init?: RequestInit) => Promise<unknown>;
+let transport: ApiTransport | undefined;
+export function setApiTransport(next: ApiTransport | undefined) {
+  transport = next;
+}
 export async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  return (transport ? transport(url, init) : centralApi<T>(url, init)) as Promise<T>;
+}
+export async function centralApi<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${url}`, {
     ...init,
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
   });
   if (response.status === 401) {
     const error = await response
@@ -48,7 +59,9 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({ error: response.statusText }));
-    throw new Error(body.error || `请求失败：${response.status}`);
+    throw Object.assign(new Error(body.error || `请求失败：${response.status}`), {
+      code: body.code,
+    });
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

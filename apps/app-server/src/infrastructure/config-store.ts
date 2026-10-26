@@ -69,6 +69,19 @@ function completeTools(settings: WorkbenchSettings): WorkbenchSettings {
     },
   };
 }
+/**
+ * Directory holding workbench.sqlite and its backups/reports.
+ *
+ * Normally <parentFolder>/.workbench, but the settings row records the workspace root as the
+ * host's absolute path, so a container that mounts the database elsewhere must take this from
+ * the pointer file instead of recomputing it from parentFolder.
+ */
+export function workbenchDataDirectory(file: string, fallbackParent: string): string {
+  const pointer = readPointer(file);
+  if (pointer.database) return path.dirname(pointer.database);
+  return path.join(path.resolve(legacySettings(file, fallbackParent).parentFolder), ".workbench");
+}
+
 export function loadWorkbenchSettings(file: string, fallbackParent: string): WorkbenchSettings {
   const pointer = readPointer(file);
   if (pointer.database) {
