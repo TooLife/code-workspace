@@ -1,6 +1,6 @@
 {
   "name": "cwm-assistant",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "description": "Local Git and workspace assistant for the CWM browser workbench",
   "keywords": [
     "cwm",
