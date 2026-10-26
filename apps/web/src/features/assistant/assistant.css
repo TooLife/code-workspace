@@ -221,6 +221,9 @@
   font-size: 11px;
   line-height: 1.6;
 }
+.assistant-field-note[data-tone="locked"] {
+  color: var(--amber);
+}
 .assistant-field-hint {
   display: flex;
   align-items: center;

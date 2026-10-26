@@ -6,12 +6,32 @@ import os from "node:os";
 import path from "node:path";
 import { runGit } from "../../../packages/runtime/src/git/commands.ts";
 import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
-import { checkedPath } from "./paths.ts";
+import { checkedPath, inside } from "./paths.ts";
 import { StateStore, scopeKey } from "./state.ts";
 import { localWorkspace } from "./workspace-files.ts";
 
 export const requestGrant = (request: FastifyRequest) =>
   (request as unknown as { assistantGrant: AssistantGrant }).assistantGrant;
+
+/**
+ * Copies that live under the working directory and are therefore the ones the page shows as
+ * local. A copy outside it is not counted: changing the directory would not disturb that one.
+ */
+export function mountedWorkspaces(store: StateStore, root: string): number {
+  let base: string;
+  try {
+    base = fs.realpathSync(root);
+  } catch {
+    return 0;
+  }
+  return Object.values(store.state.mounts).filter((mount) => {
+    try {
+      return inside(base, fs.realpathSync(mount.directory));
+    } catch {
+      return false;
+    }
+  }).length;
+}
 export function registerLocalRoutes(
   app: FastifyInstance,
   store: StateStore,
@@ -44,6 +64,9 @@ export function registerLocalRoutes(
       root: store.state.root,
       git: store.state.git,
       tools: store.state.tools,
+      // The page greys out the directory field while any copy still lives under it, so the count
+      // has to describe the saved root rather than whatever the user has typed into the form.
+      mountedWorkspaces: mountedWorkspaces(store, store.state.root),
     };
   });
   app.get("/v1/settings", async () => ({
@@ -63,7 +86,18 @@ export function registerLocalRoutes(
       if (!path.isAbsolute(body.parentFolder) || !fs.statSync(body.parentFolder).isDirectory())
         throw new Error("请选择本机已存在的绝对目录");
       fs.accessSync(body.parentFolder, fs.constants.W_OK);
-      root = fs.realpathSync(body.parentFolder);
+      const next = fs.realpathSync(body.parentFolder);
+      // A copy under the current directory is only meaningful there; moving the directory would
+      // leave it stranded. Refuse rather than move or silently orphan it.
+      const mounted = next === fs.realpathSync(root) ? 0 : mountedWorkspaces(store, root);
+      if (mounted)
+        throw Object.assign(
+          new Error(
+            `当前目录下还有 ${mounted} 个本机副本，请先在 Workspace 页面移除它们，再更换工作目录`,
+          ),
+          { statusCode: 409 },
+        );
+      root = next;
     }
     if (body.git !== undefined) {
       if (body.git !== "git" && !path.isAbsolute(body.git))

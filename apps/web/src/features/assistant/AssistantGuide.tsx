@@ -154,6 +154,10 @@ export function AssistantGuide() {
     };
   }, [state.open, state.status, upgrading, attempt, refreshUpgrade]);
   const configured = Boolean(state.capabilities);
+  const mounted = state.capabilities?.mountedWorkspaces ?? 0;
+  // Copies live under the working directory, so changing it would strand them. The directory is
+  // read-only until they are removed; Git's path has no such coupling and stays editable.
+  const rootLocked = mounted > 0;
   const label = assistantStatusLabel(state.status);
   async function action(fn: () => Promise<unknown>) {
     setBusy(true);
@@ -312,10 +316,12 @@ export function AssistantGuide() {
                   onChange={(event) => setRoot(event.target.value)}
                   placeholder="选择一个用于存放仓库和 Git worktree 的目录"
                   spellCheck={false}
-                  disabled={!configured}
+                  disabled={!configured || rootLocked}
+                  title={rootLocked ? "工作目录下仍有本机副本，移除后才能更换" : undefined}
                 />
                 <button
-                  disabled={!configured || busy}
+                  disabled={!configured || busy || rootLocked}
+                  title={rootLocked ? "工作目录下仍有本机副本，移除后才能更换" : undefined}
                   onClick={() =>
                     action(async () => {
                       const result = await assistantAuthenticated<{ path: string } | undefined>(
@@ -332,7 +338,12 @@ export function AssistantGuide() {
                   选择目录
                 </button>
               </div>
-              {!root && configured ? (
+              {rootLocked ? (
+                <p className="assistant-field-note" data-tone="locked">
+                  工作目录下还有 {mounted} 个本机副本，暂不能更换。请先到 Workspace
+                  页面移除这些本机副本。
+                </p>
+              ) : !root && configured ? (
                 <div className="assistant-field-hint">
                   <span>还没有工作目录。可以先用默认位置：</span>
                   <button

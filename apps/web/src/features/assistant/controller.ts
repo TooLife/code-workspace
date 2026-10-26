@@ -21,6 +21,8 @@ export interface Capabilities {
   git: string;
   device: DeviceIdentity;
   tools: Record<string, string>;
+  /** Copies under the saved working directory; the page locks the directory field while non-zero. */
+  mountedWorkspaces: number;
 }
 interface Snapshot {
   status: AssistantConnectionState;
