@@ -17,7 +17,8 @@ export function removeLocalWorkspace(options: {
   workspaceFile: string;
   backupDirectory: string;
   mounts: Array<{ folder_path: string }>;
-  otherMounts: Array<{ folder_path: string }>;
+  /** `workspaceId` separates another account's copy of this workspace from a different workspace. */
+  otherMounts: Array<{ folder_path: string; workspaceId?: string }>;
   discardChanges: boolean;
 }) {
   const {
@@ -59,17 +60,20 @@ export function removeLocalWorkspace(options: {
   const warnings: string[] = [];
   const isFinderMetadata = (p: string) =>
     path.basename(p) === ".DS_Store" && fs.lstatSync(p).isFile();
-  if (
-    otherMounts.some((m) => {
-      try {
-        const p = fs.realpathSync(m.folder_path);
-        return p === root || inside(root, p);
-      } catch {
-        return false;
-      }
-    })
-  )
-    throw new Error("目录仍被其他 Workspace 挂载，请先解除引用");
+  const blocking = otherMounts.filter((m) => {
+    try {
+      const p = fs.realpathSync(m.folder_path);
+      return p === root || inside(root, p);
+    } catch {
+      return false;
+    }
+  });
+  if (blocking.length)
+    throw new Error(
+      blocking.some((m) => m.workspaceId !== id)
+        ? "目录仍被其他 Workspace 挂载，请先解除引用"
+        : "该目录还被同一 Workspace 在其他账号下的本机副本引用，请先切换到那个账号移除",
+    );
   // No unknown files (including ignored files) are silently discarded.
   const inspect = (directory: string) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {

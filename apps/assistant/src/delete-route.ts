@@ -43,9 +43,12 @@ export function registerDeleteRoute(app: FastifyInstance, store: StateStore, job
               store,
               { ...grant, userId: mount.userId, workbenchId: mount.workbenchId },
               mount.workspaceId,
-            ).folders.map((folder) => ({ folder_path: folder.path }));
+            ).folders.map((folder) => ({
+              folder_path: folder.path,
+              workspaceId: mount.workspaceId,
+            }));
           } catch {
-            return [{ folder_path: mount.directory }];
+            return [{ folder_path: mount.directory, workspaceId: mount.workspaceId }];
           }
         });
       const removalKey = scopeKey(grant.workbenchId, grant.userId, id);
