@@ -5,6 +5,7 @@ import type {
 } from "@code-workspace/contracts";
 import { ASSISTANT_PORT, ASSISTANT_PROTOCOL } from "@code-workspace/contracts";
 import { centralApi } from "../../shared/api/client.ts";
+import { uuid } from "../../shared/lib/uuid.ts";
 
 interface Binding {
   deviceId: string;
@@ -123,7 +124,7 @@ export function initializeAssistant(userId: string) {
   waiters.forEach(({ reject }) => reject(new Error("账号已切换")));
   waiters = [];
   account = userId;
-  browserId = localStorage.getItem("cwm.browser.id") || crypto.randomUUID();
+  browserId = localStorage.getItem("cwm.browser.id") || uuid();
   localStorage.setItem("cwm.browser.id", browserId);
   try {
     binding = JSON.parse(localStorage.getItem(storageKey()) || "null") || undefined;

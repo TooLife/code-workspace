@@ -114,7 +114,7 @@ npm install -g cwm-assistant    # 需要 Node 22.13+（推荐 24 LTS）
 
 - 端口发布绑在 `127.0.0.1` 时无需任何额外配置；
 - **不需要** `host.docker.internal`，中心不会主动拨号助手；
-- 助手接受任何工作台接入，但跨机器访问中心仍须走 HTTPS，否则浏览器侧会被中心判为非法来源。
+- 助手接受任何工作台接入，协议上 http 与 https 都行；跨机器访问的实际限制来自浏览器的安全上下文，见下文。
 
 容器的 `os.networkInterfaces()` 是容器网卡，中心原来靠它判断「是否本机访问」。
 Docker 端口发布后，客户端地址是网关 IP（非回环），所以必须显式声明可信 Host：
@@ -136,15 +136,28 @@ CWM_TRUSTED_HOSTS=127.0.0.1,localhost
 
 ### 需要从别的电脑访问
 
+局域网内直接走 HTTP 即可，不需要证书：
+
 1. 端口改绑到宿主可达地址：`.env` 里 `CWM_BIND_ADDRESS=0.0.0.0`；
-2. 为该地址配置 TLS 反向代理，并把 `CWM_PUBLIC_ORIGIN` 设为 `https://<域名>`；
-3. 把该域名写进 `CWM_TRUSTED_HOSTS`；
+2. 把其它电脑访问时用的地址写进 `CWM_TRUSTED_HOSTS`（只写主机名或 IP，不含端口）；
+3. `CWM_PUBLIC_ORIGIN` 保持 `http://127.0.0.1:46321` 不变——它只决定登录 Cookie 是否加
+   `Secure`，而 HTTP 下加了这个标记浏览器就不会保存；
 4. 助手在各自电脑上单独安装、单独配对，每台电脑需要自己的 Node 24 与 Git 2.38+。
+
+`CWM_TRUSTED_HOSTS` 是为了让中心的 Host 校验放行。未列入的主机名仍返回 403
+（`LOCAL_ONLY`），跨站 `Origin` 仍返回 403（`INVALID_ORIGIN`），这两条边界没有放宽。
+
+**明文 HTTP 的代价**：登录 Cookie 与 API 请求都在网络上明文传输，只能用于可信内网。
+需要加密时再叠加 TLS 反向代理，并把 `CWM_PUBLIC_ORIGIN` 改成 `https://<域名>`。
+
+**浏览器安全上下文**：`http://<局域网 IP>` 不是安全上下文，
+`crypto.randomUUID()` 在这种页面里不存在。前端已统一走
+`apps/web/src/shared/lib/uuid.ts` 的 `uuid()`，它在没有原生实现时用
+`crypto.getRandomValues()` 拼出等价的 UUID v4，因此功能不受影响。
 
 ### 用 UTM 中的 Windows 虚拟机访问
 
-虚拟机里连接助手要求页面是 HTTPS，非回环地址的 HTTP 会被 `workbenchOrigin`
-直接拒绝（`packages/runtime/src/assistant/tokens.ts`），所以必须走 TLS 入口。
+虚拟机与宿主机的网络是隔离的，不能直接访问宿主的局域网地址，需要单独的 TLS 入口。
 以下步骤在 macOS 宿主 + UTM 共享网络上实测可用；guest IP 是 `192.168.64.2`，
 宿主在该网段的地址是 `192.168.64.1`（`ifconfig bridge100` 可确认）。
 

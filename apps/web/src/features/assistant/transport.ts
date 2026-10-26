@@ -1,6 +1,7 @@
 import type { LocalOperationIntent, WorkspaceMount } from "@code-workspace/contracts";
 import { sharedReviewRecord } from "@code-workspace/core";
 import { centralApi } from "../../shared/api/client.ts";
+import { uuid } from "../../shared/lib/uuid.ts";
 import { adoptCacheKey, missingMounts, type AdoptItem } from "./adopt-policy.ts";
 import {
   assistantAccount,
@@ -28,7 +29,7 @@ function adoptAllowed(items: AdoptItem[]) {
   return true;
 }
 
-export async function materialize(workspaceId: string, operationId: string = crypto.randomUUID()) {
+export async function materialize(workspaceId: string, operationId: string = uuid()) {
   await ensureLocalCapability();
   const intent = await centralApi<LocalOperationIntent>(
     `/workspaces/${workspaceId}/materialization-intents`,
@@ -55,7 +56,7 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
     const input = await centralApi<Record<string, unknown>>(`/versions/${audit[1]}/audit-input`);
     const result = await assistantAuthenticated<{ jobId: string }>("/reviews", {
       method: "POST",
-      body: JSON.stringify({ ...body, ...input, id: crypto.randomUUID() }),
+      body: JSON.stringify({ ...body, ...input, id: uuid() }),
     });
     localStorage.setItem(
       auditKey(audit[1]),
@@ -101,8 +102,8 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
         : {
             input,
             workspaceId: edit[1],
-            requestId: crypto.randomUUID(),
-            operationId: crypto.randomUUID(),
+            requestId: uuid(),
+            operationId: uuid(),
             result: null,
           };
     sessionStorage.setItem(key, JSON.stringify(pending));
@@ -148,8 +149,8 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
         ? old
         : {
             input,
-            requestId: crypto.randomUUID(),
-            operationId: crypto.randomUUID(),
+            requestId: uuid(),
+            operationId: uuid(),
             workspaceId: body.sourceWorkspaceId as string | undefined,
           };
     sessionStorage.setItem(key, JSON.stringify(pending));
