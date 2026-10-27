@@ -115,25 +115,30 @@ test("first account, invite registration, per-user settings and workspace creato
   const beaSettings = await call(app, "GET", "/api/settings", undefined, bea);
   assert.equal(beaSettings.json().parentFolder, "");
   assert.notEqual(beaSettings.json().tools.cursor, undefined);
-  for (const [cookie, platform] of [
-    [bea, "feishu"],
-    [ada, "wecom"],
-  ]) {
-    const response = await call(
-      app,
-      "PATCH",
-      "/api/settings/notifications/review",
-      { platform, clear: true },
-      cookie,
-    );
-    assert.equal(response.statusCode, 200, response.body);
-  }
-  assert.equal(
-    (await call(app, "GET", "/api/settings/notifications", undefined, bea)).json().review.platform,
-    "feishu",
+  // Group robots belong to the workbench: a second account sees the same configuration, so
+  // switching accounts never hides a webhook that was already set up.
+  const first = await call(
+    app,
+    "PATCH",
+    "/api/settings/notifications/review",
+    { platform: "feishu", clear: true },
+    bea,
   );
+  assert.equal(first.statusCode, 200, first.body);
   assert.equal(
     (await call(app, "GET", "/api/settings/notifications", undefined, ada)).json().review.platform,
+    "feishu",
+  );
+  const second = await call(
+    app,
+    "PATCH",
+    "/api/settings/notifications/review",
+    { platform: "wecom", clear: true },
+    ada,
+  );
+  assert.equal(second.statusCode, 200, second.body);
+  assert.equal(
+    (await call(app, "GET", "/api/settings/notifications", undefined, bea)).json().review.platform,
     "wecom",
   );
   for (const [method, url] of [

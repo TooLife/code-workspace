@@ -106,3 +106,45 @@ test("clearing removes the stored webhook", async () => {
     assert.equal(cleared.json().review.webhook, "");
   });
 });
+
+test("a channel kept per account before the change is folded into the shared config", async () => {
+  await withApp(async (app, db) => {
+    // Older databases stored channels under each user; the second account saw nothing.
+    db.prepare(
+      "INSERT INTO users(id, username, password_hash, created_at) VALUES ('u1','first','x',?)",
+    ).run(new Date().toISOString());
+    db.prepare(
+      "INSERT INTO user_settings(user_id, key, value_json, updated_at) VALUES ('u1','notifications',?,?)",
+    ).run(
+      JSON.stringify({ review: { platform: "wecom", webhookRef: WECOM, secretRef: "" } }),
+      new Date().toISOString(),
+    );
+    // An existing shared record keeps start-up from consulting the developer's legacy file.
+    db.prepare(
+      "INSERT INTO application_settings(key, value_json, updated_at) VALUES ('notifications','{}',?) ON CONFLICT(key) DO UPDATE SET value_json='{}'",
+    ).run(new Date().toISOString());
+
+    await app.close();
+    const reopened = await buildServer({
+      parent: path.dirname(path.dirname(db.name)),
+      projectRoot: process.cwd(),
+      settingsFile: path.join(path.dirname(path.dirname(db.name)), "settings.json"),
+      auth: false,
+      watch: false,
+    });
+    try {
+      const read = (
+        await reopened.inject({ method: "GET", url: "/api/settings/notifications" })
+      ).json();
+      assert.equal(read.review.configured, true);
+      assert.equal(read.review.webhook, WECOM);
+      const left = reopened.workbench.contexts
+        .current()
+        .db.prepare("SELECT COUNT(*) AS n FROM user_settings WHERE key='notifications'")
+        .get();
+      assert.equal(left.n, 0, "the per-account copy is removed once folded");
+    } finally {
+      await reopened.close();
+    }
+  });
+});

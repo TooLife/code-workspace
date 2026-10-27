@@ -104,24 +104,28 @@ function rewriteLegacyReferences(db: WorkbenchDatabase) {
       }
     }
   };
-  const global = getConfig<StoredNotifications>(db, "notifications");
-  if (global) {
+  const stored = getConfig<StoredNotifications>(db, "notifications");
+  const global = stored || {};
+  if (stored) {
     rewrite(global);
     if (changed) setConfig(db, "notifications", global);
   }
+  // Channels used to be stored per account. Fold any saved account value into the shared one
+  // so signing in as a different account no longer hides a webhook that was set up before.
   const rows = db
     .prepare("SELECT user_id, value_json FROM user_settings WHERE key='notifications'")
-    .all() as Array<{
-    user_id: string;
-    value_json: string;
-  }>;
+    .all() as Array<{ user_id: string; value_json: string }>;
+  let folded = false;
   for (const row of rows) {
-    changed = false;
     const value = JSON.parse(row.value_json) as StoredNotifications;
     rewrite(value);
-    if (changed)
-      db.prepare(
-        "UPDATE user_settings SET value_json=? WHERE user_id=? AND key='notifications'",
-      ).run(JSON.stringify(value), row.user_id);
+    for (const purpose of Object.keys(value)) {
+      if (global[purpose]?.webhookRef || !value[purpose]?.webhookRef) continue;
+      global[purpose] = value[purpose];
+      folded = true;
+    }
   }
+  if (folded) setConfig(db, "notifications", global);
+  // Drop the per-account copies, or a later start would fold a stale channel back in.
+  if (rows.length) db.prepare("DELETE FROM user_settings WHERE key='notifications'").run();
 }

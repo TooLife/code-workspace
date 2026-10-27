@@ -8,7 +8,6 @@ import {
   writeSecret,
   type StoredNotifications,
 } from "../../infrastructure/credential-store.ts";
-import { readUserSetting, writeUserSetting } from "../accounts/service.ts";
 import { releaseSnapshot, snapshotHash } from "../reviews/integrity.ts";
 import { inclusionLabel, uncoveredRequirementLines } from "../reviews/report-format.ts";
 type Channel = { platform: "wecom" | "feishu"; webhook: string; secret: string };
@@ -69,20 +68,12 @@ async function deliver(c: Channel, content: string): Promise<{ state: string; me
   }
 }
 export function registerNotifications(app: FastifyInstance, contexts: WorkbenchContextManager) {
-  const userOf = (request: object) => (request as { userId?: string }).userId;
-  const stored = (userId?: string) => {
-    const db = contexts.current().db;
-    // A workbench carried over from an earlier release keeps its channels in the shared
-    // config, so a signed-in user must still see and keep them until they save their own.
-    return (
-      (userId ? readUserSetting<StoredNotifications>(db, userId, "notifications") : undefined) ||
-      getConfig<StoredNotifications>(db, "notifications") ||
-      {}
-    );
-  };
-  const load = (userId?: string) =>
+  // Group robots belong to the workbench, not one account: the same chat receives every
+  // notification, so a second account must not start from an empty configuration.
+  const stored = () => getConfig<StoredNotifications>(contexts.current().db, "notifications") || {};
+  const load = () =>
     Object.fromEntries(
-      Object.entries(stored(userId)).map(([key, c]) => [
+      Object.entries(stored()).map(([key, c]) => [
         key,
         {
           platform: c.platform,
@@ -92,9 +83,9 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
       ]),
     ) as Record<string, Channel>;
   // The webhook is returned in full so the settings page can show and edit it directly.
-  const publicConfig = (userId?: string) =>
+  const publicConfig = () =>
     Object.fromEntries(
-      Object.entries(stored(userId)).map(([key, c]) => [
+      Object.entries(stored()).map(([key, c]) => [
         key,
         {
           platform: c.platform,
@@ -106,10 +97,8 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
         },
       ]),
     );
-  const save = (userId: string | undefined, value: StoredNotifications) => {
-    const db = contexts.forWrite().db;
-    if (userId) writeUserSetting(db, userId, "notifications", value);
-    else setConfig(db, "notifications", value);
+  const save = (value: StoredNotifications) => {
+    setConfig(contexts.forWrite().db, "notifications", value);
   };
   const ensure = () => {
     const { db } = contexts.forWrite();
@@ -118,17 +107,16 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
     );
     return db;
   };
-  app.get("/api/settings/notifications", async (request, reply) => {
+  app.get("/api/settings/notifications", async (_request, reply) => {
     reply.header("Cache-Control", "no-store");
-    return publicConfig(userOf(request));
+    return publicConfig();
   });
   app.patch("/api/settings/notifications/:purpose", async (request, reply) => {
     try {
-      const userId = userOf(request);
       const { purpose } = request.params as { purpose: string };
       if (!["review", "plan"].includes(purpose)) throw new Error("功能无效");
       const body = request.body as Partial<Channel> & { clear?: boolean };
-      const all = load(userId),
+      const all = load(),
         old = all[purpose] || {
           platform: (body.platform || "wecom") as Channel["platform"],
           webhook: "",
@@ -154,7 +142,7 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
       };
       if (next.webhook) valid(next);
       all[purpose] = next;
-      const config = stored(userId),
+      const config = stored(),
         previous = config[purpose] || { platform: next.platform };
       config[purpose] = {
         platform: next.platform,
@@ -171,8 +159,8 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
               ? writeSecret(next.secret)
               : "",
       };
-      save(userId, config);
-      return publicConfig(userId);
+      save(config);
+      return publicConfig();
     } catch (error) {
       return reply.code(400).send({
         error:
@@ -183,7 +171,7 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
   app.post("/api/settings/notifications/:purpose/test", async (request, reply) => {
     const { purpose } = request.params as { purpose: string };
     if (!["review", "plan"].includes(purpose)) return reply.code(400).send({ error: "功能无效" });
-    const c = load(userOf(request))[purpose];
+    const c = load()[purpose];
     if (!c?.webhook) return reply.code(400).send({ error: "请先保存 Webhook" });
     const db = ensure(),
       id = randomUUID(),
@@ -208,13 +196,13 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
     );
     return result;
   });
-  function preview(id: string, userId?: string) {
+  function preview(id: string) {
     const db = ensure();
     const run = db.prepare("SELECT * FROM audit_runs WHERE id=?").get(id) as any;
     if (!run) throw new Error("报告不存在");
     const snapshot = JSON.parse(run.snapshot_json);
     if (snapshot.type !== "release-integrity") throw new Error("请先生成发布完整性报告");
-    const c = load(userId).review;
+    const c = load().review;
     if (!c?.webhook) throw new Error("请先配置版本审查 Webhook");
     const current = releaseSnapshot(db, run.version_id);
     const stale = snapshotHash(snapshot.input) !== snapshotHash(current);
@@ -301,7 +289,7 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
   }
   app.get("/api/audit-reports/:id/notification-preview", async (request, reply) => {
     try {
-      return preview((request.params as { id: string }).id, userOf(request));
+      return preview((request.params as { id: string }).id);
     } catch (error) {
       return reply.code(409).send({ error: error instanceof Error ? error.message : "无法预览" });
     }
@@ -309,9 +297,8 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
   app.post("/api/audit-reports/:id/notify", async (request, reply) => {
     const { id } = request.params as { id: string },
       body = request.body as { token?: string; confirmRepeat?: boolean; confirmStale?: boolean };
-    const userId = userOf(request);
     try {
-      const draft = preview(id, userId);
+      const draft = preview(id);
       if (body?.token !== draft.token) throw new Error("报告或配置变化，请重新预览");
       if (draft.stale && !body.confirmStale) throw new Error("请明确确认发送过期报告");
       if (draft.previous === "pending")
@@ -330,7 +317,7 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
         "正在发送",
         new Date().toISOString(),
       );
-      const result = await deliver(load(userId).review, draft.content);
+      const result = await deliver(load().review, draft.content);
       db.prepare("UPDATE notification_deliveries SET state=?,message=? WHERE id=?").run(
         result.state,
         result.message,
