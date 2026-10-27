@@ -301,11 +301,9 @@ Invoke-WebRequest -UseBasicParsing -Uri https://192.168.64.1:46326/api/health
 
 ## 已知限制
 
-- **通知 Webhook 凭证在本镜像中不可用。** `credential-store.ts` 在 Linux 上走
-  secret-service，容器内没有 DBus 会话，保存会失败并返回
-  「保存失败：请检查平台与官方 Webhook 地址」。这是既有行为，容器放大了它：
-  macOS 钥匙串和 Windows 凭据管理器都不存在。启用通知前需要改动凭证存储方案
-  （环境变量、Docker secret，或加密后入库）。
+- **通知 Webhook 明文保存在工作台数据库。** 早期版本把凭证放进系统钥匙串，
+  容器内没有 DBus 会话导致保存必定失败，现已改为直接写入数据库。代价是 Webhook
+  会出现在 `backups/` 的数据库备份里，备份文件需要按含敏感信息对待。
 - **仓库挂载与 Git 不在此容器内。** 中心不读写宿主机仓库路径；
   克隆、worktree、打开 IDE、读取 Agent 会话全部由 Workspace 助手在宿主机执行。
   中心的 `/api/workspaces/.../commits` 等端点已改为返回

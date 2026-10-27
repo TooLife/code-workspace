@@ -191,7 +191,7 @@ CWM_IMAGE_TAG=commit-abc1234 docker compose up -d
 
 ### 已知限制
 
-- **通知 Webhook 凭证不可用。** 凭证存储走 secret-service，容器内没有 DBus 会话，保存会报「保存失败：请检查平台与官方 Webhook 地址」。启用通知需要先改凭证存储方案（环境变量、Docker secret 或加密入库）。
+- **通知 Webhook 明文保存在工作台数据库。** 早期版本把凭证放进系统钥匙串，容器内没有 DBus 会话，保存必定失败；现已改为直接写入数据库。代价是 Webhook 会出现在 `backups/` 的备份里，备份文件要按含敏感信息对待。
 - **仓库挂载与 Git 不在容器内。** 克隆、worktree、打开 IDE、读取 Agent 会话全部由助手在宿主机执行；中心的 `/api/workspaces/.../commits` 等端点返回 `409 ASSISTANT_REQUIRED`。镜像里刻意没有 `git` 可执行文件。
 - **`npm ci` 需要网络。** 预编译产物走下载，无需编译器，但离线环境要预热构建缓存。
 - **更新是手动的。** 需要自动更新可加 watchtower，但要先确认能接受任务执行中被重启。
