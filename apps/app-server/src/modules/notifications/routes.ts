@@ -72,10 +72,12 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
   const userOf = (request: object) => (request as { userId?: string }).userId;
   const stored = (userId?: string) => {
     const db = contexts.current().db;
+    // A workbench carried over from an earlier release keeps its channels in the shared
+    // config, so a signed-in user must still see and keep them until they save their own.
     return (
-      (userId
-        ? readUserSetting<StoredNotifications>(db, userId, "notifications")
-        : getConfig<StoredNotifications>(db, "notifications")) || {}
+      (userId ? readUserSetting<StoredNotifications>(db, userId, "notifications") : undefined) ||
+      getConfig<StoredNotifications>(db, "notifications") ||
+      {}
     );
   };
   const load = (userId?: string) =>
@@ -89,12 +91,15 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
         },
       ]),
     ) as Record<string, Channel>;
+  // The webhook is returned in full so the settings page can show and edit it directly.
   const publicConfig = (userId?: string) =>
     Object.fromEntries(
       Object.entries(stored(userId)).map(([key, c]) => [
         key,
         {
           platform: c.platform,
+          webhook: readSecret(c.webhookRef),
+          secret: readSecret(c.secretRef),
           configured: Boolean(c.webhookRef),
           hasSecret: Boolean(c.secretRef),
           credentialStorage: credentialStorage(),
@@ -168,10 +173,11 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
       };
       save(userId, config);
       return publicConfig(userId);
-    } catch {
-      return reply
-        .code(400)
-        .send({ error: "保存失败：请检查平台与官方 Webhook 地址；切换平台需重新填写地址" });
+    } catch (error) {
+      return reply.code(400).send({
+        error:
+          "保存失败：" + (error instanceof Error ? error.message : "请检查平台与官方 Webhook 地址"),
+      });
     }
   });
   app.post("/api/settings/notifications/:purpose/test", async (request, reply) => {

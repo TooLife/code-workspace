@@ -35,7 +35,7 @@ export function NotificationSettingsPanel() {
         <SettingsSymbol name="bell" />
         <div>
           <h2>通知配置</h2>
-          <p>按功能设置群机器人，凭证仅保存在本机</p>
+          <p>按功能设置群机器人，Webhook 明文保存在工作台数据库</p>
         </div>
       </div>
       <div className="settings-fields">
@@ -50,13 +50,25 @@ export function NotificationFeature({ purpose, title }: { purpose: string; title
   const available = true;
   const client = useQueryClient();
   const config = useApiQuery<
-    Record<string, { platform: string; configured: boolean; hasSecret: boolean }>
+    Record<
+      string,
+      {
+        platform: string;
+        webhook?: string;
+        secret?: string;
+        configured: boolean;
+        hasSecret: boolean;
+      }
+    >
   >(["notifications"], "/settings/notifications", available);
   const [platform, setPlatform] = useState("");
   const [webhook, setWebhook] = useState("");
   const [secret, setSecret] = useState("");
   const [clear, setClear] = useState(false);
   const current = config.data?.[purpose];
+  // The saved webhook is shown in full, so an unchanged field is a no-op rather than a wipe.
+  const shownWebhook = current?.webhook ?? "";
+  const webhookEdited = webhook !== "" && webhook !== shownWebhook;
   const test = useMutation({
     mutationFn: () =>
       api<{ state: string; message: string }>("/settings/notifications/" + purpose + "/test", {
@@ -70,7 +82,7 @@ export function NotificationFeature({ purpose, title }: { purpose: string; title
         method: "PATCH",
         body: JSON.stringify({
           platform: platform || current?.platform || "wecom",
-          webhook,
+          webhook: webhookEdited ? webhook : "",
           secret,
           clear,
         }),
@@ -85,7 +97,7 @@ export function NotificationFeature({ purpose, title }: { purpose: string; title
     },
   });
   const busy = !available || save.isPending || test.isPending,
-    dirty = Boolean(platform || webhook || secret || clear);
+    dirty = Boolean(platform || webhookEdited || secret || clear);
   return (
     <section className="notification-feature">
       <div className="notification-feature-heading">
@@ -113,28 +125,32 @@ export function NotificationFeature({ purpose, title }: { purpose: string; title
         <label>
           Webhook
           <input
-            type="password"
-            autoComplete="new-password"
-            value={webhook}
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            value={webhook || shownWebhook}
             disabled={busy}
-            onChange={(e) => setWebhook(e.target.value)}
-            placeholder={current?.configured ? "已配置，留空保留" : "输入群机器人 Webhook"}
+            onChange={(e) => {
+              setWebhook(e.target.value);
+              test.reset();
+            }}
+            placeholder="输入群机器人 Webhook"
           />
         </label>
         {(platform || current?.platform) === "feishu" && (
           <label className="settings-field-wide">
             签名密钥
             <input
-              type="password"
-              autoComplete="new-password"
-              value={secret}
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={secret || current?.secret || ""}
               disabled={busy}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder={
-                current?.hasSecret
-                  ? "已配置，留空保留；更换 Webhook 请重新填写"
-                  : "可选，启用签名校验时填写"
-              }
+              onChange={(e) => {
+                setSecret(e.target.value);
+                test.reset();
+              }}
+              placeholder="可选，启用签名校验时填写"
             />
           </label>
         )}

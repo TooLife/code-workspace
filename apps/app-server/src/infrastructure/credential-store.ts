@@ -1,6 +1,5 @@
 import { Entry } from "@napi-rs/keyring";
-import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,19 +9,18 @@ const service = "com.code-workspace-manager.credentials";
 function nativeEntry(ref: string) {
   return new Entry(service, ref, { linux: { store: "secret-service" } });
 }
-export const credentialStorage = () =>
-  process.platform === "darwin"
-    ? "macos-keychain"
-    : process.platform === "win32"
-      ? "windows-credential-manager"
-      : "linux-secret-service";
-function supported() {}
-export function readSecret(ref?: string): string {
-  if (!ref) return "";
-  supported();
-  if (!/^[a-f0-9-]{36}$/.test(ref)) throw new Error("凭证引用无效");
-  if (process.platform !== "darwin") return nativeEntry(ref).getPassword() || "";
+/**
+ * Webhooks are stored in the workbench database. The system keychain cannot be used: a
+ * container has no DBus session, and Linux secret-service rejects every write, which made
+ * saving fail outright. `workbench-database` is reported to the settings page as-is.
+ */
+export const credentialStorage = () => "workbench-database";
+/** A reference written by an earlier release that kept secrets in the OS credential store. */
+const legacyRef = (ref: string) =>
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(ref);
+function readLegacy(ref: string): string {
   try {
+    if (process.platform !== "darwin") return nativeEntry(ref).getPassword() || "";
     return Buffer.from(
       execFileSync("/usr/bin/security", ["find-generic-password", "-s", service, "-a", ref, "-w"], {
         encoding: "utf8",
@@ -32,30 +30,16 @@ export function readSecret(ref?: string): string {
       "base64",
     ).toString("utf8");
   } catch {
-    throw new Error("无法读取系统钥匙串，请解锁登录钥匙串并允许访问");
+    // Unreadable outside its original machine; the user is asked to enter the webhook again.
+    return "";
   }
 }
+export function readSecret(ref?: string): string {
+  if (!ref) return "";
+  return legacyRef(ref) ? readLegacy(ref) : ref;
+}
 export function writeSecret(value: string): string {
-  if (!value) return "";
-  supported();
-  const ref = randomUUID(),
-    encoded = Buffer.from(value, "utf8").toString("base64");
-  if (process.platform !== "darwin") {
-    const entry = nativeEntry(ref);
-    entry.setPassword(value);
-    if (entry.getPassword() !== value) throw new Error("系统凭证库写入失败");
-    return ref;
-  }
-  // Feed the credential through stdin, never shell arguments, logs, or environment variables.
-  const result = spawnSync("/usr/bin/security", ["-i"], {
-    input: `add-generic-password -s ${service} -a ${ref} -w ${encoded}\n`,
-    encoding: "utf8",
-    timeout: 15000,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  if (result.error || result.status !== 0) throw new Error("系统钥匙串写入失败，原配置保持不变");
-  if (readSecret(ref) !== value) throw new Error("钥匙串凭证保存未确认，原配置保持不变");
-  return ref;
+  return value;
 }
 export type StoredChannel = {
   platform: "wecom" | "feishu";
@@ -63,6 +47,7 @@ export type StoredChannel = {
   secretRef?: string;
 };
 export type StoredNotifications = Record<string, StoredChannel>;
+/** Rewrite legacy keychain references as plain values so every platform reads them the same. */
 export function migrateCredentials(db: WorkbenchDatabase) {
   const directory = path.join(os.homedir(), ".code-workspace-manager");
   for (const kind of ["notifications"] as const) {
@@ -72,10 +57,14 @@ export function migrateCredentials(db: WorkbenchDatabase) {
       const value: StoredNotifications = {};
       for (const purpose of ["review", "plan"]) {
         const channel = old?.[purpose];
+        // Keep the original reference when the keychain is unavailable here, rather than
+        // recording an empty channel that looks unconfigured.
+        const webhook = channel?.webhook || channel?.webhookRef;
+        const secret = channel?.secret || channel?.secretRef;
         value[purpose] = {
           platform: channel?.platform || "wecom",
-          webhookRef: channel?.webhook ? writeSecret(channel.webhook) : channel?.webhookRef || "",
-          secretRef: channel?.secret ? writeSecret(channel.secret) : channel?.secretRef || "",
+          webhookRef: readSecret(webhook) || webhook || "",
+          secretRef: readSecret(secret) || secret || "",
         };
       }
       setConfig(db, kind, value);
@@ -86,11 +75,53 @@ export function migrateCredentials(db: WorkbenchDatabase) {
         const stored = getConfig(db, kind);
         atomicConfigFile(file + ".migrated-backup.json", {
           configuration: stored,
-          credentialStorage: "macos-keychain",
           database: db.name,
         });
-        atomicConfigFile(file, { migratedTo: db.name, credentialStorage: "macos-keychain" });
+        atomicConfigFile(file, { migratedTo: db.name });
       }
     }
+  }
+  rewriteLegacyReferences(db);
+}
+/** Legacy references survived a database carried over from an earlier release. */
+function rewriteLegacyReferences(db: WorkbenchDatabase) {
+  const update = (key: "webhookRef" | "secretRef", channel: StoredChannel) => {
+    const ref = channel[key];
+    if (!ref || !legacyRef(ref)) return channel;
+    const value = readSecret(ref);
+    // On a machine without the original keychain the value cannot be recovered. Keep the
+    // reference so the settings page still shows it as configured, and running where the
+    // keychain exists can migrate it later.
+    return value ? { ...channel, [key]: value } : channel;
+  };
+  let changed = false;
+  const rewrite = (value: StoredNotifications) => {
+    for (const purpose of Object.keys(value)) {
+      const next = update("webhookRef", update("secretRef", value[purpose]));
+      if (next !== value[purpose]) {
+        value[purpose] = next;
+        changed = true;
+      }
+    }
+  };
+  const global = getConfig<StoredNotifications>(db, "notifications");
+  if (global) {
+    rewrite(global);
+    if (changed) setConfig(db, "notifications", global);
+  }
+  const rows = db
+    .prepare("SELECT user_id, value_json FROM user_settings WHERE key='notifications'")
+    .all() as Array<{
+    user_id: string;
+    value_json: string;
+  }>;
+  for (const row of rows) {
+    changed = false;
+    const value = JSON.parse(row.value_json) as StoredNotifications;
+    rewrite(value);
+    if (changed)
+      db.prepare(
+        "UPDATE user_settings SET value_json=? WHERE user_id=? AND key='notifications'",
+      ).run(JSON.stringify(value), row.user_id);
   }
 }
