@@ -292,6 +292,11 @@ export function openDatabase(dataDirectory: string): WorkbenchDatabase {
   return db;
 }
 
+/** Only the dated daily snapshots rotate. Pre-change safety copies (`before-migration-*`,
+ * `before-upgrade-*`, `manual-*`) are the backups an upgrade depends on, and sorting by name
+ * put them ahead of the daily ones, so they were deleted first. */
+const DAILY_BACKUP = /^workbench-\d{4}-\d{2}-\d{2}\.sqlite$/;
+
 export async function backupDatabase(db: WorkbenchDatabase, dataDirectory: string): Promise<void> {
   const backupDirectory = path.join(dataDirectory, "backups");
   fs.mkdirSync(backupDirectory, { recursive: true });
@@ -300,7 +305,7 @@ export async function backupDatabase(db: WorkbenchDatabase, dataDirectory: strin
   if (!fs.existsSync(destination)) await db.backup(destination);
   const backups = fs
     .readdirSync(backupDirectory)
-    .filter((name) => name.endsWith(".sqlite"))
+    .filter((name) => DAILY_BACKUP.test(name))
     .sort()
     .reverse();
   backups.slice(7).forEach((name) => fs.rmSync(path.join(backupDirectory, name), { force: true }));
