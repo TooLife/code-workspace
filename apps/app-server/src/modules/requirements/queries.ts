@@ -89,6 +89,7 @@ export function requirementDetail(
   return {
     id: requirement.id,
     archivedAt: archiveState(db, "requirements", id),
+    cancelledAt: requirement.cancelled_at ?? null,
     key: requirement.key,
     title: requirement.title,
     contentMd: requirement.content_md,
@@ -114,14 +115,6 @@ export function requirementDetail(
     workspaces,
     workspace: workspaces[0] ?? null,
   };
-}
-
-export function publishedRequirementVersion(db: WorkbenchDatabase, id: string) {
-  return db
-    .prepare(
-      "SELECT v.name FROM version_requirements vr JOIN versions v ON v.id = vr.version_id WHERE vr.requirement_id = ? AND v.published_at IS NOT NULL",
-    )
-    .get(id) as { name: string } | undefined;
 }
 
 export function busyRequirementJob(db: WorkbenchDatabase, id: string) {

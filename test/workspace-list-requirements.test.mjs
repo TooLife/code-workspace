@@ -62,14 +62,19 @@ test("Workspace list exposes live requirement labels and supports searching them
   });
   assert.equal((await list()).find((w) => w.id === firstId).requirementTitle, "更新的需求标题");
   assert.equal((await list("?q=" + encodeURIComponent("独特需求标题"))).length, 0);
-  const removed = await app.inject({
+  const cancelled = await app.inject({
     method: "DELETE",
     url: "/api/requirements/" + requirement.id,
     payload: { confirmation: "#34100" },
   });
-  assert.equal(removed.statusCode, 200);
-  const cleared = (await list()).find((w) => w.id === firstId);
-  assert.equal(cleared.requirementId, null);
-  assert.equal(cleared.requirementKey, null);
-  assert.equal(cleared.requirementTitle, null);
+  assert.equal(cancelled.statusCode, 200);
+  assert.equal(cancelled.json().cancelled, true);
+  const archived = (await list("?includeArchived=true")).find((w) => w.id === firstId);
+  assert.equal(archived.requirementId, requirement.id);
+  assert.ok(archived.archivedAt, "the Workspace is archived together with its requirement");
+  assert.equal(
+    (await list()).some((w) => w.id === firstId),
+    false,
+    "cancelled Workspaces leave the default list",
+  );
 });

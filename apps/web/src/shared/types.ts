@@ -64,6 +64,7 @@ export type RequirementWorkspaceLink = {
 
 export type Requirement = {
   archivedAt?: string | null;
+  cancelledAt?: string | null;
   versions?: Array<{
     id: string;
     name: string;

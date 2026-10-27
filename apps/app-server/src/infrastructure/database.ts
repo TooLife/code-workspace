@@ -181,6 +181,22 @@ const MIGRATIONS: Array<string | ((db: Database.Database) => void)> = [
     PRIMARY KEY (user_id, key)
   );
   ALTER TABLE workspaces ADD COLUMN created_by TEXT REFERENCES users(id);`,
+  // Cancelling a requirement keeps every row and its Workspaces; the requirement just leaves
+  // the working lists and becomes read-only, so the record can be restored later.
+  `ALTER TABLE requirements ADD COLUMN cancelled_at TEXT;
+    DROP VIEW IF EXISTS archived_workspaces;
+    DROP VIEW IF EXISTS archived_requirements;
+    CREATE VIEW archived_requirements AS
+      SELECT r.id,
+        CASE WHEN r.cancelled_at IS NOT NULL THEN r.cancelled_at ELSE MAX(v.archived_at) END AS archived_at
+      FROM requirements r
+      LEFT JOIN version_requirements vr ON vr.requirement_id = r.id
+      LEFT JOIN versions v ON v.id = vr.version_id
+      GROUP BY r.id
+      HAVING r.cancelled_at IS NOT NULL
+        OR (COUNT(vr.version_id) > 0 AND COUNT(vr.version_id) = COUNT(v.archived_at));
+    CREATE VIEW archived_workspaces AS
+      SELECT w.id, ar.archived_at FROM workspaces w JOIN archived_requirements ar ON ar.id = w.requirement_id;`,
 ];
 
 function dropRequirementWorkspaceUnique(db: Database.Database) {

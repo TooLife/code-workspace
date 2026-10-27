@@ -47,18 +47,19 @@ test("workspace open popover includes Cursor Agent", () => {
   assert.doesNotMatch(runtime, /"cursor-agent": "cursor-agent"/);
 });
 
-test("requirement detail exposes a confirmation delete dialog", () => {
+test("requirement detail exposes a confirmation cancel dialog", () => {
   const source = compact(
     web(
       "features/requirements/RequirementDetail.tsx",
-      "features/requirements/DeleteRequirementDialog.tsx",
+      "features/requirements/CancelRequirementDialog.tsx",
     ),
   );
-  assert.match(source, /function DeleteRequirementDialog/);
-  assert.match(source, /<DeleteRequirementDialog requirement=\{data\}\s*\/>/);
+  assert.match(source, /function CancelRequirementDialog/);
+  assert.match(source, /<CancelRequirementDialog requirement=\{data\}\s*\/>/);
   assert.match(source, /method: "DELETE", body: JSON.stringify\(\{ confirmation \}\)/);
   assert.match(source, /navigate\("\/requirements", \{ replace: true \}\)/);
-  assert.match(source, /已发布批次 \{published.name\} 不能删除需求/);
+  assert.match(source, /将需求 \{requirement.key\} 及其关联 Workspace 移入归档中心/);
+  assert.match(source, /状态变为「需求取消」/);
 });
 
 test("repository card git address truncates inside the card", () => {

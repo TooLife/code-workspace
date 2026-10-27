@@ -8,12 +8,7 @@ import { requestUserId } from "../accounts/access-policy.ts";
 import { viewerParent } from "../accounts/service.ts";
 import { requirementVersions } from "../releases/queries.ts";
 import { validGitRef } from "../repositories/validation.ts";
-import {
-  attachRequirementWorkspaces,
-  busyRequirementJob,
-  publishedRequirementVersion,
-  requirementDetail,
-} from "./queries.ts";
+import { attachRequirementWorkspaces, busyRequirementJob, requirementDetail } from "./queries.ts";
 export function registerRequirementCrudRoutes(
   app: FastifyInstance,
   contexts: WorkbenchContextManager,
@@ -240,27 +235,55 @@ export function registerRequirementCrudRoutes(
     return requirementDetail(db, id, root);
   });
 
+  // Cancelling archives the requirement and its Workspaces without deleting anything, so the
+  // record stays restorable from the archive center.
   app.delete("/api/requirements/:id", async (request, reply) => {
     const { db } = contexts.forWrite();
     const { id } = request.params as { id: string };
-    const requirement = db.prepare("SELECT id, key FROM requirements WHERE id = ?").get(id) as
-      { id: string; key: string } | undefined;
+    const requirement = db
+      .prepare("SELECT id, key, cancelled_at FROM requirements WHERE id = ?")
+      .get(id) as { id: string; key: string; cancelled_at: string | null } | undefined;
     if (!requirement) return reply.code(404).send({ error: "需求不存在" });
     if ((request.body as { confirmation?: string } | null)?.confirmation !== requirement.key) {
-      return reply.code(400).send({ error: "请输入完整需求编号确认删除" });
+      return reply.code(400).send({ error: "请输入完整需求编号确认取消" });
     }
-    const published = publishedRequirementVersion(db, id);
-    if (published)
-      return reply.code(409).send({ error: "已发布批次 " + published.name + " 不能删除需求" });
+    if (requirement.cancelled_at)
+      return reply.code(409).send({ error: "需求已取消，可在归档中心恢复" });
     if (busyRequirementJob(db, id))
-      return reply.code(409).send({ error: "请等待后台任务结束后再删除" });
-    const localWorkspace = db
-      .prepare("SELECT id FROM workspaces WHERE requirement_id = ?")
-      .get(id) as { id: string } | undefined;
-    db.transaction(() => {
-      db.prepare("UPDATE workspaces SET requirement_id = NULL WHERE requirement_id = ?").run(id);
-      db.prepare("DELETE FROM requirements WHERE id = ?").run(id);
-    })();
-    return { deleted: true, workspaceRetained: Boolean(localWorkspace) };
+      return reply.code(409).send({ error: "请等待后台任务结束后再取消需求" });
+    const cancelledAt = now();
+    db.prepare("UPDATE requirements SET cancelled_at = ?, updated_at = ? WHERE id = ?").run(
+      cancelledAt,
+      cancelledAt,
+      id,
+    );
+    return { cancelled: true, cancelledAt };
+  });
+
+  app.post("/api/requirements/:id/restore", async (request, reply) => {
+    const { db } = contexts.forWrite();
+    const { id } = request.params as { id: string };
+    const requirement = db
+      .prepare("SELECT id, cancelled_at FROM requirements WHERE id = ?")
+      .get(id) as { id: string; cancelled_at: string | null } | undefined;
+    if (!requirement) return reply.code(404).send({ error: "需求不存在" });
+    if (!requirement.cancelled_at) return reply.code(409).send({ error: "需求未取消，无需恢复" });
+    // Clearing the flag would still leave the requirement archived while every version it
+    // belongs to stays archived, so ask for that restore first.
+    const openVersions = db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+          SUM(CASE WHEN v.archived_at IS NULL THEN 1 ELSE 0 END) AS open
+        FROM version_requirements vr JOIN versions v ON v.id = vr.version_id
+        WHERE vr.requirement_id = ?`,
+      )
+      .get(id) as { total: number; open: number | null };
+    if (openVersions.total > 0 && !openVersions.open)
+      return reply.code(409).send({ error: "需求所属版本已归档，请先在归档中心恢复该版本" });
+    db.prepare("UPDATE requirements SET cancelled_at = NULL, updated_at = ? WHERE id = ?").run(
+      now(),
+      id,
+    );
+    return { restored: true };
   });
 }

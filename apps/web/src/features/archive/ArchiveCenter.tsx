@@ -8,6 +8,7 @@ import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
 import { ReleaseDateField } from "../releases/ReleasePlanning";
 import { ArchiveVersionDialog } from "./ArchiveVersionDialog.tsx";
+import { RestoreRequirementButton } from "./RestoreRequirementButton.tsx";
 export type ArchiveRequirement = {
   id: string;
   key: string;
@@ -17,6 +18,7 @@ export type ArchiveRequirement = {
   workspaces?: Array<{ id: string; slug: string }>;
   releaseDate: string | null;
   archivedAt: string;
+  cancelledAt?: string | null;
   versions: Array<{ id: string; name: string; releaseDate?: string | null }>;
   repositories: Array<{ id: string; alias: string }>;
 };
@@ -223,6 +225,7 @@ export function ArchiveCenter() {
                       <Link className="archive-requirement-title" to={"/requirements/" + r.id}>
                         <b>{r.key}</b>
                         <strong>{r.title}</strong>
+                        {r.cancelledAt && <span className="archive-label">需求取消</span>}
                         <Icon name="arrow" />
                       </Link>
                       <div className="archive-requirement-meta">
@@ -247,6 +250,7 @@ export function ArchiveCenter() {
                           </Link>
                         ))}
                       </div>
+                      <RestoreRequirementButton requirement={r} />
                     </article>
                   ))}
               </div>

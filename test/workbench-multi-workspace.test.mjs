@@ -75,13 +75,14 @@ test("one requirement can link several workspaces, and a workspace stays with on
       payload: { workspaceId: local.id },
     });
     assert.equal(stolen.statusCode, 409);
-    const removed = await app.inject({
+    // Cancelling archives the requirement and its Workspaces; nothing is deleted or unbound.
+    const cancelled = await app.inject({
       method: "DELETE",
       url: "/api/requirements/" + req.id,
       payload: { confirmation: "REQ-MULTI" },
     });
-    assert.equal(removed.statusCode, 200, removed.body);
-    assert.equal(removed.json().workspaceRetained, true);
+    assert.equal(cancelled.statusCode, 200, cancelled.body);
+    assert.equal(cancelled.json().cancelled, true);
     assert.equal(
       (await app.inject({ method: "GET", url: "/api/workspaces/" + first.json().workspace.id }))
         .statusCode,
@@ -90,7 +91,13 @@ test("one requirement can link several workspaces, and a workspace stays with on
     assert.equal(
       (await app.inject({ method: "GET", url: "/api/workspaces/" + local.id })).json()
         .requirementId,
-      null,
+      req.id,
+    );
+    const visible = (await app.inject({ method: "GET", url: "/api/workspaces" })).json();
+    assert.equal(
+      visible.some((item) => item.id === local.id),
+      false,
+      "cancelled Workspaces leave the working list",
     );
     assert.deepEqual(app.workbench.contexts.current().db.pragma("foreign_key_check"), []);
   } finally {

@@ -86,6 +86,7 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
     const pathname = request.url.split("?")[0];
     if (
       /^\/api\/versions\/[^/]+\/(archive|restore)$/.test(pathname) ||
+      /^\/api\/requirements\/[^/]+\/restore$/.test(pathname) ||
       pathname === "/api/launches"
     )
       return;
@@ -161,7 +162,7 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
     const requirements = (
       db
         .prepare(
-          `SELECT r.id, r.key, r.title, ar.archived_at AS archivedAt,
+          `SELECT r.id, r.key, r.title, ar.archived_at AS archivedAt, r.cancelled_at AS cancelledAt,
       (SELECT MAX(v.release_date) FROM version_requirements vr JOIN versions v ON v.id = vr.version_id WHERE vr.requirement_id = r.id) AS releaseDate
       FROM archived_requirements ar JOIN requirements r ON r.id = ar.id
       ORDER BY releaseDate IS NULL, releaseDate DESC, r.key`,

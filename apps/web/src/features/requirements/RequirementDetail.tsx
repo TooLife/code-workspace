@@ -7,7 +7,7 @@ import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
 import { ArchivedNotice } from "../archive/ArchivedNotice.tsx";
 import { AssociateWorkspaceDialog } from "./AssociateWorkspaceDialog.tsx";
-import { DeleteRequirementDialog } from "./DeleteRequirementDialog.tsx";
+import { CancelRequirementDialog } from "./CancelRequirementDialog.tsx";
 import { RequirementNumberDialog } from "./RequirementNumberDialog.tsx";
 import { RequirementWorkspacePanel } from "./RequirementWorkspacePanel.tsx";
 export function RequirementDetail({ id }: { id: string }) {
@@ -17,7 +17,7 @@ export function RequirementDetail({ id }: { id: string }) {
   if (!data) return <div className="skeleton detail" />;
   return (
     <section className="enter unified-detail requirement-detail requirement-focused">
-      <ArchivedNotice archivedAt={data.archivedAt} />
+      <ArchivedNotice archivedAt={data.archivedAt} cancelledAt={data.cancelledAt} />
       <div className="workspace-breadcrumb">
         <Link to="/requirements">需求</Link>
         <span>/</span>
@@ -58,7 +58,7 @@ export function RequirementDetail({ id }: { id: string }) {
         {!data.archivedAt && (
           <div className="workspace-actions">
             <AssociateWorkspaceDialog requirement={data} onCreated={setJobId} />
-            <DeleteRequirementDialog requirement={data} />
+            <CancelRequirementDialog requirement={data} />
           </div>
         )}
       </div>

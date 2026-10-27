@@ -336,6 +336,20 @@
   background: none;
   color: #929fb1;
 }
+.archive-restore {
+  margin-top: 12px;
+  padding: 5px 12px;
+  font-size: 11px;
+  color: #4c6d9c;
+  background: #f0f4fa;
+  border: 1px solid #dde5ef;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.archive-restore:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .archive-search-toggle {
   display: flex;
   align-items: center;
