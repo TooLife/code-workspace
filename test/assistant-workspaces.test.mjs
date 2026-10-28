@@ -90,3 +90,18 @@ test("local settings change cannot switch, reset or migrate center database", as
   assert.equal(rejected.response.status, 409);
   assert.equal(database.prepare("SELECT COUNT(*) AS n FROM workspaces").get().n, 1);
 });
+
+test("a clone cache under <root>/.cwm is not reported as a registered repository", async (t) => {
+  const f = await assistantFixture(t);
+  await f.pair();
+  const repo = (await f.central("POST", "/repositories", { alias: "cached", remoteUrl: "" })).body;
+  // Exactly the layout a job-created clone uses: a real repository under the cache directory.
+  const cache = path.join(f.store.state.root, ".cwm", "wb", "user", repo.id);
+  fs.mkdirSync(cache, { recursive: true });
+  git(cache, "init", "-b", "main");
+  const registered = await f.local("POST", "/repositories", { repositoryId: repo.id, path: cache });
+  assert.equal(registered.response.statusCode, 200, JSON.stringify(registered.body));
+
+  const listed = (await f.local("GET", "/repositories")).body;
+  assert.deepEqual(listed, [], "the page must not show the assistant's own cache as a source");
+});

@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import {
   agentSessionTarget,
   listAgentSessions,
@@ -14,12 +16,26 @@ import { localWorkspace } from "./workspace-files.ts";
 
 export function registerQueryRoutes(app: FastifyInstance, store: StateStore) {
   const git = <T>(fn: () => Promise<T>) => gitExecution.run({ executable: store.state.git }, fn);
+  // Clones the assistant made itself under `<root>/.cwm/` are caches, not the user's
+  // repository. Reporting them made the create dialog show that internal path as the source.
+  // Registered paths are stored realpath-resolved, so the root must be resolved the same way.
+  const cachePath = (root: string, target: string) => {
+    let resolved = root;
+    try {
+      resolved = fs.realpathSync(root);
+    } catch {
+      /* A missing root simply means nothing can match below it. */
+    }
+    return target.startsWith(path.join(resolved, ".cwm") + path.sep);
+  };
   app.get("/v1/repositories", async (request) => {
     const grant = requestGrant(request);
     const prefix = scopeKey(grant.workbenchId, grant.userId, "");
+    const root = store.state.root;
     return Object.entries(store.state.repositories)
       .filter(([key]) => key.startsWith(prefix))
-      .map(([key, path]) => ({ id: key.slice(prefix.length), path }));
+      .map(([key, path]) => ({ id: key.slice(prefix.length), path }))
+      .filter((entry) => !cachePath(root, entry.path));
   });
   app.post("/v1/repositories/inspect", async (request) => {
     const body = request.body as { path: string };
