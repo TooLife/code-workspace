@@ -18,7 +18,8 @@ export function registerVersionRoutes(app: FastifyInstance, contexts: WorkbenchC
       .prepare(
         `
       SELECT v.id, v.name, v.notes_md AS notesMd, v.release_date AS releaseDate, v.updated_at AS updatedAt, v.published_at AS publishedAt, v.schedule_order AS scheduleOrder,
-        (SELECT COUNT(*) FROM version_requirements vr WHERE vr.version_id = v.id) AS requirementCount,
+        (SELECT COUNT(*) FROM version_requirements vr JOIN requirements r ON r.id = vr.requirement_id
+          WHERE vr.version_id = v.id AND r.cancelled_at IS NULL) AS requirementCount,
         (SELECT result FROM audit_runs ar WHERE ar.version_id = v.id ORDER BY created_at DESC LIMIT 1) AS auditResult
       FROM versions v WHERE v.archived_at IS NULL ORDER BY v.release_date IS NULL,v.release_date,v.schedule_order,v.created_at,v.id
     `,

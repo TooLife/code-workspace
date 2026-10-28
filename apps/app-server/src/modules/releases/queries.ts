@@ -47,12 +47,13 @@ export function versionDetail(db: WorkbenchDatabase, id: string): JsonObject | u
   const version = db.prepare("SELECT * FROM versions WHERE id = ?").get(id) as
     JsonObject | undefined;
   if (!version) return undefined;
+  // Cancelled requirements are archived, so they leave the version's working list.
   const requirements = db
     .prepare(
       `
     SELECT r.id, r.key, r.title, vr.sort_order
     FROM version_requirements vr JOIN requirements r ON r.id = vr.requirement_id
-    WHERE vr.version_id = ? ORDER BY vr.sort_order, r.key
+    WHERE vr.version_id = ? AND r.cancelled_at IS NULL ORDER BY vr.sort_order, r.key
   `,
     )
     .all(id) as JsonObject[];
@@ -63,6 +64,7 @@ export function versionDetail(db: WorkbenchDatabase, id: string): JsonObject | u
     SELECT r.id, r.alias, r.canonical_path AS path,
       json_group_array(DISTINCT er.branch) AS branch_json
     FROM version_requirements vr
+    JOIN requirements req ON req.id = vr.requirement_id AND req.cancelled_at IS NULL
     JOIN effective_requirement_repositories er ON er.requirement_id = vr.requirement_id
     JOIN repositories r ON r.id = er.repository_id
     WHERE vr.version_id = ? GROUP BY r.id ORDER BY r.alias

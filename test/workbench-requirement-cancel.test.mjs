@@ -134,6 +134,20 @@ test("cancelling archives the requirement and its workspace without deleting any
     assert.ok(detail.cancelledAt);
     assert.ok(detail.archivedAt);
 
+    // It also leaves the version it belongs to, and the version stops counting it.
+    const version = (await app.inject({ method: "GET", url: "/api/versions/ver-open" })).json();
+    assert.equal(
+      version.requirements.some((item) => item.id === req.id),
+      false,
+      "a cancelled requirement is not listed under its version",
+    );
+    const versions = (await app.inject({ method: "GET", url: "/api/versions" })).json();
+    assert.equal(
+      versions.find((item) => item.id === "ver-open").requirementCount,
+      0,
+      "the version counter ignores cancelled requirements",
+    );
+
     // Once cancelled the requirement is archived, so the read-only guard answers first.
     const again = await app.inject({
       method: "DELETE",

@@ -154,8 +154,11 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
     const versions = db
       .prepare(
         `SELECT v.id, v.name, v.notes_md AS notesMd, v.release_date AS releaseDate, v.archived_at AS archivedAt,
-      (SELECT COUNT(*) FROM version_requirements vr WHERE vr.version_id = v.id) AS requirementCount,
-      (SELECT COUNT(*) FROM version_requirements vr JOIN workspaces w ON w.requirement_id = vr.requirement_id WHERE vr.version_id = v.id) AS workspaceCount
+      (SELECT COUNT(*) FROM version_requirements vr JOIN requirements r ON r.id = vr.requirement_id
+        WHERE vr.version_id = v.id AND r.cancelled_at IS NULL) AS requirementCount,
+      (SELECT COUNT(*) FROM version_requirements vr JOIN requirements r ON r.id = vr.requirement_id
+        JOIN workspaces w ON w.requirement_id = vr.requirement_id
+        WHERE vr.version_id = v.id AND r.cancelled_at IS NULL) AS workspaceCount
       FROM versions v WHERE v.archived_at IS NOT NULL ORDER BY v.release_date IS NULL, v.release_date DESC, v.name`,
       )
       .all();
