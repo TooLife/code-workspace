@@ -27,7 +27,7 @@ function impact(db: WorkbenchDatabase, id: string) {
     NOT EXISTS (SELECT 1 FROM version_requirements other JOIN versions v ON v.id = other.version_id
       WHERE other.requirement_id = r.id AND v.id != ? AND v.archived_at IS NULL) AS affected
     FROM version_requirements vr JOIN requirements r ON r.id = vr.requirement_id
-    WHERE vr.version_id = ? ORDER BY vr.sort_order, r.key`,
+    WHERE vr.version_id = ? AND r.cancelled_at IS NULL ORDER BY vr.sort_order, r.key`,
     )
     .all(id, id) as Row[];
   const ids = new Set([

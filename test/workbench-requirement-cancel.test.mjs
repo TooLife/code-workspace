@@ -74,6 +74,13 @@ test("cancelling archives the requirement and its workspace without deleting any
     const req = await createRequirement(app, "REQ-CANCEL");
     const { folder, workspace } = await bindLocalWorkspace(app, parent, db, req.id, "keep");
     createVersion(db, { id: "ver-open", name: "V-OPEN", requirementId: req.id });
+    // A branch mount, so the review input has something the cancelled requirement owns.
+    db.prepare(
+      "INSERT INTO repositories(id, alias, canonical_path, subpath, source_hash, updated_at) VALUES ('repo-1','supply-goods-ms','/tmp/supply-goods-ms','','x',?)",
+    ).run(new Date().toISOString());
+    db.prepare(
+      "INSERT INTO requirement_repositories(requirement_id, repository_id, branch, from_ref, mode) VALUES (?,'repo-1','tzj_prod_classrel_platformtype','','worktree')",
+    ).run(req.id);
 
     const wrong = await app.inject({
       method: "DELETE",
@@ -147,6 +154,29 @@ test("cancelling archives the requirement and its workspace without deleting any
       0,
       "the version counter ignores cancelled requirements",
     );
+
+    // The review input drives the report, so it must not carry the cancelled requirement or
+    // its branches either; otherwise the audit still reports them as part of the release.
+    const auditInput = (
+      await app.inject({ method: "GET", url: "/api/versions/ver-open/audit-input" })
+    ).json();
+    assert.equal(
+      auditInput.snapshot.requirements.some((item) => item.id === req.id),
+      false,
+      "the review input drops the cancelled requirement",
+    );
+    assert.equal(
+      auditInput.snapshot.mounts.some((mount) => mount.requirement_id === req.id),
+      false,
+      "the review input drops the cancelled requirement's branches",
+    );
+
+    // The archive preview counts what the version will actually take with it.
+    const preview = (
+      await app.inject({ method: "GET", url: "/api/versions/ver-open/archive-preview" })
+    ).json();
+    assert.equal(preview.requirementCount, 0);
+    assert.equal(preview.workspaceCount, 0);
 
     // Once cancelled the requirement is archived, so the read-only guard answers first.
     const again = await app.inject({

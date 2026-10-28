@@ -9,14 +9,16 @@ export function releaseSnapshot(db: WorkbenchDatabase, id: string) {
     .get(id) as
     | { id: string; name: string; release_date: string | null; archived_at: string | null }
     | undefined;
+  // A cancelled requirement is archived: it is not part of the version any more, so its
+  // branches must not be reviewed or reported as part of the release.
   const requirements = db
     .prepare(
-      "SELECT r.id,r.key,r.title FROM requirements r JOIN version_requirements vr ON vr.requirement_id=r.id WHERE vr.version_id=? ORDER BY r.id",
+      "SELECT r.id,r.key,r.title FROM requirements r JOIN version_requirements vr ON vr.requirement_id=r.id WHERE vr.version_id=? AND r.cancelled_at IS NULL ORDER BY r.id",
     )
     .all(id);
   const mounts = db
     .prepare(
-      "SELECT er.requirement_id, er.repository_id, er.branch, r.alias, r.canonical_path, r.remote_url, r.review_enabled FROM effective_requirement_repositories er JOIN repositories r ON r.id=er.repository_id JOIN version_requirements vr ON vr.requirement_id=er.requirement_id WHERE vr.version_id=? ORDER BY er.repository_id,er.requirement_id,er.branch",
+      "SELECT er.requirement_id, er.repository_id, er.branch, r.alias, r.canonical_path, r.remote_url, r.review_enabled FROM effective_requirement_repositories er JOIN repositories r ON r.id=er.repository_id JOIN version_requirements vr ON vr.requirement_id=er.requirement_id JOIN requirements req ON req.id=er.requirement_id AND req.cancelled_at IS NULL WHERE vr.version_id=? ORDER BY er.repository_id,er.requirement_id,er.branch",
     )
     .all(id) as Array<{
     requirement_id: string;
