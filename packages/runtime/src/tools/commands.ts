@@ -101,6 +101,20 @@ export function macApplication(name: string): string {
   );
 }
 
+/** VS Code 系应用包内可直接执行的 CLI；应用包本身是目录，不能 spawn。 */
+export function appBundleBinary(bundle: string, binary: string): string {
+  const candidate = path.join(bundle, "Contents/Resources/app/bin", binary);
+  return fs.existsSync(candidate) ? candidate : "";
+}
+
+export function macBundleBinary(app: string, binary: string): string {
+  return (
+    [path.join("/Applications", app), path.join(os.homedir(), "Applications", app)]
+      .map((bundle) => appBundleBinary(bundle, binary))
+      .find(Boolean) || ""
+  );
+}
+
 export function detectToolCommands(): WorkbenchSettings["tools"] {
   if (process.platform === "win32") {
     return {
@@ -114,8 +128,8 @@ export function detectToolCommands(): WorkbenchSettings["tools"] {
     };
   }
   return {
-    vscode: commandOnPath("code") || macApplication("Visual Studio Code.app"),
-    cursor: commandOnPath("cursor") || macApplication("Cursor.app"),
+    vscode: commandOnPath("code") || macBundleBinary("Visual Studio Code.app", "code"),
+    cursor: commandOnPath("cursor") || macBundleBinary("Cursor.app", "cursor"),
     idea: toolboxIdeaScript() || commandOnPath("idea") || macApplication("IntelliJ IDEA.app"),
     claude: commandOnPath("claude"),
     codex: commandOnPath("codex"),

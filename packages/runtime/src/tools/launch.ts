@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openPlatformUri } from "../platform/uri.ts";
-import { launchIntelliJIdea } from "./commands.ts";
+import { appBundleBinary, launchIntelliJIdea, macBundleBinary } from "./commands.ts";
 import { resolveCursorAgent } from "./cursor-agent.ts";
 import { spawnIdeCommand } from "./process.ts";
 import {
@@ -146,14 +146,10 @@ export function launchIde(
         ? process.env.CWM_CURSOR_PATH
         : process.env.CWM_VSCODE_PATH) ||
     "";
+  const bundleBinary = cursorLike ? "cursor" : "code";
+  if (command) command = appBundleBinary(command, bundleBinary) || command;
   if (!command && ide !== "codex" && process.platform === "darwin") {
-    const app = cursorLike ? "Cursor.app" : "Visual Studio Code.app";
-    const binary = cursorLike ? "cursor" : "code";
-    const candidates = [
-      path.join("/Applications", app, "Contents/Resources/app/bin", binary),
-      path.join(os.homedir(), "Applications", app, "Contents/Resources/app/bin", binary),
-    ];
-    command = candidates.find((candidate) => fs.existsSync(candidate)) || "";
+    command = macBundleBinary(cursorLike ? "Cursor.app" : "Visual Studio Code.app", bundleBinary);
   }
   if (
     !command &&

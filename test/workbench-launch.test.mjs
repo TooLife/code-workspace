@@ -9,6 +9,7 @@ import {
   loadWorkbenchSettings,
   saveWorkbenchSettings,
 } from "../apps/app-server/src/infrastructure/config-store.ts";
+import { appBundleBinary } from "../packages/runtime/src/tools/commands.ts";
 
 test(
   "web launch opens the IDE directly and rejects removed companion behavior",
@@ -146,3 +147,17 @@ test(
     }
   },
 );
+
+test("macOS app bundle paths resolve to the CLI inside the bundle", () => {
+  const bundle = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-bundle-"));
+  const binary = path.join(bundle, "Contents/Resources/app/bin/code");
+  fs.mkdirSync(path.dirname(binary), { recursive: true });
+  fs.writeFileSync(binary, "#!/bin/sh\n", { mode: 0o700 });
+
+  assert.equal(appBundleBinary(bundle, "code"), binary);
+  assert.equal(appBundleBinary(bundle, "cursor"), "");
+  assert.equal(appBundleBinary(path.join(bundle, "missing"), "code"), "");
+  assert.equal(appBundleBinary(binary, "code"), "");
+
+  fs.rmSync(bundle, { recursive: true, force: true });
+});
