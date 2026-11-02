@@ -1,4 +1,13 @@
 export {
+  completeChat,
+  parsePushPlanSuggestion,
+  pushPlanPrompt,
+  suggestPushPlan,
+  type AiSettings,
+  type PushPlanSource,
+  type PushPlanSuggestion,
+} from "./ai/push-plan.ts";
+export {
   directoryPickerCommand,
   openDirectoryPicker,
   type DirectoryPickerCommand,

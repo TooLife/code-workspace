@@ -7,6 +7,7 @@ import { ASSISTANT_PORT, ASSISTANT_PROTOCOL, ASSISTANT_VERSION } from "@code-wor
 import Fastify from "fastify";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { signMessage, verifyGrant } from "../../../packages/runtime/src/assistant/tokens.ts";
+import { registerAiRoutes } from "./ai-routes.ts";
 import { registerDeleteRoute } from "./delete-route.ts";
 import { registerAdoptRoutes } from "./adopt-routes.ts";
 import { LocalJobs } from "./jobs.ts";
@@ -279,6 +280,7 @@ export async function buildAssistant(
   registerLocalRoutes(app, store, options);
   if (entry) registerUpgradeRoutes(app, store, entry, upgrade);
   registerQueryRoutes(app, store);
+  registerAiRoutes(app, store);
   registerAdoptRoutes(app, store, jobs);
   registerDeleteRoute(app, store, jobs);
   registerReviewRoute(app, store, jobs);

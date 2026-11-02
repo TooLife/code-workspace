@@ -173,6 +173,7 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
     return assistantAuthenticated("/directories/select", init);
   }
   if (url === "/settings/tools/detect") return localApi("/tools/detect", init);
+  if (url.startsWith("/ai/")) return localApi(url, init);
   if (/^\/workspaces\/[^/]+\/agent-sessions(?:\/open)?$/.test(url)) return localApi(url, init);
   const commits = url.match(/^\/workspaces\/([^/]+)\/repositories\/(\d+)\/commits/);
   if (commits) {

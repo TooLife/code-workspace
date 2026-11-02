@@ -37,6 +37,8 @@ export interface AssistantState {
   removals: Record<string, WorkspaceMount>;
   pairing?: { hash: string; expiresAt: number; failures: number };
   autostart: boolean;
+  /** OpenAI-compatible gateway used for push-plan drafts; it belongs to this machine, not the center. */
+  ai?: { baseUrl: string; model: string; apiKey: string };
   /** npm global prefix recorded at install time; the daemon itself has no npm env. */
   installPrefix?: string;
   controlKey: string;
