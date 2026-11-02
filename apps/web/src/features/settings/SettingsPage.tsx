@@ -9,6 +9,7 @@ import { SoftPath } from "../../shared/ui/SoftPath.tsx";
 import { InvitePanel } from "../accounts/InvitePanel.tsx";
 import { NotificationSettingsPanel } from "../notifications/NotificationSettingsPanel.tsx";
 import { VersionNumberingSettings } from "../releases/ReleasePlanning";
+import { PushPlanSettingsPanel } from "../releases/PushPlanSettingsPanel.tsx";
 import { ToolCommandFields } from "../tools/ToolCommandFields.tsx";
 export function SettingsPage() {
   const client = useQueryClient();
@@ -69,6 +70,7 @@ export function SettingsPage() {
           <a href="#settings-local">本地路径</a>
           <a href="#settings-tools">工具命令</a>
           <a href="#settings-version-numbering">版本编号</a>
+          <a href="#settings-push-plan">推送计划</a>
           <a href="#settings-notifications">通知配置</a>
           <a href="#settings-invites">邀请码</a>
           <a href="#settings-data">数据落点</a>
@@ -96,6 +98,7 @@ export function SettingsPage() {
           </article>
           <ToolCommandFields tools={data.tools} hostPlatform={data.hostPlatform} />
           <VersionNumberingSettings />
+          <PushPlanSettingsPanel />
           <NotificationSettingsPanel />
           <InvitePanel />
           <article id="settings-data" className="settings-section derived">

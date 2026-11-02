@@ -3,6 +3,7 @@ import { useApiQuery } from "../../shared/hooks/useApiQuery.ts";
 import { type Repository, type Version } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
+import { PushPlanDialog } from "../releases/PushPlanDialog.tsx";
 import { reviewLabel, uncoveredRequirementText, type ReportAnalysis } from "./IntegrityReport";
 import { VersionAuditProgress } from "./VersionAuditProgress.tsx";
 export function AggregatedRepositoryReview({ version }: { version: Version }) {
@@ -92,6 +93,7 @@ export function AggregatedRepositoryReview({ version }: { version: Version }) {
                     : reviewLabel(report.result)}
             </span>
           )}
+          {!version.archivedAt && <PushPlanDialog version={version} />}
           {!version.archivedAt && <VersionAuditProgress versionId={version.id} />}
         </div>
       </div>

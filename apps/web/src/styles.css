@@ -6,6 +6,7 @@
 @import "./features/requirements/workspace-links.css";
 @import "./features/archive/archive.css";
 @import "./features/releases/version-detail.css";
+@import "./features/releases/push-plan.css";
 @import "./features/reviews/progress.css";
 @import "./features/workspaces/overview.css";
 @import "./features/repositories/labels.css";

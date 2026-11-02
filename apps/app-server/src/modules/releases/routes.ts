@@ -2,6 +2,7 @@ import { type FastifyInstance } from "fastify";
 import { WorkbenchContextManager } from "../../infrastructure/context.ts";
 import { now } from "../../shared/time.ts";
 import { applyPlan, registerReleasePlanning } from "./planning.ts";
+import { registerPushPlans } from "./push-plan.ts";
 import { versionDetail, versionOwnershipError } from "./queries.ts";
 import { registerRequirementScheduling } from "./requirement-schedule.ts";
 import { registerVersionSplitting } from "./version-split.ts";
@@ -11,6 +12,8 @@ export function registerVersionRoutes(app: FastifyInstance, contexts: WorkbenchC
   registerVersionSplitting(app, contexts);
 
   registerRequirementScheduling(app, contexts);
+
+  registerPushPlans(app, contexts);
 
   app.get("/api/versions", async () => {
     const { db } = contexts.current();

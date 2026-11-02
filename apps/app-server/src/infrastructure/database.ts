@@ -197,6 +197,17 @@ const MIGRATIONS: Array<string | ((db: Database.Database) => void)> = [
         OR (COUNT(vr.version_id) > 0 AND COUNT(vr.version_id) = COUNT(v.archived_at));
     CREATE VIEW archived_workspaces AS
       SELECT w.id, ar.archived_at FROM workspaces w JOIN archived_requirements ar ON ar.id = w.requirement_id;`,
+  // The push plan is drafted per version; a column per section keeps the handover text and the
+  // fields the user edited separate, so regenerating with AI never overwrites a hand-written one.
+  `CREATE TABLE push_plans (
+    version_id TEXT PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
+    project_name TEXT NOT NULL DEFAULT '',
+    version_type TEXT NOT NULL DEFAULT '',
+    wiki TEXT NOT NULL DEFAULT '',
+    scripts TEXT NOT NULL DEFAULT '',
+    configs TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+  );`,
 ];
 
 function dropRequirementWorkspaceUnique(db: Database.Database) {
