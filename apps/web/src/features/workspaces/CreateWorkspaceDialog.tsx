@@ -62,7 +62,9 @@ export function CreateWorkspaceDialog({
       setLinked(detail);
       setSlug((value) => (value.trim() ? value : workspaceSlugFrom(detail)));
       setDescription((value) => (value.trim() ? value : detail.title));
-      setDrafts((items) => (items.length ? items : draftsFromRequirement(detail)));
+      setDrafts((items) =>
+        items.length ? items : withDefaultFromRef(draftsFromRequirement(detail)),
+      );
       setActiveId((current) => current || detail.repositories[0]?.repositoryId || "");
     },
   });
@@ -71,12 +73,31 @@ export function CreateWorkspaceDialog({
   const expectedRepos = requirement || linked;
   const active = drafts.find((draft) => draft.repositoryId === activeId);
   const repository = repos.data?.find((repo) => repo.id === activeId);
+  /** Whoever mounts a repository branches from the same base the commit list compares against. */
+  function fromRefOf(repositoryId: string) {
+    return repos.data?.find((repo) => repo.id === repositoryId)?.commitCompareBranch?.trim() || "";
+  }
+  function withDefaultFromRef(items: Draft[]) {
+    let changed = false;
+    const next = items.map((item) => {
+      if (item.fromRef.trim()) return item;
+      const fromRef = fromRefOf(item.repositoryId);
+      if (!fromRef) return item;
+      changed = true;
+      return { ...item, fromRef };
+    });
+    return changed ? next : items;
+  }
+  // The repository list arrives after the dialog opens, so the default is applied once it does.
+  useEffect(() => {
+    if (repos.data) setDrafts((items) => withDefaultFromRef(items));
+  }, [repos.data, open]);
   function reset(next: boolean) {
     if (creating) return;
     setOpen(next);
     if (!next) return;
     const initial = draftsFromRequirement(requirement);
-    setDrafts(initial);
+    setDrafts(withDefaultFromRef(initial));
     setActiveId(initial[0]?.repositoryId || "");
     setSearch("");
     setSlug(requirement ? workspaceSlugFrom(requirement) : "");
@@ -123,7 +144,7 @@ export function CreateWorkspaceDialog({
       {
         repositoryId: repo.id,
         branch: expected?.branch || "",
-        fromRef: expected?.fromRef || "",
+        fromRef: expected?.fromRef || repo.commitCompareBranch?.trim() || "",
         mode: expected?.mode || "worktree",
         subpath: repo.subpath || "",
       },
