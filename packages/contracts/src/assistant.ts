@@ -1,7 +1,7 @@
 import type { RepositoryMode } from "./index.ts";
 
 export const ASSISTANT_PROTOCOL = 1;
-export const ASSISTANT_VERSION = "0.4.0";
+export const ASSISTANT_VERSION = "0.4.1";
 export const ASSISTANT_PORT = 46322;
 
 export type AssistantConnectionState =
