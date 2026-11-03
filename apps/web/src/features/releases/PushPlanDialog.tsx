@@ -7,7 +7,9 @@ import { useApiQuery } from "../../shared/hooks/useApiQuery.ts";
 import { type Version } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { notify } from "../../shared/ui/notifications";
+import { pruneUnchangedBranches } from "../assistant/branch-activity.ts";
 import { localApi } from "../assistant/controller.ts";
+import { PushPlanNotificationDialog } from "./PushPlanNotificationDialog.tsx";
 
 export type PushPlanDraft = {
   versionName: string;
@@ -18,7 +20,12 @@ export type PushPlanDraft = {
   scripts: string;
   configs: string;
   requirements: Array<{ key: string; title: string }>;
-  repositories: Array<{ alias: string; branches: string[] }>;
+  repositories: Array<{
+    repositoryId?: string;
+    alias: string;
+    branches: string[];
+    commitCompareBranch?: string;
+  }>;
 };
 
 type AiSource = PushPlanDraft & {
@@ -79,7 +86,26 @@ export function PushPlanDialog({ version }: { version: Version }) {
     },
   });
   const draft: PushPlanDraft | undefined = plan.data;
-  const merged: PushPlanDraft | undefined = draft && fields ? { ...draft, ...fields } : draft;
+  const [pruned, setPruned] = useState<PushPlanDraft["repositories"] | null>(null);
+  // The plan is read through the center, so unchanged repositories have to be dropped here too;
+  // otherwise the handover text would list repositories the version contributes nothing to.
+  useEffect(() => {
+    let cancelled = false;
+    setPruned(null);
+    if (!plan.data) return;
+    void pruneUnchangedBranches(plan.data.repositories).then((repositories) => {
+      if (!cancelled) setPruned(repositories);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [plan.data]);
+  // Rendering waits for the prune so the preview and the copied text never disagree with the
+  // repositories the version page shows.
+  const planReady = Boolean(draft) && Array.isArray(pruned);
+  const merged: PushPlanDraft | undefined = planReady
+    ? { ...(draft as PushPlanDraft), ...fields, repositories: pruned! }
+    : undefined;
   const value = (key: (typeof EDITABLE)[number][0]) => fields?.[key] ?? draft?.[key] ?? "";
   const edit = (key: (typeof EDITABLE)[number][0], next: string) =>
     setFields((current) => ({ ...(current ?? (draft as Editable)), [key]: next }));
@@ -118,15 +144,15 @@ export function PushPlanDialog({ version }: { version: Version }) {
           {plan.error && <ErrorState error={plan.error} />}
           {save.error && <ErrorState error={save.error} />}
           {ai.error && <ErrorState error={ai.error} />}
-          {!draft ? (
+          {!merged ? (
             <div className="skeleton detail" />
           ) : (
             <>
               <div className="push-plan-summary">
-                <span>版本 {draft.versionName || "未编号"}</span>
-                <span>发版日期 {draft.releaseDate || "待定"}</span>
-                <span>需求 {draft.requirements.length} 个</span>
-                <span>仓库 {draft.repositories.length} 个</span>
+                <span>版本 {merged.versionName || "未编号"}</span>
+                <span>发版日期 {merged.releaseDate || "待定"}</span>
+                <span>需求 {merged.requirements.length} 个</span>
+                <span>仓库 {merged.repositories.length} 个</span>
               </div>
               <div className="push-plan-fields">
                 {EDITABLE.map(([key, label, rows]) => (
@@ -155,6 +181,12 @@ export function PushPlanDialog({ version }: { version: Version }) {
             <Dialog.Close asChild>
               <button disabled={save.isPending}>关闭</button>
             </Dialog.Close>
+            {merged && (
+              <PushPlanNotificationDialog
+                versionId={version.id}
+                content={renderPushPlan(merged as PushPlanInput)}
+              />
+            )}
             <button
               type="button"
               disabled={busy || !fields}
@@ -162,7 +194,7 @@ export function PushPlanDialog({ version }: { version: Version }) {
             >
               {save.isPending ? "保存中…" : "保存"}
             </button>
-            <button className="primary" type="button" disabled={busy || !draft} onClick={copy}>
+            <button className="primary" type="button" disabled={busy || !merged} onClick={copy}>
               复制
             </button>
           </div>

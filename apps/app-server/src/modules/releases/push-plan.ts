@@ -31,7 +31,7 @@ function storedPlan(db: WorkbenchDatabase, versionId: string) {
     | undefined;
 }
 
-function draft(db: WorkbenchDatabase, versionId: string) {
+export function pushPlanDraft(db: WorkbenchDatabase, versionId: string) {
   const detail = versionDetail(db, versionId);
   if (!detail) return undefined;
   const saved = storedPlan(db, versionId);
@@ -47,9 +47,19 @@ function draft(db: WorkbenchDatabase, versionId: string) {
     requirements: ((detail.requirements as Array<{ key: string; title: string }>) || []).map(
       (item) => ({ key: item.key, title: item.title }),
     ),
-    repositories: ((detail.repositories as Array<{ alias: string; branches: string[] }>) || []).map(
-      (repository) => ({ alias: repository.alias, branches: repository.branches || [] }),
-    ),
+    repositories: (
+      (detail.repositories as Array<{
+        id: string;
+        alias: string;
+        branches: string[];
+        commitCompareBranch?: string;
+      }>) || []
+    ).map((repository) => ({
+      repositoryId: repository.id,
+      alias: repository.alias,
+      branches: repository.branches || [],
+      commitCompareBranch: repository.commitCompareBranch,
+    })),
   };
 }
 
@@ -69,7 +79,7 @@ export function registerPushPlans(app: FastifyInstance, contexts: WorkbenchConte
     return next;
   });
   app.get("/api/versions/:id/push-plan", async (request, reply) => {
-    const value = draft(contexts.current().db, (request.params as { id: string }).id);
+    const value = pushPlanDraft(contexts.current().db, (request.params as { id: string }).id);
     return value ?? reply.code(404).send({ error: "版本不存在" });
   });
   app.put("/api/versions/:id/push-plan", async (request, reply) => {
@@ -95,13 +105,13 @@ export function registerPushPlans(app: FastifyInstance, contexts: WorkbenchConte
       body.configs ?? "",
       now(),
     );
-    return draft(db, id);
+    return pushPlanDraft(db, id);
   });
   /** Everything the assistant needs to write the plan; requirement bodies never leave this call. */
   app.get("/api/versions/:id/push-plan/ai-source", async (request, reply) => {
     const { db } = contexts.current();
     const { id } = request.params as { id: string };
-    const value = draft(db, id);
+    const value = pushPlanDraft(db, id);
     if (!value) return reply.code(404).send({ error: "版本不存在" });
     const bodies = db
       .prepare(

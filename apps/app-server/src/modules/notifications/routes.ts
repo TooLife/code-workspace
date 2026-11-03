@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { getConfig, setConfig } from "../../infrastructure/config-store.ts";
 import type { WorkbenchContextManager } from "../../infrastructure/context.ts";
+import type { WorkbenchDatabase } from "../../infrastructure/database.ts";
 import {
   credentialStorage,
   readSecret,
@@ -10,6 +11,8 @@ import {
 } from "../../infrastructure/credential-store.ts";
 import { releaseSnapshot, snapshotHash } from "../reviews/integrity.ts";
 import { inclusionLabel, uncoveredRequirementLines } from "../reviews/report-format.ts";
+import { renderPushPlan } from "@code-workspace/core";
+import { pushPlanDraft } from "../releases/push-plan.ts";
 type Channel = { platform: "wecom" | "feishu"; webhook: string; secret: string };
 function valid(c: Channel) {
   const u = new URL(c.webhook);
@@ -196,6 +199,30 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
     );
     return result;
   });
+  /**
+   * The stored plan is what gets announced; the dialog may have unsaved edits, so the caller
+   * sends the text it wants and this only builds the token and reminder text to check first.
+   */
+  function pushPlanPreview(db: WorkbenchDatabase, versionId: string, channel?: Channel) {
+    if (!channel?.webhook) throw new Error("请先配置版本计划 Webhook");
+    const plan = pushPlanDraft(db, versionId);
+    if (!plan) throw new Error("版本不存在");
+    const content = renderPushPlan(plan as Parameters<typeof renderPushPlan>[0]);
+    const fingerprint = createHash("sha256")
+      .update(JSON.stringify({ id: versionId, content, channel }))
+      .digest("hex");
+    const previous = ensure()
+      .prepare(
+        "SELECT state FROM notification_deliveries WHERE fingerprint=? AND purpose='plan' ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(fingerprint) as { state: string } | undefined;
+    return {
+      content,
+      token: fingerprint,
+      previous: previous?.state || null,
+      platform: channel.platform,
+    };
+  }
   function preview(id: string) {
     const db = ensure();
     const run = db.prepare("SELECT * FROM audit_runs WHERE id=?").get(id) as any;
@@ -328,6 +355,74 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
       return reply.code(409).send({ error: error instanceof Error ? error.message : "发送失败" });
     }
   });
+  app.get("/api/versions/:id/push-plan/notification-preview", async (request, reply) => {
+    try {
+      return pushPlanPreview(
+        contexts.current().db,
+        (request.params as { id: string }).id,
+        load().plan,
+      );
+    } catch (error) {
+      return reply.code(409).send({ error: error instanceof Error ? error.message : "无法预览" });
+    }
+  });
+  app.post("/api/versions/:id/push-plan/notify", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as {
+      token?: string;
+      content?: string;
+      confirmRepeat?: boolean;
+    };
+    try {
+      const channel = load().plan;
+      const draft = pushPlanPreview(contexts.current().db, id, channel);
+      if (!body.content?.trim()) throw new Error("推送计划为空，请先生成或填写");
+      // The token covers the stored draft, not the review-only edits made in the dialog, so the
+      // caller sends its final text and the preview is only there to be checked first.
+      if (body.token !== draft.token && body.content !== draft.content)
+        throw new Error("推送计划已变化，请重新预览");
+      const fingerprint = createHash("sha256")
+        .update(JSON.stringify({ id, content: body.content, channel }))
+        .digest("hex");
+      const previous = ensure()
+        .prepare(
+          "SELECT state FROM notification_deliveries WHERE fingerprint=? AND purpose='plan' ORDER BY created_at DESC LIMIT 1",
+        )
+        .get(fingerprint) as { state: string } | undefined;
+      if (previous?.state === "pending")
+        throw new Error("上次发送仍在处理中或中断，不能重复发送，请先核对群消息");
+      if (previous && previous.state !== "failed" && !body.confirmRepeat)
+        throw new Error("已发送或结果未知，请确认重复发送");
+      const db = ensure(),
+        deliveryId = randomUUID();
+      db.prepare("INSERT INTO notification_deliveries VALUES (?,?,?,?,?,?,?,?)").run(
+        deliveryId,
+        id,
+        "plan",
+        fingerprint,
+        body.content,
+        "pending",
+        "正在发送",
+        new Date().toISOString(),
+      );
+      const result = await deliver(channel, body.content);
+      db.prepare("UPDATE notification_deliveries SET state=?,message=? WHERE id=?").run(
+        result.state,
+        result.message,
+        deliveryId,
+      );
+      return result;
+    } catch (error) {
+      return reply.code(409).send({ error: error instanceof Error ? error.message : "发送失败" });
+    }
+  });
+  app.get("/api/versions/:id/push-plan/deliveries", async (request) =>
+    ensure()
+      .prepare(
+        "SELECT id,state,message,created_at AS createdAt,content FROM notification_deliveries WHERE report_id=? AND purpose='plan' ORDER BY created_at DESC",
+      )
+      .all((request.params as { id: string }).id),
+  );
   app.get("/api/audit-reports/:id/deliveries", async (request) =>
     ensure()
       .prepare(
