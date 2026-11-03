@@ -3,6 +3,7 @@ import { sharedReviewRecord } from "@code-workspace/core";
 import { centralApi } from "../../shared/api/client.ts";
 import { uuid } from "../../shared/lib/uuid.ts";
 import { adoptCacheKey, missingMounts, type AdoptItem } from "./adopt-policy.ts";
+import { pruneUnchangedBranches } from "./branch-activity.ts";
 import {
   assistantAccount,
   assistantAuthenticated,
@@ -44,6 +45,41 @@ export async function materialize(workspaceId: string, operationId: string = uui
   });
 }
 
+/**
+ * A version lists every repository its requirements touch, including ones that only supplied
+ * context. The shared pruning helper drops the branches that never moved past their comparison
+ * branch, so the counters and the review describe work to ship.
+ */
+async function keepChangedBranches(payload: unknown) {
+  const version = payload as {
+    repositories?: Array<{
+      id: string;
+      commitCompareBranch?: string;
+      branches?: string[];
+    }>;
+  };
+  const repositories = version?.repositories;
+  if (!Array.isArray(repositories) || !repositories.length) return payload;
+  const pruned = await pruneUnchangedBranches(
+    repositories.map((repo) => ({
+      repositoryId: repo.id,
+      branches: repo.branches || [],
+      commitCompareBranch: repo.commitCompareBranch,
+      repo,
+    })),
+  );
+  // Identity is preserved when the assistant could not answer, which leaves the payload as is.
+  if (
+    pruned.length === repositories.length &&
+    pruned.every((entry, i) => entry.repo === repositories[i])
+  )
+    return payload;
+  return {
+    ...version,
+    repositories: pruned.map((entry) => ({ ...entry.repo, branches: entry.branches })),
+  };
+}
+
 export async function assistantTransport(url: string, init?: RequestInit): Promise<unknown> {
   const method = init?.method || "GET";
   const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
@@ -80,8 +116,12 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
         logs: job.logs,
         error: job.error,
         result: job.result?.result,
+        // Mirrors the center: the latest total, because unchanged repositories leave the run.
         total: Number(
-          job.logs.find((line: string) => line.startsWith("审查仓库总数："))?.split("：")[1] || 0,
+          [...(job.logs as string[])]
+            .reverse()
+            .find((line) => line.startsWith("审查仓库总数："))
+            ?.split("：")[1] || 0,
         ),
         fetched: job.logs.filter((line: string) => line.startsWith("仓库快照已获取：")).length,
         reviewing: job.logs.some((line: string) => line.startsWith("开始完整性检查：")),
@@ -229,6 +269,12 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
     };
   }
   const result = await centralApi<unknown>(url, init);
+  if (
+    method === "GET" &&
+    /^\/versions\/[^/]+$/.test(url) &&
+    assistantSnapshot().status === "connected"
+  )
+    return keepChangedBranches(result);
   if (
     method === "GET" &&
     /^\/repositories(?:\/[^/]+)?$/.test(url) &&

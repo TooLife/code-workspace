@@ -8,7 +8,10 @@ import {
   openAgentSession,
 } from "../../../packages/runtime/src/agent-sessions/service.ts";
 import { runGit } from "../../../packages/runtime/src/git/commands.ts";
-import { readWorkspaceCommits } from "../../../packages/runtime/src/git/commits.ts";
+import {
+  branchHasChanges,
+  readWorkspaceCommits,
+} from "../../../packages/runtime/src/git/commits.ts";
 import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
 import { requestGrant } from "./routes.ts";
 import { StateStore, scopeKey } from "./state.ts";
@@ -63,6 +66,31 @@ export function registerQueryRoutes(app: FastifyInstance, store: StateStore) {
     const id = (request.params as { id: string }).id;
     const { mount, folders } = localWorkspace(store, requestGrant(request), id);
     return { ...mount, folders };
+  });
+  /**
+   * Which mounts actually carry work. A version lists every repository its requirements touch,
+   * but a branch still sitting on its comparison branch is context, not something to ship.
+   * Unresolvable entries come back as changed so a missing clone cannot shrink a release.
+   */
+  app.post("/v1/versions/branch-activity", async (request) => {
+    const grant = requestGrant(request);
+    const body = request.body as {
+      branches?: Array<{ repositoryId?: string; branch?: string; compareBranch?: string }>;
+    };
+    if (!Array.isArray(body?.branches)) throw new Error("分支列表无效");
+    const active: string[] = [];
+    for (const item of body.branches) {
+      const repositoryId = String(item?.repositoryId || "");
+      const branch = String(item?.branch || "");
+      if (!repositoryId || !branch) continue;
+      const path =
+        store.state.repositories[scopeKey(grant.workbenchId, grant.userId, repositoryId)];
+      const changed = await git(() =>
+        branchHasChanges(path || "", branch, String(item?.compareBranch || "")),
+      );
+      if (changed) active.push(repositoryId + "\u0000" + branch);
+    }
+    return { active };
   });
   app.get("/v1/workspaces/:id/repositories/:index/commits", async (request) => {
     const { id, index } = request.params as { id: string; index: string };

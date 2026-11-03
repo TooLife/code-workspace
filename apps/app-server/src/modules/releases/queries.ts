@@ -62,6 +62,7 @@ export function versionDetail(db: WorkbenchDatabase, id: string): JsonObject | u
       .prepare(
         `
     SELECT r.id, r.alias, r.canonical_path AS path,
+      r.commit_compare_branch AS commitCompareBranch,
       json_group_array(DISTINCT er.branch) AS branch_json
     FROM version_requirements vr
     JOIN requirements req ON req.id = vr.requirement_id AND req.cancelled_at IS NULL

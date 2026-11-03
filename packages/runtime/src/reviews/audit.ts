@@ -27,6 +27,7 @@ export interface ReviewInput {
     canonical_path: string;
     remote_url: string | null;
     review_enabled: number;
+    compare_branch?: string;
   }>;
 }
 export async function auditLocalVersion(
@@ -68,9 +69,15 @@ export async function auditLocalVersion(
   const results: any[] = [],
     folders: Array<{ name: string; path: string }> = [];
   const groups = [...new Set(includedMounts.map((mount) => mount.repository_id))];
-  log("审查仓库总数：" + groups.length);
+  /** Repositories whose every branch turned out unchanged, correct once the snapshot proves it. */
+  const emptyRepositories = new Set<string>();
   excludedRepositories.forEach((repo) => log("已排除：" + repo.alias + "（" + repo.reason + "）"));
-  for (const repositoryId of groups) {
+  // Repositories found unchanged leave the run, so the denominator must shrink with them; the
+  // progress step reads the latest total, not the count queued at the start.
+  let kept = 0;
+  const reportTotal = (remaining: number) => log("审查仓库总数：" + (kept + remaining));
+  reportTotal(groups.length);
+  for (const [index, repositoryId] of groups.entries()) {
     const entries = includedMounts.filter((entry) => entry.repository_id === repositoryId),
       repo = entries[0];
     const directory = path.join(root, repositoryId.replace(/[^a-zA-Z0-9_-]/g, "_"));
@@ -102,9 +109,9 @@ export async function auditLocalVersion(
       )
         throw new Error("远端地址无效");
       await git(root, ["clone", "--no-checkout", "--no-local", "--", remote, directory]);
-      folders.push({ name: repo.alias, path: directory });
       result.remoteRefs = await frozenRefs(git, directory);
-      log("仓库快照已获取：" + repo.alias);
+      // Distinct prefix: this probes the repository, it does not mark it as part of the review.
+      log("已获取远端快照：" + repo.alias);
       const resolveBranch = async (branch: string) => {
         if (!valid(branch)) throw new Error("需求分支名无效或缺失");
         const clean = branch
@@ -117,14 +124,53 @@ export async function auditLocalVersion(
         if (!ref) throw new Error(repo.alias + "：远端分支不存在：" + clean);
         return ref.sha as string;
       };
+      // A branch that has not moved past its comparison branch carries nothing to ship; it only
+      // brought the repository in as context. Unresolvable comparisons stay in scope.
+      const compareName = (repo.compare_branch || "").replace(/^origin\//, "") || production;
+      const baseSha = await resolveBranch(compareName).catch(() => "");
+      const activeEntries = [];
+      for (const entry of entries) {
+        if (!baseSha) {
+          activeEntries.push(entry);
+          continue;
+        }
+        const tip = await resolveBranch(entry.branch).catch(() => "");
+        const ahead = tip
+          ? Number(
+              await git(directory, ["rev-list", "--count", baseSha + ".." + tip]).catch(() => "1"),
+            )
+          : 1;
+        if (ahead > 0) activeEntries.push(entry);
+        else
+          log(entry.alias + "：" + entry.branch + " 相对 " + compareName + " 无改动，不纳入审查");
+      }
+      if (!activeEntries.length) {
+        // Nothing in this repository changed; drop the result rather than report an empty pass.
+        results.splice(results.indexOf(result), 1);
+        emptyRepositories.add(repositoryId);
+        excludedRepositories.push({
+          repositoryId,
+          alias: repo.alias,
+          reason: "分支相对 " + compareName + " 无改动",
+        });
+        log("已排除：" + repo.alias + "（分支相对 " + compareName + " 无改动）");
+        // Already-cloned repositories still count as fetched; the total now excludes this one.
+        reportTotal(groups.length - index - 1);
+        continue;
+      }
+      entries.length = 0;
+      entries.push(...activeEntries);
+      folders.push({ name: repo.alias, path: directory });
+      kept += 1;
+      log("仓库快照已获取：" + repo.alias);
       const p = await resolveBranch(production),
         s = await resolveBranch(staging);
       result.refs = { production: p, staging: s };
-      for (const branch of [...new Set(entries.map((entry) => entry.branch))])
+      for (const branch of [...new Set(activeEntries.map((entry) => entry.branch))])
         result.branches.push({
           name: branch,
           sha: await resolveBranch(branch),
-          requirementIds: entries
+          requirementIds: activeEntries
             .filter((entry) => entry.branch === branch)
             .map((entry) => entry.requirement_id),
         });
@@ -160,8 +206,11 @@ export async function auditLocalVersion(
       log(repo.alias + "：检查失败");
     }
   }
+  const coveredMounts = initial.mounts.filter(
+    (mount) => !emptyRepositories.has(mount.repository_id),
+  );
   const uncoveredRequirements = (initial.requirements as Array<{ id: string; key: string }>).filter(
-    (requirement) => !initial.mounts.some((mount) => mount.requirement_id === requirement.id),
+    (requirement) => !coveredMounts.some((mount) => mount.requirement_id === requirement.id),
   );
   const stale = false;
   const result = stale
@@ -183,6 +232,7 @@ export async function auditLocalVersion(
       2,
     ),
   );
+  if (!results.length) throw new Error("所有关联分支相对对比分支均无改动，无可审查的仓库");
   const snapshot = {
     type: "release-integrity",
     formatVersion: 4,

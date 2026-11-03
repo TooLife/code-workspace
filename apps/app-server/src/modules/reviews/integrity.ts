@@ -18,7 +18,7 @@ export function releaseSnapshot(db: WorkbenchDatabase, id: string) {
     .all(id);
   const mounts = db
     .prepare(
-      "SELECT er.requirement_id, er.repository_id, er.branch, r.alias, r.canonical_path, r.remote_url, r.review_enabled FROM effective_requirement_repositories er JOIN repositories r ON r.id=er.repository_id JOIN version_requirements vr ON vr.requirement_id=er.requirement_id JOIN requirements req ON req.id=er.requirement_id AND req.cancelled_at IS NULL WHERE vr.version_id=? ORDER BY er.repository_id,er.requirement_id,er.branch",
+      "SELECT er.requirement_id, er.repository_id, er.branch, r.alias, r.canonical_path, r.remote_url, r.review_enabled, r.commit_compare_branch AS compare_branch FROM effective_requirement_repositories er JOIN repositories r ON r.id=er.repository_id JOIN version_requirements vr ON vr.requirement_id=er.requirement_id JOIN requirements req ON req.id=er.requirement_id AND req.cancelled_at IS NULL WHERE vr.version_id=? ORDER BY er.repository_id,er.requirement_id,er.branch",
     )
     .all(id) as Array<{
     requirement_id: string;
@@ -28,6 +28,7 @@ export function releaseSnapshot(db: WorkbenchDatabase, id: string) {
     canonical_path: string;
     remote_url: string | null;
     review_enabled: number;
+    compare_branch: string;
   }>;
   return { version, requirements, mounts };
 }
@@ -81,9 +82,16 @@ export function registerReleaseIntegrity(app: FastifyInstance, contexts: Workben
       error: job.error,
       logs,
       result: run?.result || null,
+      // The total shrinks as unchanged repositories drop out, so read the last figure logged.
       total:
+        Number(
+          [...logs]
+            .reverse()
+            .find((line) => line.startsWith("审查仓库总数："))
+            ?.split("：")[1] || 0,
+        ) ||
         snapshot?.results.length ||
-        Number(logs.find((line) => line.startsWith("审查仓库总数："))?.split("：")[1] || 0),
+        0,
       fetched: logs.filter((line) => line.startsWith("仓库快照已获取：")).length,
       reviewing: logs.some((line) => line.startsWith("开始完整性检查：")),
       delivery,

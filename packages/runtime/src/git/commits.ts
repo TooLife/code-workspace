@@ -79,6 +79,41 @@ async function latestComparison(
   return entry.result;
 }
 
+/**
+ * Whether a branch carries work of its own relative to its comparison branch. A mount that
+ * only reuses the comparison branch, or a branch that has not diverged, is context rather than
+ * a change the release has to ship. Anything that cannot be resolved counts as changed: a
+ * missing repository must never quietly shrink the release.
+ */
+export async function branchHasChanges(
+  cwd: string,
+  branch: string,
+  compareBranch: string,
+): Promise<boolean> {
+  if (!fs.existsSync(cwd)) return true;
+  const baseline = normalizeCommitCompareBranch(compareBranch) || "production";
+  const target = normalizeCommitCompareBranch(branch);
+  if (!target) return true;
+  try {
+    const base = await latestComparison(cwd, baseline, false);
+    if ("unavailable" in base) return true;
+    const candidates = ["refs/remotes/origin/" + target, "refs/heads/" + target];
+    for (const candidate of candidates) {
+      try {
+        const tip = await git(cwd, ["rev-parse", "--verify", "--end-of-options", candidate]);
+        // A branch already merged into the baseline is no longer a change to ship.
+        const ahead = Number(await git(cwd, ["rev-list", "--count", base.commit + ".." + tip]));
+        return ahead > 0;
+      } catch {
+        /* Try the next form: a local branch may exist before it is fetched. */
+      }
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 export async function readWorkspaceCommits(mount: Mount, offset = 0, refresh = false) {
   const compareBranch = normalizeCommitCompareBranch(mount.commit_compare_branch);
   const empty = {
