@@ -16,6 +16,11 @@ export function workspaceSlugFrom(requirement: Requirement) {
   return base + "-" + index;
 }
 
+/** 从需求创建 Workspace 时的默认名称与描述；工作台单独创建时不给默认值。 */
+export function workspaceDefaultsFrom(requirement: Requirement) {
+  return { slug: workspaceSlugFrom(requirement), description: requirement.title };
+}
+
 export function draftsFromRequirement(requirement?: Requirement | null) {
   return (requirement?.repositories || []).map((repo) => ({
     repositoryId: repo.repositoryId,

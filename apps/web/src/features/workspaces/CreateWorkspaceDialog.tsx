@@ -8,7 +8,7 @@ import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
 import { assistantAccount } from "../assistant/controller.ts";
 import { OptionalRequirementField } from "../requirements/OptionalRequirementField.tsx";
-import { draftsFromRequirement, workspaceSlugFrom } from "./workspace-draft.ts";
+import { draftsFromRequirement, workspaceDefaultsFrom } from "./workspace-draft.ts";
 import {
   WorkspaceRepositoryPicker,
   WorkspaceSelectionPreview,
@@ -60,8 +60,9 @@ export function CreateWorkspaceDialog({
     mutationFn: (id: string) => api<Requirement>("/requirements/" + id),
     onSuccess: (detail) => {
       setLinked(detail);
-      setSlug((value) => (value.trim() ? value : workspaceSlugFrom(detail)));
-      setDescription((value) => (value.trim() ? value : detail.title));
+      const defaults = workspaceDefaultsFrom(detail);
+      setSlug((value) => (value.trim() ? value : defaults.slug));
+      setDescription((value) => (value.trim() ? value : defaults.description));
       setDrafts((items) =>
         items.length ? items : withDefaultFromRef(draftsFromRequirement(detail)),
       );
@@ -100,8 +101,9 @@ export function CreateWorkspaceDialog({
     setDrafts(withDefaultFromRef(initial));
     setActiveId(initial[0]?.repositoryId || "");
     setSearch("");
-    setSlug(requirement ? workspaceSlugFrom(requirement) : "");
-    setDescription(requirement?.title || "");
+    const defaults = requirement ? workspaceDefaultsFrom(requirement) : null;
+    setSlug(defaults?.slug || "");
+    setDescription(defaults?.description || "");
     setLinked(null);
     mutation.reset();
     pick.reset();

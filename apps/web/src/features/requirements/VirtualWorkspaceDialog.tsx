@@ -6,6 +6,7 @@ import { type Job, type Repository, type Requirement, type Workspace } from "../
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
 import { JOB_DONE, JobPanel } from "../jobs/JobPanel.tsx";
+import { workspaceDefaultsFrom } from "../workspaces/workspace-draft.ts";
 import {
   WorkspaceRepositoryPicker,
   WorkspaceSelectionPreview,
@@ -118,15 +119,24 @@ export function VirtualWorkspaceDialog({
     );
     setDrafts(initial);
     setActiveId(initial[0]?.repositoryId || "");
-    setName(virtualWorkspace?.slug || requirement.workspaceSlug || requirement.key);
-    setDescription(virtualWorkspace?.description || "");
+    const defaults = workspaceDefaultsFrom(requirement);
+    setName(virtualWorkspace?.slug || defaults.slug);
+    setDescription(virtualWorkspace ? virtualWorkspace.description || "" : defaults.description);
     setSearch("");
     setSource("");
     setParseErrors([]);
     setRecognizeOpen(false);
     setJobId("");
     mutation.reset();
-  }, [visible, virtualId, virtualWorkspace, requirement.workspaceSlug, requirement.key, mutation]);
+  }, [
+    visible,
+    virtualId,
+    virtualWorkspace,
+    requirement.key,
+    requirement.title,
+    requirement.workspaces,
+    mutation,
+  ]);
   function recognize() {
     const invalid: string[] = [];
     const matched: Array<{ repositoryId: string; branch: string }> = [];
