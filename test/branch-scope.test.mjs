@@ -200,6 +200,10 @@ test("report labels keep staging coverage when merge conflicts", () => {
     "未包含（abcdef0）",
   );
   assert.equal(inclusionLabel({ expectedCommits: ["abc"] }, true), "未完成检查");
+  assert.equal(
+    inclusionLabel({ unresolved: "core：远端分支不存在：gone_branch" }, true),
+    "分支异常：core：远端分支不存在：gone_branch",
+  );
   const report = readableReport(
     {
       version: { name: "v1" },
@@ -222,4 +226,35 @@ test("report labels keep staging coverage when merge conflicts", () => {
   assert.match(report, /需求未配置仓库：/);
   assert.match(report, /#33456 新增 三方提货-国企优品-销/);
   assert.doesNotMatch(report, /检查未完成/);
+});
+
+test("a missing branch is its own anomaly and leaves the others reviewed", async (t) => {
+  const { cwd, refs, shas } = await diagramRepo(t);
+  const branches = versionBranches(refs);
+  // One recorded name never reached the remote; the rest of the repository still resolves.
+  branches.push({
+    name: "never_pushed",
+    sha: "",
+    requirementIds: [],
+    unresolved: "core：远端分支不存在：never_pushed",
+  });
+  const result = await branchScope(
+    git,
+    cwd,
+    shas.production,
+    shas.staging,
+    refs,
+    branches,
+    "production",
+    "staging",
+  );
+  const missing = branches.find((branch) => branch.name === "never_pushed");
+  assert.equal(missing.status, "UNRESOLVED");
+  assert.equal(missing.expectedCommits, undefined);
+  assert.equal(branches.find((branch) => branch.name === "personal_1").status, "COVERED");
+  assert.equal(branches.find((branch) => branch.name === "personal_2").status, "COVERED");
+  assert.equal(result.nonVersionEntries.length, 0);
+  // The anomaly still blocks a clean pass, so it cannot be mistaken for a reviewed branch.
+  assert.equal(scopeStatus(false, branches, result.nonVersionEntries), "WARN");
+  assert.match(inclusionLabel(missing, false), /^分支异常：/);
 });

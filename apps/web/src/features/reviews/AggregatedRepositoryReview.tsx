@@ -159,6 +159,7 @@ export function AggregatedRepositoryReview({ version }: { version: Version }) {
               <div className="version-branch-list">
                 {repo.branches?.map((name) => {
                   const branch = result?.branches.find((item) => clean(item.name) === clean(name));
+                  const unresolved = usable && !excluded && Boolean(branch?.unresolved);
                   const known = usable && !excluded && !failed && Boolean(branch?.expectedCommits);
                   const included = known && !branch?.missingCommits?.length;
                   const missing = branch?.missingCommits || [];
@@ -166,18 +167,29 @@ export function AggregatedRepositoryReview({ version }: { version: Version }) {
                     missing.length <= 3
                       ? missing.map((sha) => sha.slice(0, 7)).join("、")
                       : missing.length + " 个提交";
-                  const label = known
-                    ? included
-                      ? "版本内已包含"
-                      : "版本内未包含（" + missingText + "）"
-                    : reason;
+                  const label = unresolved
+                    ? branch?.unresolved || "分支异常：远端不存在"
+                    : known
+                      ? included
+                        ? "版本内已包含"
+                        : "版本内未包含（" + missingText + "）"
+                      : reason;
                   return (
                     <div
                       className="aggregate-branch aggregate-reviewed-branch"
                       key={name}
                       title={name + " · " + label}
                     >
-                      {statusIcon(known ? (included ? "included" : "missing") : "unknown", label)}
+                      {statusIcon(
+                        unresolved
+                          ? "missing"
+                          : known
+                            ? included
+                              ? "included"
+                              : "missing"
+                            : "unknown",
+                        label,
+                      )}
                       <code>{name}</code>
                     </div>
                   );

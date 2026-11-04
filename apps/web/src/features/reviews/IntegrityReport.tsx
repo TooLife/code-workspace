@@ -4,6 +4,7 @@ type Branch = {
   expectedCommits?: string[];
   missingCommits?: string[];
   coveredCommits?: string[];
+  unresolved?: string;
 };
 type OutsideEntry = { kind: "branch" | "commit"; name?: string; sha: string; reason: string };
 type RepositoryResult = {
@@ -28,6 +29,12 @@ export function uncoveredRequirementText(items: Array<{ key: string; title?: str
   return items.map((item) => (item.title ? item.key + " " + item.title : item.key)).join("、");
 }
 function inclusionLabel(branch: Branch, incomplete: boolean) {
+  if (branch.unresolved)
+    return (
+      <span className="ir-missing" title={branch.unresolved}>
+        分支异常
+      </span>
+    );
   if (incomplete || !branch.expectedCommits) return "未完成检查";
   const missing = branch.missingCommits || [];
   if (!missing.length) return <span className="ir-added">已包含</span>;
@@ -63,6 +70,7 @@ export function IntegrityReport({ analysis }: { analysis: ReportAnalysis }) {
       {analysis.results.map((repo) => {
         const outside = repo.nonVersionEntries || [];
         const incomplete = repo.status === "ERROR";
+        const unresolvedBranches = repo.branches.filter((branch) => branch.unresolved);
         return (
           <section className="ir-repository" key={repo.repositoryId}>
             <header>
@@ -70,6 +78,12 @@ export function IntegrityReport({ analysis }: { analysis: ReportAnalysis }) {
               <span className="ir-simple-count">{reviewLabel(repo.status)}</span>
             </header>
             {incomplete && <p className="ir-note">{repo.error || "检查失败。"}</p>}
+            {unresolvedBranches.length > 0 && (
+              <p className="ir-note ir-missing">
+                分支异常：{unresolvedBranches.map((branch) => branch.name).join("、")}
+                （远端不存在，可能尚未推送；同仓库其他分支已照常检查）
+              </p>
+            )}
             {repo.status === "CONFLICT" && (
               <p className="ir-note">
                 staging 合入 production 存在冲突；以下仍是 staging 内容检查。

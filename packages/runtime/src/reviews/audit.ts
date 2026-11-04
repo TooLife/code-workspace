@@ -112,17 +112,27 @@ export async function auditLocalVersion(
       result.remoteRefs = await frozenRefs(git, directory);
       // Distinct prefix: this probes the repository, it does not mark it as part of the review.
       log("已获取远端快照：" + repo.alias);
-      const resolveBranch = async (branch: string) => {
-        if (!valid(branch)) throw new Error("需求分支名无效或缺失");
-        const clean = branch
+      const cleanBranchName = (branch: string) =>
+        branch
           .replace(/^refs\/remotes\/origin\//, "")
           .replace(/^origin\//, "")
           .replace(/^refs\/heads\//, "");
+      // A missing name is that branch's own anomaly: the rest of the repository still gets
+      // reviewed, so one stale record cannot hide every other branch in the same repository.
+      const resolveOptional = async (branch: string) => {
+        if (!valid(branch)) return { sha: "", error: "需求分支名无效或缺失" };
+        const clean = cleanBranchName(branch);
         const ref = result.remoteRefs.find(
           (item: { name: string; sha: string }) => item.name === clean,
         );
-        if (!ref) throw new Error(repo.alias + "：远端分支不存在：" + clean);
-        return ref.sha as string;
+        return ref
+          ? { sha: ref.sha as string, error: "" }
+          : { sha: "", error: repo.alias + "：远端分支不存在：" + clean };
+      };
+      const resolveBranch = async (branch: string) => {
+        const { sha, error } = await resolveOptional(branch);
+        if (!sha) throw new Error(error);
+        return sha;
       };
       // A branch that has not moved past its comparison branch carries nothing to ship; it only
       // brought the repository in as context. Unresolvable comparisons stay in scope.
@@ -166,14 +176,18 @@ export async function auditLocalVersion(
       const p = await resolveBranch(production),
         s = await resolveBranch(staging);
       result.refs = { production: p, staging: s };
-      for (const branch of [...new Set(activeEntries.map((entry) => entry.branch))])
+      for (const branch of [...new Set(activeEntries.map((entry) => entry.branch))]) {
+        const resolution = await resolveOptional(branch);
         result.branches.push({
           name: branch,
-          sha: await resolveBranch(branch),
+          sha: resolution.sha,
+          ...(resolution.error ? { unresolved: resolution.error } : {}),
           requirementIds: activeEntries
             .filter((entry) => entry.branch === branch)
             .map((entry) => entry.requirement_id),
         });
+        if (resolution.error) log(resolution.error);
+      }
       log("开始完整性检查：" + repo.alias);
       let mergeConflict = false;
       try {

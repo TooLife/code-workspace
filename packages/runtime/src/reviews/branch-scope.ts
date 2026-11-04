@@ -8,6 +8,8 @@ type Branch = {
   missingCommits?: string[];
   coveredCommits?: string[];
   status?: string;
+  /** Set when the branch could not be resolved on the remote; the rest of the repository still runs. */
+  unresolved?: string;
 };
 export type OutsideEntry = {
   kind: "branch" | "commit";
@@ -41,7 +43,8 @@ export function scopeStatus(
   nonVersionEntries: OutsideEntry[],
 ) {
   if (conflict) return "CONFLICT";
-  return branches.some((branch) => (branch.missingCommits || []).length) || nonVersionEntries.length
+  return branches.some((branch) => branch.unresolved || (branch.missingCommits || []).length) ||
+    nonVersionEntries.length
     ? "WARN"
     : "PASS";
 }
@@ -69,6 +72,12 @@ export async function branchScope(
   };
   const accounted = new Set<string>();
   for (const branch of branches) {
+    // An unresolved name has no history to compare; it keeps its own entry instead of
+    // blocking the repository, and is reported as an anomaly by the caller.
+    if (branch.unresolved) {
+      branch.status = "UNRESOLVED";
+      continue;
+    }
     const expected = [...(await history(branch.sha))];
     branch.expectedCommits = expected;
     branch.coveredCommits = expected.filter((sha) => incoming.has(sha));
