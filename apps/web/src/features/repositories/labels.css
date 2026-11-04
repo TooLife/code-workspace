@@ -33,3 +33,12 @@
   color: #87909f;
   background: #f3f4f6;
 }
+.repository-summary-labels {
+  margin-top: 0;
+  max-height: 160px;
+  overflow: auto;
+}
+.repository-entity-label {
+  color: #5b6e8a;
+  background: #f0f3f8;
+}

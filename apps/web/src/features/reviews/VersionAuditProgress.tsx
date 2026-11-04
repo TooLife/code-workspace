@@ -4,35 +4,58 @@ import { useEffect, useState } from "react";
 import { api } from "../../shared/api/client";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { ReportNotificationDialog } from "../notifications/ReportNotificationDialog.tsx";
+import { AiBranchReview } from "./AiBranchReview.tsx";
+import { AgentTraceDialog } from "./SemanticReview.tsx";
+
+const ACK = "cwm.ai-branch-review.ack";
+
+type Progress = {
+  jobId: string;
+  runId: string;
+  state: string;
+  error?: string;
+  logs: string[];
+  result: string | null;
+  total: number;
+  fetched: number;
+  reviewing: boolean;
+  delivery: { state: string; message: string } | null;
+  workspaceFile: string | null;
+  localResult?: unknown;
+};
+
+type AiState = "idle" | "running" | "done" | "failed";
+
 export function VersionAuditProgress({ versionId }: { versionId: string }) {
-  type Progress = {
-    jobId: string;
-    runId: string;
-    state: string;
-    error?: string;
-    logs: string[];
-    result: string | null;
-    total: number;
-    fetched: number;
-    reviewing: boolean;
-    delivery: { state: string; message: string } | null;
-    workspaceFile: string | null;
-    localResult?: unknown;
-  };
   const [open, setOpen] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [aiRun, setAiRun] = useState("");
+  const [aiState, setAiState] = useState<AiState>("idle");
+  const [traceOpen, setTraceOpen] = useState(false);
   const client = useQueryClient();
+  const reports = useQuery({
+    queryKey: ["integrity-reports", versionId],
+    queryFn: () => api<Array<{ id: string }>>("/versions/" + versionId + "/integrity-reports"),
+    enabled: open,
+  });
   const progress = useQuery({
     queryKey: ["audit-progress", versionId],
     queryFn: () => api<Progress | null>("/versions/" + versionId + "/audit-progress"),
-    refetchInterval: (q) =>
-      open || ["pending", "running"].includes(q.state.data?.state || "") ? 1500 : false,
+    enabled: open,
+    refetchInterval: (query) =>
+      ["pending", "running"].includes(query.state.data?.state || "") ? 1500 : false,
   });
   const start = useMutation({
     mutationFn: () =>
       api<{ jobId: string }>("/versions/" + versionId + "/audits", { method: "POST", body: "{}" }),
     onSuccess: () => {
-      setOpen(true);
+      setSaved(false);
+      setSaveError("");
+      setAiRun("");
+      setAiState("idle");
       client.invalidateQueries({ queryKey: ["audit-progress", versionId] });
     },
   });
@@ -41,134 +64,181 @@ export function VersionAuditProgress({ versionId }: { versionId: string }) {
     finished = data?.state === "succeeded",
     failed = Boolean(data && ["failed", "cancelled", "interrupted"].includes(data.state));
   useEffect(() => {
-    if (data && !["pending", "running"].includes(data.state)) {
-      client.invalidateQueries({ queryKey: ["integrity-reports", versionId] });
-      client.invalidateQueries({ queryKey: ["version", versionId] });
-    }
-  }, [data?.state, data?.runId, versionId, client]);
+    if (!open || !armed || start.isPending || progress.isPending || progress.isFetching) return;
+    setArmed(false);
+    if (data) return;
+    if (localStorage.getItem(ACK) === "1") start.mutate();
+    else setConfirming(true);
+  }, [armed, data, open, progress.isFetching, progress.isPending, start.isPending, start.mutate]);
   useEffect(() => {
-    setSaved(false);
-  }, [data?.runId]);
-  const sent = data?.delivery?.state === "sent";
-  const stages = [
-    {
-      title: "拉取 version-workspace",
-      text: data?.total
-        ? `${data.fetched} / ${data.total} 个仓库快照已获取`
-        : "准备独立审查目录与远端分支快照",
-      state:
-        data?.total && data.fetched === data.total
-          ? "done"
-          : failed || finished
-            ? "warning"
-            : "active",
-    },
-    {
-      title: finished ? "审查结束" : "审查中",
-      text: "逐仓库对照 staging，检查版本内提交是否进入及是否多出清单外变更",
-      state: finished ? "done" : failed ? "warning" : data?.reviewing ? "active" : "waiting",
-    },
-    {
-      title: finished ? "已完成" : failed ? "未完成" : "生成报告",
-      text: finished
-        ? "检查结论：" + data?.result + "；完成不代表发布通过"
-        : failed
-          ? "任务异常或中断，请查看日志"
-          : "保存报告与固定 SHA 快照",
-      state: finished ? "done" : failed ? "warning" : "waiting",
-    },
-    {
-      title: sent ? "已推送通知" : "推送通知",
-      text: sent
-        ? "平台已确认接收"
-        : data?.delivery
-          ? data.delivery.message
-          : finished
-            ? "等待手动预览并确认发送"
-            : "审查完成后可发送",
-      state: sent
-        ? "done"
-        : data?.delivery && data.delivery.state !== "pending"
-          ? "warning"
-          : "waiting",
-    },
-  ];
+    if (!finished || !data?.localResult || !data.runId || data.jobId !== start.data?.jobId) return;
+    if (saved || saveError) return;
+    let cancelled = false;
+    void api("/versions/" + versionId + "/local-reports", {
+      method: "POST",
+      body: JSON.stringify(data.localResult),
+    })
+      .then(() => {
+        if (cancelled) return;
+        setSaved(true);
+        setAiRun(data.runId);
+        void client.invalidateQueries({ queryKey: ["integrity-reports", versionId] });
+        void client.invalidateQueries({ queryKey: ["version", versionId] });
+      })
+      .catch((error: Error) => {
+        if (!cancelled) setSaveError(error.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    client,
+    data?.jobId,
+    data?.localResult,
+    data?.runId,
+    finished,
+    saveError,
+    saved,
+    start.data?.jobId,
+    versionId,
+  ]);
+  useEffect(() => {
+    if (data && !["pending", "running"].includes(data.state))
+      client.invalidateQueries({ queryKey: ["version", versionId] });
+  }, [client, data?.runId, data?.state, versionId]);
+  const stages = reviewStages(data, { finished, failed, aiState });
+  function begin() {
+    setConfirming(false);
+    localStorage.setItem(ACK, "1");
+    start.mutate();
+  }
   return (
     <>
       <button
         className="primary"
-        disabled={start.isPending || progress.isLoading}
+        disabled={start.isPending}
         onClick={() => {
           setOpen(true);
-          if (!data && !start.isPending) start.mutate();
+          setArmed(true);
         }}
       >
-        {data || start.isPending ? "查看进度" : "版本审查"}
+        {active || aiState === "running" ? "审查中" : data ? "查看进度" : "Staging内容审查"}
       </button>
       <Dialog.Root open={open} onOpenChange={setOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
           <Dialog.Content className="dialog-content audit-progress-dialog">
-            <Dialog.Title>版本审查进度</Dialog.Title>
+            <Dialog.Title>Staging内容审查</Dialog.Title>
             <Dialog.Description>
-              独立拉取、逐仓库检查、保存报告，通知由你确认后发送。关闭窗口不会停止任务。
+              拉取仓库快照后由 AI 比对 staging。关闭窗口不会停止任务。
             </Dialog.Description>
-            {progress.error && <ErrorState error={progress.error} />}{" "}
+            {confirming && (
+              <div className="semantic-confirm" role="group" aria-label="确认 Staging 内容审查">
+                <p>会在本机拉取仓库快照，并用 AI 比对个人分支是否进入 staging。</p>
+                <div className="dialog-actions">
+                  <button type="button" onClick={() => setConfirming(false)}>
+                    取消
+                  </button>
+                  <button type="button" className="primary" onClick={begin}>
+                    确认并审查
+                  </button>
+                </div>
+              </div>
+            )}
+            {progress.error && <ErrorState error={progress.error} />}
             {start.error && <ErrorState error={start.error} />}
             <ol className="audit-progress-steps">
               {stages.map((stage, index) => (
-                <li key={index} className={"audit-step " + stage.state}>
+                <li key={stage.title} className={"audit-step " + stage.state}>
                   <span className="audit-step-number">
                     {stage.state === "done" ? "✓" : index + 1}
                   </span>
                   <div>
-                    <strong>{stage.title}</strong>
+                    <strong>
+                      {stage.title}
+                      {stage.trace && (
+                        <button
+                          type="button"
+                          className="audit-step-link"
+                          disabled={!data?.runId || (aiState === "idle" && !finished)}
+                          onClick={() => setTraceOpen(true)}
+                        >
+                          处理明细
+                        </button>
+                      )}
+                    </strong>
                     <p>{stage.text}</p>
                   </div>
                 </li>
               ))}
             </ol>
-            {data?.error && <p role="alert">{data.error}</p>}
-            {data?.workspaceFile && (
-              <p className="integrity-path">Workspace：{data.workspaceFile}</p>
+            {(data?.error || saveError) && <p role="alert">{data?.error || saveError}</p>}
+            {finished && data && (
+              <AiBranchReview
+                versionId={versionId}
+                runId={data.runId}
+                autostart={aiRun === data.runId}
+                onState={setAiState}
+              />
             )}
-            <details open={active}>
-              <summary>运行日志</summary>
-              <pre className="audit-progress-log">{data?.logs.join("\n") || "正在准备任务…"}</pre>
-            </details>
             <div className="dialog-actions">
               <Dialog.Close asChild>
                 <button type="button">关闭</button>
               </Dialog.Close>
-              {finished && Boolean(data?.localResult) && (
-                <button
-                  onClick={async () => {
-                    try {
-                      await api(`/versions/${versionId}/local-reports`, {
-                        method: "POST",
-                        body: JSON.stringify(data.localResult),
-                      });
-                      setSaved(true);
-                      void client.invalidateQueries();
-                    } catch (error) {
-                      window.alert((error as Error).message);
-                    }
-                  }}
-                  disabled={saved}
-                >
-                  {saved ? "报告已保存到中心" : "保存审查报告到中心"}
-                </button>
-              )}
-              {finished && data && (!data.localResult || saved) && (
+              {(saved || reports.data?.some((report) => report.id === data?.runId)) && data && (
                 <ReportNotificationDialog reportId={data.runId} />
               )}
-              <button type="button" disabled={active} onClick={() => start.mutate()}>
+              <button type="button" disabled={active || aiState === "running"} onClick={begin}>
                 {data ? "重新审查" : "开始审查"}
               </button>
             </div>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+      {data?.runId && (
+        <AgentTraceDialog
+          runId={data.runId}
+          open={traceOpen}
+          live={aiState === "running"}
+          onOpenChange={setTraceOpen}
+        />
+      )}
     </>
   );
+}
+
+function reviewStages(
+  data: Progress | null | undefined,
+  flags: { finished: boolean; failed: boolean; aiState: AiState },
+) {
+  const { finished, failed, aiState } = flags;
+  const snapshotDone = Boolean(data?.total && data.fetched === data.total) || finished;
+  return [
+    {
+      title: "拉取仓库快照",
+      text: data?.total
+        ? `${data.fetched} / ${data.total} 个仓库快照已获取`
+        : "准备独立审查目录与远端分支快照",
+      state: !data ? "waiting" : snapshotDone ? "done" : failed ? "warning" : "active",
+      trace: false,
+    },
+    {
+      title:
+        aiState === "done"
+          ? "AI 比对完成"
+          : aiState === "failed"
+            ? "AI 比对未完成"
+            : "AI 比对 staging",
+      text: "按补丁和提交说明判断个人分支是否进入 staging",
+      state:
+        aiState === "done"
+          ? "done"
+          : aiState === "failed"
+            ? "warning"
+            : aiState === "running" || (finished && aiState === "idle")
+              ? "active"
+              : "waiting",
+      trace: true,
+    },
+  ];
 }

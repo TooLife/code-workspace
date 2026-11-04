@@ -16,6 +16,27 @@ const endpoint = (baseUrl: string, route: string) => {
   return base + (base.endsWith("/v1") ? "" : "/v1") + route;
 };
 
+export type ChatMessage = {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+  tool_call_id?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: "function";
+    function: { name: string; arguments: string };
+  }>;
+};
+
+export type ChatToolCall = { id: string; name: string; arguments: string };
+
+export type ChatCompletion = {
+  content: string;
+  thinking?: string;
+  toolCalls?: ChatToolCall[];
+  tokensIn?: number;
+  tokensOut?: number;
+};
+
 /**
  * The assistant talks to whatever OpenAI-compatible gateway the user configured. Nothing about
  * the gateway is shipped with the app, so a wrong address or model must surface as its own error
@@ -23,15 +44,23 @@ const endpoint = (baseUrl: string, route: string) => {
  */
 export async function completeChat(
   settings: AiSettings,
-  messages: Array<{ role: "system" | "user"; content: string }>,
+  messages: ChatMessage[],
   timeout = 90_000,
-): Promise<string> {
+  extra?: { temperature?: number; max_tokens?: number; tools?: unknown[] },
+): Promise<ChatCompletion> {
   if (!settings.baseUrl || !settings.model) throw new Error("请先配置 AI 模型");
   if (!settings.apiKey) throw new Error("请先配置 AI 模型密钥");
   const response = await fetch(endpoint(settings.baseUrl, "/chat/completions"), {
     method: "POST",
     headers: { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ model: settings.model, messages, stream: false }),
+    body: JSON.stringify({
+      model: settings.model,
+      messages,
+      stream: false,
+      ...(extra?.temperature === undefined ? {} : { temperature: extra.temperature }),
+      ...(extra?.max_tokens === undefined ? {} : { max_tokens: extra.max_tokens }),
+      ...(extra?.tools?.length ? { tools: extra.tools } : {}),
+    }),
     redirect: "error",
     signal: AbortSignal.timeout(timeout),
   });
@@ -41,11 +70,48 @@ export async function completeChat(
         response.status +
         "），请检查地址、密钥与模型权限是否兼容 Chat Completions 协议",
     );
-  const result = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-  const content = result.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim())
+  const result = (await response.json()) as {
+    choices?: Array<{
+      message?: {
+        content?: string | null;
+        reasoning_content?: string | null;
+        reasoning?: string | null;
+        tool_calls?: Array<{
+          id?: string;
+          function?: { name?: string; arguments?: string };
+        }>;
+      };
+    }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+  };
+  const message = result.choices?.[0]?.message;
+  const toolCalls = (message?.tool_calls || [])
+    .filter((call) => call.id && call.function?.name)
+    .map((call) => ({
+      id: String(call.id),
+      name: String(call.function?.name),
+      arguments: String(call.function?.arguments || ""),
+    }));
+  const content = typeof message?.content === "string" ? message.content : "";
+  const thinking =
+    typeof message?.reasoning_content === "string"
+      ? message.reasoning_content
+      : typeof message?.reasoning === "string"
+        ? message.reasoning
+        : "";
+  if (!toolCalls.length && !content.trim())
     throw new Error("模型未返回有效文本，请确认网关兼容 Chat Completions 协议");
-  return content;
+  return {
+    content,
+    ...(thinking.trim() ? { thinking } : {}),
+    ...(toolCalls.length ? { toolCalls } : {}),
+    ...(typeof result.usage?.prompt_tokens === "number"
+      ? { tokensIn: result.usage.prompt_tokens }
+      : {}),
+    ...(typeof result.usage?.completion_tokens === "number"
+      ? { tokensOut: result.usage.completion_tokens }
+      : {}),
+  };
 }
 
 const SYSTEM_PROMPT = [
@@ -116,7 +182,7 @@ export async function suggestPushPlan(
   settings: AiSettings,
   source: PushPlanSource,
 ): Promise<PushPlanSuggestion> {
-  const content = await completeChat(settings, [
+  const { content } = await completeChat(settings, [
     { role: "system", content: SYSTEM_PROMPT },
     { role: "user", content: pushPlanPrompt(source) },
   ]);

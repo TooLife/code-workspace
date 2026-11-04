@@ -5,7 +5,6 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../../shared/api/client";
 import { type Repository } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
-import { PathPicker } from "../../shared/ui/PathPicker.tsx";
 export function RepositoryActions({ repository }: { repository: Repository }) {
   const client = useQueryClient(),
     navigate = useNavigate();
@@ -14,10 +13,10 @@ export function RepositoryActions({ repository }: { repository: Repository }) {
     [confirmation, setConfirmation] = useState("");
   const save = useMutation({
     mutationFn: (body: {
-      path: string;
       subpath: string;
       remoteUrl: string;
       reviewEnabled: boolean;
+      aiSummaryEnabled: boolean;
       commitCompareBranch: string;
     }) => api("/repositories/" + repository.id, { method: "PATCH", body: JSON.stringify(body) }),
     onSuccess: () => {
@@ -59,10 +58,10 @@ export function RepositoryActions({ repository }: { repository: Repository }) {
                 event.preventDefault();
                 const form = new FormData(event.currentTarget);
                 save.mutate({
-                  path: String(form.get("path") || "").trim(),
                   subpath: String(form.get("subpath") || "").trim(),
                   remoteUrl: String(form.get("remoteUrl") || "").trim(),
                   reviewEnabled: form.get("reviewEnabled") === "on",
+                  aiSummaryEnabled: form.get("aiSummaryEnabled") === "on",
                   commitCompareBranch: String(form.get("commitCompareBranch") || "").trim(),
                 });
               }}
@@ -80,10 +79,6 @@ export function RepositoryActions({ repository }: { repository: Repository }) {
                   placeholder="https://host/team/repo.git 或 git@host:team/repo.git"
                 />
                 <small>支持 HTTPS / SSH，可仅登记远程地址；请勿填写密码或令牌。</small>
-              </label>
-              <label>
-                本地路径（可选）
-                <PathPicker name="path" defaultValue={repository.path || ""} />
               </label>
               <label>
                 子目录
@@ -113,6 +108,16 @@ export function RepositoryActions({ repository }: { repository: Repository }) {
                   }
                 />
                 参与版本审查
+              </label>
+              <label className="repository-review-toggle">
+                <input
+                  type="checkbox"
+                  name="aiSummaryEnabled"
+                  defaultChecked={
+                    repository.aiSummaryEnabled !== 0 && repository.aiSummaryEnabled !== false
+                  }
+                />
+                自动 AI 仓库摘要
               </label>
               {save.error && <ErrorState error={save.error} />}
               <div className="dialog-actions">

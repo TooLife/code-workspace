@@ -9,6 +9,7 @@ import { Icon } from "../../shared/ui/Icon.tsx";
 import { SoftPath } from "../../shared/ui/SoftPath.tsx";
 import { NewRepositoryDialog } from "./NewRepositoryDialog.tsx";
 import { RepositoryActions } from "./RepositoryActions.tsx";
+import { RepositoryAiSummaryPanel } from "./RepositoryAiSummary.tsx";
 import { RepositoryLabels } from "./RepositoryLabels.tsx";
 import { RepositoryRemoteAddress } from "./RepositoryRemoteAddress.tsx";
 export function Repositories() {
@@ -62,14 +63,6 @@ export function Repositories() {
                   <section>
                     <h2>仓库信息</h2>
                     <dl>
-                      <dt>本地路径</dt>
-                      <dd>
-                        {detail.data.path ? (
-                          <SoftPath text={detail.data.path} />
-                        ) : (
-                          <code>尚未配置</code>
-                        )}
-                      </dd>
                       <dt>Commit 对比分支</dt>
                       <dd>
                         <code>{detail.data.commitCompareBranch || "production"}</code>
@@ -79,6 +72,13 @@ export function Repositories() {
                         {detail.data.reviewEnabled === 0 || detail.data.reviewEnabled === false
                           ? "不参与审查"
                           : "参与审查"}
+                      </dd>
+                      <dt>自动 AI 摘要</dt>
+                      <dd>
+                        {detail.data.aiSummaryEnabled === 0 ||
+                        detail.data.aiSummaryEnabled === false
+                          ? "已关闭"
+                          : "已开启"}
                       </dd>
                       <dt>远程地址</dt>
                       <dd>
@@ -98,6 +98,7 @@ export function Repositories() {
                       )}
                     </dl>
                   </section>
+                  <RepositoryAiSummaryPanel repository={detail.data} />
                 </aside>
               </div>
             </>
@@ -133,10 +134,7 @@ export function Repositories() {
               </Link>
             ))
           ) : (
-            <Empty
-              title="还没有仓库"
-              detail="点击「新增仓库」登记远程地址或本地路径，不会克隆代码。"
-            />
+            <Empty title="还没有仓库" detail="点击「新增仓库」登记远程地址，不会克隆代码。" />
           )}
         </div>
       )}

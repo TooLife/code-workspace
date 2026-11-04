@@ -3,13 +3,16 @@ import { type ReportAnalysis } from "./IntegrityReport";
 export function UncoveredRequirementMark({
   versionId,
   requirementId,
+  enabled = true,
 }: {
   versionId: string;
   requirementId: string;
+  enabled?: boolean;
 }) {
   const reports = useApiQuery<{ analysis?: ReportAnalysis }[]>(
     ["integrity-reports", versionId],
     "/versions/" + versionId + "/integrity-reports",
+    enabled,
   );
   if (
     !reports.data?.[0]?.analysis?.uncoveredRequirements?.some((item) => item.id === requirementId)

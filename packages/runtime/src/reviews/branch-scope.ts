@@ -1,3 +1,11 @@
+import {
+  loadCommitDetails,
+  parseNameStatus,
+  takeCommitDetails,
+  type CommitDetail,
+} from "./commit-details.ts";
+import { applyPatchEquivalence, type EquivalentCommit } from "./patch-equivalence.ts";
+
 type Git = (cwd: string, args: string[]) => Promise<string>;
 type Ref = { name: string; sha: string };
 type Branch = {
@@ -10,6 +18,10 @@ type Branch = {
   status?: string;
   /** Set when the branch could not be resolved on the remote; the rest of the repository still runs. */
   unresolved?: string;
+  commitDetails?: CommitDetail[];
+  detailsTruncated?: boolean;
+  /** 补丁与提交说明都一致、但提交号不同的个人分支提交。 */
+  equivalentCommits?: EquivalentCommit[];
 };
 export type OutsideEntry = {
   kind: "branch" | "commit";
@@ -17,6 +29,8 @@ export type OutsideEntry = {
   sha: string;
   reason: string;
   commits?: string[];
+  commitDetails?: CommitDetail[];
+  detailsTruncated?: boolean;
 };
 const lines = (text: string) => (text ? text.split("\n") : []);
 export const cleanBranch = (name: string) =>
@@ -49,7 +63,8 @@ export function scopeStatus(
     : "PASS";
 }
 
-// Only graph ancestry and tree identity participate in classification. No commit messages.
+// Ancestry is the first pass. A missing branch commit can still match one unattributed
+// staging commit when that patch-id is unique and the subject plus body are the same.
 export async function branchScope(
   git: Git,
   cwd: string,
@@ -133,17 +148,19 @@ export async function branchScope(
   for (const [sha, ...parents] of nodes) {
     if (parents.length < 2) {
       if (accounted.has(sha)) continue;
-      const changed = await git(cwd, [
-        "diff-tree",
-        "--root",
-        "--no-commit-id",
-        "--name-only",
-        "-r",
-        "--no-ext-diff",
-        "--no-textconv",
-        sha,
-      ]);
-      if (changed) fallback.set(sha, { kind: "commit", sha, reason: "未识别来源分支" });
+      const changed = parseNameStatus(
+        await git(cwd, [
+          "diff-tree",
+          "--root",
+          "--no-commit-id",
+          "--name-status",
+          "-r",
+          "--no-ext-diff",
+          "--no-textconv",
+          sha,
+        ]),
+      );
+      if (changed.length) fallback.set(sha, { kind: "commit", sha, reason: "未识别来源分支" });
     } else if (!accounted.has(sha)) {
       // Do not repeat the side branch's normal merged files as an additional commit.
       // Preserve unassigned merge-resolution changes, including historical conflict resolution.
@@ -162,12 +179,23 @@ export async function branchScope(
       }
       if (
         independent &&
-        (await git(cwd, ["diff", "--name-only", "--no-ext-diff", "--no-textconv", parents[0], sha]))
+        parseNameStatus(
+          await git(cwd, [
+            "diff",
+            "--name-status",
+            "--no-ext-diff",
+            "--no-textconv",
+            parents[0],
+            sha,
+          ]),
+        ).length
       )
         fallback.set(sha, { kind: "commit", sha, reason: "未归属分支的合并变动" });
     }
   }
+  await applyPatchEquivalence(git, cwd, branches, fallback);
   nonVersionEntries.push(...fallback.values());
+  await attachCommitDetails(git, cwd, branches, nonVersionEntries);
   return {
     nonVersionEntries,
     extraCommits: [...fallback.keys()],
@@ -175,4 +203,26 @@ export async function branchScope(
     remoteLatestCommitId: productionSha,
     mergedStagingCommitId: stagingSha,
   };
+}
+
+async function attachCommitDetails(
+  git: Git,
+  cwd: string,
+  branches: Branch[],
+  nonVersionEntries: OutsideEntry[],
+) {
+  const lists = [
+    ...branches.map((branch) => branch.expectedCommits || []),
+    ...nonVersionEntries.map((entry) => (entry.commits?.length ? entry.commits : [entry.sha])),
+  ];
+  const bySha = await loadCommitDetails(git, cwd, lists.flat());
+  const apply = (shas: string[]) => takeCommitDetails(bySha, shas);
+  for (const branch of branches) {
+    if (!branch.expectedCommits) continue;
+    Object.assign(branch, apply(branch.expectedCommits));
+  }
+  for (const entry of nonVersionEntries) {
+    const shas = entry.commits?.length ? entry.commits : [entry.sha];
+    Object.assign(entry, apply(shas));
+  }
 }

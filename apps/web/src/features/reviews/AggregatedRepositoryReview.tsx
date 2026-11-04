@@ -4,9 +4,20 @@ import { type Repository, type Version } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
 import { PushPlanDialog } from "../releases/PushPlanDialog.tsx";
-import { reviewLabel, uncoveredRequirementText, type ReportAnalysis } from "./IntegrityReport";
+import {
+  commitWithSubject,
+  reviewLabel,
+  uncoveredRequirementText,
+  type ReportAnalysis,
+} from "./IntegrityReport";
 import { VersionAuditProgress } from "./VersionAuditProgress.tsx";
-export function AggregatedRepositoryReview({ version }: { version: Version }) {
+export function AggregatedRepositoryReview({
+  version,
+  enabled = true,
+}: {
+  version: Version;
+  enabled?: boolean;
+}) {
   type Report = {
     id: string;
     result: string;
@@ -17,12 +28,13 @@ export function AggregatedRepositoryReview({ version }: { version: Version }) {
   const reports = useApiQuery<Report[]>(
     ["integrity-reports", version.id],
     "/versions/" + version.id + "/integrity-reports",
+    enabled,
   );
   const registry = useApiQuery<Repository[]>(["repositories"], "/repositories");
   const report = reports.data?.[0];
   const historical = false;
   const usable = Boolean(
-    report && !report.stale && !historical && report.analysis && report.analysis.formatVersion >= 4,
+    report && !report.stale && !historical && report.analysis && report.analysis.formatVersion >= 5,
   );
   const clean = (name: string) =>
     name
@@ -72,6 +84,7 @@ export function AggregatedRepositoryReview({ version }: { version: Version }) {
     );
   }
   const uncovered = report?.analysis?.uncoveredRequirements || [];
+  const loadingSide = !enabled || (reports.isLoading && !reports.data);
   return (
     <article className="panel aggregate-review-panel">
       <div className="panel-heading aggregate-review-heading">
@@ -88,8 +101,8 @@ export function AggregatedRepositoryReview({ version }: { version: Version }) {
                 ? "报告已过期"
                 : historical
                   ? "历史报告"
-                  : (report.analysis?.formatVersion || 0) < 4
-                    ? "需重新审查"
+                  : (report.analysis?.formatVersion || 0) < 5
+                    ? "旧审查口径，请重新审查"
                     : reviewLabel(report.result)}
             </span>
           )}
@@ -104,7 +117,7 @@ export function AggregatedRepositoryReview({ version }: { version: Version }) {
             ? "版本范围或配置已变化，请重新审查。"
             : historical
               ? "当前选择历史报告，分支状态不作为当前结论。"
-              : "旧报告不支持当前审查口径，请重新审查。"}
+              : "旧审查口径，请重新审查"}
         </p>
       )}
       {uncovered.length > 0 && (
@@ -112,115 +125,139 @@ export function AggregatedRepositoryReview({ version }: { version: Version }) {
           需求未配置仓库：{uncoveredRequirementText(uncovered)}
         </p>
       )}
+      {loadingSide && <p className="ir-note">正在加载聚合仓库…</p>}
       {reports.error && <ErrorState error={reports.error} />}
-      <div className="aggregate-review-legend">
-        {statusIcon("included", "版本内已包含")}已包含 {statusIcon("missing", "版本内未包含")}未包含{" "}
-        {statusIcon("outside", "非版本内")}非版本内
-      </div>
-      <div className="version-repository-groups">
-        {orderedRepositories.map((repo) => {
-          const excluded = isExcluded(repo);
-          const result = report?.analysis?.results.find(
-            (item) => item.repositoryId === repo.id || item.alias === repo.alias,
-          );
-          const failed = Boolean(result && result.status === "ERROR");
-          const reason = excluded
-            ? "不参与审查"
-            : !report
-              ? "未审查"
-              : !usable
-                ? "无有效当前审查结论"
-                : failed
-                  ? result?.error || "检查失败"
-                  : result?.status === "CONFLICT"
-                    ? "staging 合入 production 冲突"
-                    : "未完成检查";
-          return (
-            <div className="version-repository-group" key={repo.id || repo.alias}>
-              <div className="version-repository-heading">
-                <span className="aggregate-repo-icon">
-                  <Icon name="repo" />
-                </span>
-                {repo.id ? (
-                  <Link to={"/repositories/" + repo.id}>{repo.alias}</Link>
-                ) : (
-                  <strong>{repo.alias}</strong>
-                )}
-                <small>
-                  {excluded
-                    ? "不参与审查"
-                    : failed
-                      ? "检查未完成"
-                      : result?.status === "CONFLICT"
-                        ? "合入 production 冲突"
-                        : (repo.branches?.length || 0) + " 个版本内分支"}
-                </small>
+      {!loadingSide && usable && <h4 className="semantic-column-title">提交覆盖</h4>}
+      {!loadingSide && (
+        <div className="aggregate-review-legend">
+          {statusIcon("included", "版本内已包含")}已包含 {statusIcon("missing", "版本内未包含")}
+          未包含 {statusIcon("outside", "非版本内")}非版本内
+        </div>
+      )}
+      {!loadingSide && (
+        <div className="version-repository-groups">
+          {orderedRepositories.map((repo) => {
+            const excluded = isExcluded(repo);
+            const result = report?.analysis?.results.find(
+              (item) => item.repositoryId === repo.id || item.alias === repo.alias,
+            );
+            const failed = Boolean(result && result.status === "ERROR");
+            const reason = excluded
+              ? "不参与审查"
+              : !report
+                ? "未审查"
+                : !usable
+                  ? "无有效当前审查结论"
+                  : failed
+                    ? result?.error || "检查失败"
+                    : result?.status === "CONFLICT"
+                      ? "staging 合入 production 冲突"
+                      : "未完成检查";
+            return (
+              <div className="version-repository-group" key={repo.id || repo.alias}>
+                <div className="version-repository-heading">
+                  <span className="aggregate-repo-icon">
+                    <Icon name="repo" />
+                  </span>
+                  {repo.id ? (
+                    <Link to={"/repositories/" + repo.id}>{repo.alias}</Link>
+                  ) : (
+                    <strong>{repo.alias}</strong>
+                  )}
+                  <small>
+                    {excluded
+                      ? "不参与审查"
+                      : failed
+                        ? "检查未完成"
+                        : result?.status === "CONFLICT"
+                          ? "合入 production 冲突"
+                          : (repo.branches?.length || 0) + " 个版本内分支"}
+                  </small>
+                </div>
+                <div className="version-branch-list">
+                  {repo.branches?.map((name) => {
+                    const branch = result?.branches.find(
+                      (item) => clean(item.name) === clean(name),
+                    );
+                    const unresolved = usable && !excluded && Boolean(branch?.unresolved);
+                    const known =
+                      usable && !excluded && !failed && Boolean(branch?.expectedCommits);
+                    const included = known && !branch?.missingCommits?.length;
+                    const differentSha = included && Boolean(branch?.equivalentCommits?.length);
+                    const missing = branch?.missingCommits || [];
+                    const missingLabeled = missing.map((sha) =>
+                      commitWithSubject(sha, branch?.commitDetails),
+                    );
+                    const missingText =
+                      missingLabeled.length <= 3
+                        ? missingLabeled.join("、")
+                        : missingLabeled.length + " 个提交";
+                    const label = unresolved
+                      ? branch?.unresolved || "分支异常：远端不存在"
+                      : known
+                        ? included
+                          ? differentSha
+                            ? "版本内已包含（提交号不同）"
+                            : "版本内已包含"
+                          : "版本内未包含（" + missingText + "）"
+                        : reason;
+                    return (
+                      <div
+                        className="aggregate-branch aggregate-reviewed-branch"
+                        key={name}
+                        title={name + " · " + label}
+                      >
+                        {statusIcon(
+                          unresolved
+                            ? "missing"
+                            : known
+                              ? included
+                                ? "included"
+                                : "missing"
+                              : "unknown",
+                          label,
+                        )}
+                        <code>{name}</code>
+                      </div>
+                    );
+                  })}
+                  {(repo.hasUnknownBranch || !repo.branches?.length) && (
+                    <span className="muted">未记录分支</span>
+                  )}
+                  {!excluded &&
+                    result?.nonVersionEntries?.flatMap((entry) => {
+                      const reasonLabel =
+                        usable && !failed ? "非版本内：" + entry.reason : "历史记录";
+                      const details = entry.commitDetails?.length
+                        ? entry.commitDetails
+                        : [{ sha: entry.sha, shortSha: entry.sha.slice(0, 7), subject: "" }];
+                      return details.map((detail) => {
+                        const sha = String(detail.sha || entry.sha);
+                        const labeled = commitWithSubject(sha, [detail]);
+                        const text = entry.name ? entry.name + " / " + labeled : labeled;
+                        return (
+                          <div
+                            className="aggregate-branch aggregate-reviewed-branch aggregate-outside-branch"
+                            key={entry.kind + ":" + (entry.name || entry.sha) + ":" + sha}
+                            title={
+                              text +
+                              " · " +
+                              (usable && !failed ? entry.reason : "历史记录，不代表当前结论")
+                            }
+                          >
+                            {statusIcon(usable && !failed ? "outside" : "unknown", reasonLabel)}
+                            <code>{text}</code>
+                          </div>
+                        );
+                      });
+                    })}
+                </div>
               </div>
-              <div className="version-branch-list">
-                {repo.branches?.map((name) => {
-                  const branch = result?.branches.find((item) => clean(item.name) === clean(name));
-                  const unresolved = usable && !excluded && Boolean(branch?.unresolved);
-                  const known = usable && !excluded && !failed && Boolean(branch?.expectedCommits);
-                  const included = known && !branch?.missingCommits?.length;
-                  const missing = branch?.missingCommits || [];
-                  const missingText =
-                    missing.length <= 3
-                      ? missing.map((sha) => sha.slice(0, 7)).join("、")
-                      : missing.length + " 个提交";
-                  const label = unresolved
-                    ? branch?.unresolved || "分支异常：远端不存在"
-                    : known
-                      ? included
-                        ? "版本内已包含"
-                        : "版本内未包含（" + missingText + "）"
-                      : reason;
-                  return (
-                    <div
-                      className="aggregate-branch aggregate-reviewed-branch"
-                      key={name}
-                      title={name + " · " + label}
-                    >
-                      {statusIcon(
-                        unresolved
-                          ? "missing"
-                          : known
-                            ? included
-                              ? "included"
-                              : "missing"
-                            : "unknown",
-                        label,
-                      )}
-                      <code>{name}</code>
-                    </div>
-                  );
-                })}
-                {(repo.hasUnknownBranch || !repo.branches?.length) && (
-                  <span className="muted">未记录分支</span>
-                )}
-                {!excluded &&
-                  result?.nonVersionEntries?.map((entry) => (
-                    <div
-                      className="aggregate-branch aggregate-reviewed-branch aggregate-outside-branch"
-                      key={entry.kind + ":" + (entry.name || entry.sha)}
-                      title={
-                        (entry.name || entry.sha) +
-                        " · " +
-                        (usable && !failed ? entry.reason : "历史记录，不代表当前结论")
-                      }
-                    >
-                      {statusIcon(
-                        usable && !failed ? "outside" : "unknown",
-                        usable && !failed ? "非版本内：" + entry.reason : "历史记录",
-                      )}
-                      <code>{entry.name || entry.sha.slice(0, 12)}</code>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          );
-        })}
-        {!version.repositories?.length && <p>尚无关联仓库</p>}
-      </div>
+            );
+          })}
+          {!version.repositories?.length && <p>尚无关联仓库</p>}
+        </div>
+      )}
     </article>
   );
 }

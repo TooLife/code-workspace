@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../shared/api/client";
 import { useApiQuery } from "../../shared/hooks/useApiQuery.ts";
@@ -16,6 +16,10 @@ export function VersionDetail({ id }: { id: string }) {
   const client = useQueryClient();
   const { data, error } = useApiQuery<Version>(["version", id], `/versions/${id}`);
   const [jobId, setJobId] = useState("");
+  const [sideReady, setSideReady] = useState(false);
+  useEffect(() => {
+    setSideReady(true);
+  }, [id]);
   const audit = useMutation({
     mutationFn: () =>
       api<{ jobId: string }>(`/versions/${id}/audits`, { method: "POST", body: "{}" }),
@@ -81,7 +85,11 @@ export function VersionDetail({ id }: { id: string }) {
                   <Link className="version-requirement-key" to={`/requirements/${item.id}`}>
                     {item.key}
                   </Link>
-                  <UncoveredRequirementMark versionId={data.id} requirementId={item.id} />
+                  <UncoveredRequirementMark
+                    versionId={data.id}
+                    requirementId={item.id}
+                    enabled={sideReady}
+                  />
                 </div>
                 <Link className="version-requirement-title" to={`/requirements/${item.id}`}>
                   {item.title}
@@ -101,7 +109,7 @@ export function VersionDetail({ id }: { id: string }) {
           )}
         </div>
         <aside className="version-repositories-column">
-          <AggregatedRepositoryReview version={data} />
+          <AggregatedRepositoryReview version={data} enabled={sideReady} />
         </aside>
       </div>
     </section>

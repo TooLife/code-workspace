@@ -10,7 +10,11 @@ import {
   type StoredNotifications,
 } from "../../infrastructure/credential-store.ts";
 import { releaseSnapshot, snapshotHash } from "../reviews/integrity.ts";
-import { inclusionLabel, uncoveredRequirementLines } from "../reviews/report-format.ts";
+import { uncoveredRequirementLines } from "../reviews/report-format.ts";
+import {
+  stagingCoverage,
+  stagingCoverageText,
+} from "../../../../../packages/runtime/src/reviews/staging-coverage.ts";
 import { renderPushPlan } from "@code-workspace/core";
 import { pushPlanDraft } from "../releases/push-plan.ts";
 type Channel = { platform: "wecom" | "feishu"; webhook: string; secret: string };
@@ -233,8 +237,7 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
     if (!c?.webhook) throw new Error("请先配置版本审查 Webhook");
     const current = releaseSnapshot(db, run.version_id);
     const stale = snapshotHash(snapshot.input) !== snapshotHash(current);
-    if ((snapshot.formatVersion || 1) < 4)
-      throw new Error("此报告使用旧审查口径，请重新审查后发送分支清单");
+    if ((snapshot.formatVersion || 1) < 5) throw new Error("旧审查口径，请重新审查");
     const rows = snapshot.results as any[];
     const timeParts = new Intl.DateTimeFormat("en-GB", {
       timeZone: "Asia/Shanghai",
@@ -260,42 +263,22 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
       ":" +
       part("second");
     const passed =
-      run.result === "PASS" &&
+      (snapshot.coverageResult || run.result) === "PASS" &&
       !stale &&
       !(snapshot.uncoveredRequirements || []).length &&
       rows.every((r) => r.status === "PASS" && !(r.nonVersionEntries || []).length);
+    const conflicts = rows
+      .filter((row) => row.status === "CONFLICT")
+      .map((row) => row.alias + "：staging 合入 production 存在冲突");
+    const coverage = stagingCoverageText(stagingCoverage(snapshot));
     const content = [
       "【版本审查】" + (current.version?.name || snapshot.version.name),
       "发布日期：" + (current.version?.release_date || "待定"),
       "审查时间：" + reviewTime,
       "结果：" + (passed ? "审查通过" : "审查不通过"),
       ...uncoveredRequirementLines(snapshot.uncoveredRequirements),
-      ...rows.flatMap((r) => {
-        const outside = r.nonVersionEntries || [];
-        return [
-          "",
-          r.alias,
-          ...(r.status === "CONFLICT" ? ["staging 合入 production 存在冲突"] : []),
-          "版本内分支：",
-          ...r.branches.map(
-            (branch: any) =>
-              "- " + branch.name + "：" + inclusionLabel(branch, r.status === "ERROR"),
-          ),
-          ...(!r.branches.length ? ["- 未获取清单"] : []),
-          ...(outside.length
-            ? [
-                "staging 多出的非版本内分支：",
-                ...outside.map(
-                  (entry: any) =>
-                    "- " +
-                    (entry.name || entry.sha) +
-                    "：" +
-                    (entry.kind === "branch" ? "本次引入，未在版本清单" : entry.reason),
-                ),
-              ]
-            : []),
-        ];
-      }),
+      ...(conflicts.length ? ["", ...conflicts] : []),
+      ...(coverage ? ["", coverage] : []),
     ].join("\n");
     if (Buffer.byteLength(content) > 3800) throw new Error("通知摘要过长");
     const fingerprint = createHash("sha256")

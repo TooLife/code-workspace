@@ -31,6 +31,29 @@ export type Workspace = {
   requirement?: Requirement | null;
 };
 
+export type RepositoryAiSummary = {
+  domain?: string;
+  role?: string;
+  matchTerms?: string[];
+  matchHints?: { strong?: string[]; weak?: string[] };
+  structured?: boolean;
+  entities?: {
+    language?: string;
+    scanned?: boolean;
+    items?: Array<{ name: string; path: string; package?: string }>;
+    truncated?: boolean;
+    note?: string;
+  };
+  techStack?: { items?: string[]; evidence?: string[] };
+  summary?: string;
+  model?: string;
+  finishedAt?: string;
+  rounds?: number;
+  status?: string;
+  error?: string;
+  source?: { kind?: string; headSha?: string };
+};
+
 export type Repository = {
   commitCompareBranch?: string;
   id: string;
@@ -39,6 +62,11 @@ export type Repository = {
   subpath: string;
   remoteUrl?: string;
   reviewEnabled?: number | boolean;
+  aiSummaryEnabled?: number | boolean;
+  aiSummary?: RepositoryAiSummary | null;
+  aiSummaryHead?: string | null;
+  aiSummaryUpdatedAt?: string | null;
+  aiSummaryError?: string | null;
   branches?: string[];
   hasUnknownBranch?: boolean;
   requirements?: Requirement[];

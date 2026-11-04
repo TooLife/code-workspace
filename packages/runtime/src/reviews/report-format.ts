@@ -2,12 +2,18 @@ export function reviewLabel(status: string) {
   return status === "PASS" ? "审查通过" : "审查不通过";
 }
 export function inclusionLabel(
-  branch: { expectedCommits?: string[]; missingCommits?: string[]; unresolved?: string },
+  branch: {
+    expectedCommits?: string[];
+    missingCommits?: string[];
+    unresolved?: string;
+    equivalentCommits?: unknown[];
+  },
   incomplete: boolean,
 ) {
   if (branch.unresolved) return "分支异常：" + branch.unresolved;
   if (incomplete || !branch.expectedCommits) return "未完成检查";
   const missing = branch.missingCommits || [];
+  if (!missing.length && (branch.equivalentCommits || []).length) return "已包含（提交号不同）";
   if (!missing.length) return "已包含";
   const shorts = missing.map((sha) => sha.slice(0, 7));
   return shorts.length <= 3

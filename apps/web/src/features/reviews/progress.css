@@ -74,7 +74,26 @@
   font-size: 12px;
 }
 .audit-step strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-size: 13px;
+}
+.audit-step-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: #155eef;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.audit-step-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.audit-step-link:disabled {
+  color: #98a3b2;
+  cursor: not-allowed;
 }
 .audit-step p {
   margin: 6px 0 0;

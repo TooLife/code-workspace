@@ -208,6 +208,12 @@ const MIGRATIONS: Array<string | ((db: Database.Database) => void)> = [
     configs TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
   );`,
+  // 自动 AI 仓库摘要：开关与最近一次本机扫描写回的结果（实体边界 / 技术栈 / 整体摘要）。
+  `ALTER TABLE repositories ADD COLUMN ai_summary_enabled INTEGER NOT NULL DEFAULT 0 CHECK(ai_summary_enabled IN (0, 1));
+   ALTER TABLE repositories ADD COLUMN ai_summary_json TEXT;
+   ALTER TABLE repositories ADD COLUMN ai_summary_head TEXT;
+   ALTER TABLE repositories ADD COLUMN ai_summary_updated_at TEXT;
+   ALTER TABLE repositories ADD COLUMN ai_summary_error TEXT;`,
 ];
 
 function dropRequirementWorkspaceUnique(db: Database.Database) {

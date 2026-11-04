@@ -46,6 +46,35 @@ export const snapshotHash = (snapshot: any) =>
       ),
     )
     .digest("hex");
+/** 列表只保留提交号与标题，去掉文件清单等明细，避免版本页解析整份快照。 */
+function slimCommitDetails(value: unknown) {
+  if (!Array.isArray(value)) return undefined;
+  return value.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const detail = item as Record<string, unknown>;
+    return {
+      sha: detail.sha,
+      shortSha: detail.shortSha,
+      subject: detail.subject,
+    };
+  });
+}
+
+function slimAnalysis(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(slimAnalysis);
+  if (!value || typeof value !== "object") return value;
+  const next: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "detailsTruncated") continue;
+    if (key === "commitDetails") {
+      next[key] = slimCommitDetails(item);
+      continue;
+    }
+    next[key] = slimAnalysis(item);
+  }
+  return next;
+}
+
 export function registerReleaseIntegrity(app: FastifyInstance, contexts: WorkbenchContextManager) {
   app.get("/api/versions/:id/audit-progress", async (request) => {
     const { db, queue } = contexts.current();
@@ -112,16 +141,16 @@ export function registerReleaseIntegrity(app: FastifyInstance, contexts: Workben
       return {
         id: run.id,
         result: run.result,
-        reportMd: run.report_md,
         createdAt: run.created_at,
         workspaceFile: snapshot.workspaceFile,
-        analysis: {
+        analysis: slimAnalysis({
           results: snapshot.results,
           excludedRepositories: snapshot.excludedRepositories || [],
           requirements: snapshot.input?.requirements || [],
           uncoveredRequirements: snapshot.uncoveredRequirements || [],
           formatVersion: snapshot.formatVersion || 1,
-        },
+          semanticReview: snapshot.semanticReview,
+        }),
         stale: snapshotHash(snapshot.input) !== snapshotHash(releaseSnapshot(db, id)),
       };
     });

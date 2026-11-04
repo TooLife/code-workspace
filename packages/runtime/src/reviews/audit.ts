@@ -30,6 +30,10 @@ export interface ReviewInput {
     compare_branch?: string;
   }>;
 }
+export function reviewCloneDirectory(root: string, repositoryId: string) {
+  return path.join(root, repositoryId.replace(/[^a-zA-Z0-9_-]/g, "_"));
+}
+
 export async function auditLocalVersion(
   initial: ReviewInput,
   root: string,
@@ -80,7 +84,7 @@ export async function auditLocalVersion(
   for (const [index, repositoryId] of groups.entries()) {
     const entries = includedMounts.filter((entry) => entry.repository_id === repositoryId),
       repo = entries[0];
-    const directory = path.join(root, repositoryId.replace(/[^a-zA-Z0-9_-]/g, "_"));
+    const directory = reviewCloneDirectory(root, repositoryId);
     const result: any = {
       repositoryId,
       alias: repo.alias,
@@ -249,7 +253,7 @@ export async function auditLocalVersion(
   if (!results.length) throw new Error("所有关联分支相对对比分支均无改动，无可审查的仓库");
   const snapshot = {
     type: "release-integrity",
-    formatVersion: 4,
+    formatVersion: 5,
     version: initial.version,
     input: initial,
     inputHash: inputHash,

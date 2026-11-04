@@ -322,6 +322,109 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+.semantic-column-title,
+.semantic-review h4 {
+  margin: 16px 0 8px;
+  font-size: 14px;
+}
+.semantic-confirm {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.semantic-confirm ul {
+  margin: 8px 0;
+  padding-left: 18px;
+}
+.semantic-findings,
+.semantic-trace {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  padding-left: 18px;
+}
+.semantic-summary {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 480px;
+  overflow: auto;
+}
+.semantic-findings li {
+  display: grid;
+  gap: 4px;
+}
+.agent-trace-overlay {
+  z-index: 40;
+}
+.agent-trace-dialog {
+  z-index: 41;
+  width: min(920px, 94vw);
+  max-height: 86vh;
+  overflow: auto;
+}
+.agent-tool-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #f6f8fb;
+  font:
+    12px/1.4 ui-monospace,
+    monospace;
+  cursor: pointer;
+}
+.agent-tool-tag.ok {
+  color: #168058;
+}
+.agent-tool-tag.fail {
+  color: #b23c3c;
+}
+.agent-tool-tag code {
+  overflow-wrap: anywhere;
+  font: inherit;
+  color: inherit;
+}
+.agent-trace-steps li:has(.agent-tool-tag) {
+  border: 0;
+  padding: 0;
+}
+.agent-trace-steps {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+  padding-left: 0;
+  list-style: none;
+}
+.agent-trace-steps li {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+.agent-trace-steps header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.agent-trace-steps h5 {
+  margin: 8px 0 4px;
+  font-size: 12px;
+}
+.agent-trace-steps pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow: auto;
+  background: transparent;
+}
 .aggregate-review-heading-actions button {
   white-space: nowrap;
 }

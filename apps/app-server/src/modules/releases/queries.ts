@@ -82,7 +82,7 @@ export function versionDetail(db: WorkbenchDatabase, id: string): JsonObject | u
   });
   const audit = db
     .prepare(
-      "SELECT id, result, report_md, created_at FROM audit_runs WHERE version_id = ? ORDER BY created_at DESC LIMIT 1",
+      "SELECT id, result, created_at FROM audit_runs WHERE version_id = ? ORDER BY created_at DESC LIMIT 1",
     )
     .get(id);
   return {

@@ -9,6 +9,11 @@ import {
   inclusionLabel,
   readableReport,
 } from "../apps/app-server/src/modules/reviews/report-format.ts";
+import { createReviewTools } from "../packages/runtime/src/ai/review-tools.ts";
+import {
+  pairPatchIdentities,
+  PATCH_MESSAGE_NOTE,
+} from "../packages/runtime/src/reviews/patch-equivalence.ts";
 
 function git(cwd, args) {
   return new Promise((resolve, reject) =>
@@ -257,4 +262,133 @@ test("a missing branch is its own anomaly and leaves the others reviewed", async
   // The anomaly still blocks a clean pass, so it cannot be mistaken for a reviewed branch.
   assert.equal(scopeStatus(false, branches, result.nonVersionEntries), "WARN");
   assert.match(inclusionLabel(missing, false), /^分支异常：/);
+});
+
+test("a unique patch with the same message counts as included under a different sha", () => {
+  const same = { patchId: "patch", subject: "feat: same", body: "body line" };
+  const paired = pairPatchIdentities(
+    [{ ...same, sha: "branchsha" }],
+    [{ ...same, sha: "stagings" }],
+  );
+  assert.equal(paired.length, 1);
+  assert.equal(paired[0].kind, "same");
+  const ambiguous = pairPatchIdentities(
+    [
+      { ...same, sha: "one" },
+      { ...same, sha: "two" },
+    ],
+    [{ ...same, sha: "staging" }],
+  );
+  assert.equal(ambiguous.length, 0);
+  const differed = pairPatchIdentities(
+    [{ ...same, sha: "branchsha", body: "one" }],
+    [{ ...same, sha: "stagings", body: "two" }],
+  );
+  assert.equal(differed[0].kind, "message");
+});
+
+async function cherryPickedRepo(t, rewriteMessage) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "branch-scope-pick-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  await git(cwd, ["init", "-b", "production"]);
+  await commitFile(cwd, "README", "base\n", "base");
+  await git(cwd, ["checkout", "-b", "personal"]);
+  fs.writeFileSync(path.join(cwd, "feature"), "feature\n");
+  await git(cwd, ["add", "--", "feature"]);
+  await git(cwd, ["commit", "-m", "feat: same", "-m", "body line"]);
+  const personal = await git(cwd, ["rev-parse", "HEAD"]);
+  await git(cwd, ["checkout", "production"]);
+  await commitFile(cwd, "extra", "prod\n", "prod move");
+  await git(cwd, ["checkout", "-b", "staging"]);
+  await git(cwd, ["cherry-pick", personal]);
+  if (rewriteMessage)
+    await git(cwd, ["commit", "--amend", "-m", "feat: other", "-m", "other body"]);
+  const picked = await git(cwd, ["rev-parse", "HEAD"]);
+  const refs = [];
+  for (const name of ["production", "staging", "personal"]) {
+    const sha = await git(cwd, ["rev-parse", name]);
+    await git(cwd, ["update-ref", "refs/remotes/origin/" + name, sha]);
+    refs.push({ name, sha });
+  }
+  return {
+    cwd,
+    refs,
+    personal,
+    picked,
+    shas: Object.fromEntries(refs.map((ref) => [ref.name, ref.sha])),
+  };
+}
+
+test("cherry-pick with the same message is included and dropped from extras", async (t) => {
+  const { cwd, refs, shas, personal, picked } = await cherryPickedRepo(t, false);
+  const branches = [{ name: "personal", sha: shas.personal, requirementIds: ["personal"] }];
+  const result = await branchScope(
+    git,
+    cwd,
+    shas.production,
+    shas.staging,
+    refs,
+    branches,
+    "production",
+    "staging",
+  );
+  assert.equal(branches[0].status, "COVERED");
+  assert.deepEqual(branches[0].missingCommits, []);
+  assert.deepEqual(branches[0].equivalentCommits, [{ sha: personal, stagingSha: picked }]);
+  assert.equal(result.nonVersionEntries.length, 0);
+  assert.equal(inclusionLabel(branches[0], false), "已包含（提交号不同）");
+  assert.equal(scopeStatus(false, branches, result.nonVersionEntries), "PASS");
+});
+
+test("cherry-pick with a different message stays missing and notes the extra", async (t) => {
+  const { cwd, refs, shas, personal } = await cherryPickedRepo(t, true);
+  const branches = [{ name: "personal", sha: shas.personal, requirementIds: ["personal"] }];
+  const result = await branchScope(
+    git,
+    cwd,
+    shas.production,
+    shas.staging,
+    refs,
+    branches,
+    "production",
+    "staging",
+  );
+  assert.equal(branches[0].status, "MISSING");
+  assert.deepEqual(branches[0].missingCommits, [personal]);
+  assert.equal(result.nonVersionEntries.length, 1);
+  assert.match(result.nonVersionEntries[0].reason, new RegExp(PATCH_MESSAGE_NOTE));
+  assert.match(inclusionLabel(branches[0], false), /未包含（/);
+  assert.equal(scopeStatus(false, branches, result.nonVersionEntries), "WARN");
+});
+
+test("compare_staging reports a same-message cherry-pick as included", async (t) => {
+  const { cwd } = await cherryPickedRepo(t, false);
+  const tools = createReviewTools({
+    git,
+    cloneDir: () => cwd,
+    branches: () => ["production", "staging", "personal"],
+    ranges: () => ({ production: "production", staging: "staging", branches: ["personal"] }),
+  });
+  const compared = await tools
+    .find((tool) => tool.name === "compare_staging")
+    .execute({ repository: "repo" });
+  assert.equal(compared.branches[0].result, "已包含（提交号不同）");
+  assert.equal(compared.branches[0].matched[0].subject, "feat: same");
+  assert.equal(compared.extras.length, 0);
+});
+
+test("compare_staging treats a missing remote branch as not included", async () => {
+  const tools = createReviewTools({
+    git: async () => {
+      throw new Error("fatal: unknown revision");
+    },
+    cloneDir: () => "/tmp/review",
+    branches: () => ["production", "staging", "gone"],
+    ranges: () => ({ production: "production", staging: "staging", branches: ["gone"] }),
+  });
+  const compared = await tools
+    .find((tool) => tool.name === "compare_staging")
+    .execute({ repository: "repo" });
+  assert.equal(compared.branches[0].result, "未包含");
+  assert.equal(compared.extras.length, 0);
 });

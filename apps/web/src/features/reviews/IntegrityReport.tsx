@@ -1,12 +1,34 @@
 import "./integrity-report.css";
+type CommitRef = { sha?: string; shortSha?: string; subject?: string };
 type Branch = {
   name: string;
   expectedCommits?: string[];
   missingCommits?: string[];
   coveredCommits?: string[];
   unresolved?: string;
+  equivalentCommits?: Array<{ sha: string; stagingSha: string }>;
+  commitDetails?: CommitRef[];
 };
-type OutsideEntry = { kind: "branch" | "commit"; name?: string; sha: string; reason: string };
+type OutsideEntry = {
+  kind: "branch" | "commit";
+  name?: string;
+  sha: string;
+  reason: string;
+  commitDetails?: CommitRef[];
+};
+export function commitWithSubject(sha: string, details?: CommitRef[]) {
+  const short = sha.slice(0, 7);
+  const detail = details?.find(
+    (item) =>
+      item.sha === sha ||
+      item.shortSha === short ||
+      (typeof item.sha === "string" && item.sha.startsWith(short)),
+  );
+  const subject = String(detail?.subject || "")
+    .replace(/[\r\n]+/g, " ")
+    .trim();
+  return subject ? short + "：" + subject : short;
+}
 type RepositoryResult = {
   repositoryId: string;
   alias: string;
@@ -15,12 +37,34 @@ type RepositoryResult = {
   branches: Branch[];
   nonVersionEntries?: OutsideEntry[];
 };
+export type SemanticReview = {
+  findings: Array<{
+    repository: string;
+    branch: string;
+    kind: string;
+    severity: string;
+    message: string;
+    evidence: { shas: string[]; files?: string[] };
+  }>;
+  coverage?: Array<{
+    repository: string;
+    branches: Array<{ name: string; included: boolean }>;
+    extras: Array<{ sha: string; subject: string }>;
+  }>;
+  summary: string;
+  model: string;
+  finishedAt: string;
+  rounds: number;
+  status: "complete" | "incomplete" | "failed";
+  error?: string;
+};
 export type ReportAnalysis = {
   results: RepositoryResult[];
   excludedRepositories: { repositoryId: string; alias: string; reason: string }[];
   requirements: { id: string; key: string; title: string }[];
   uncoveredRequirements: { id: string; key: string; title?: string }[];
   formatVersion: number;
+  semanticReview?: SemanticReview;
 };
 export function reviewLabel(status: string) {
   return status === "PASS" ? "审查通过" : "审查不通过";
@@ -37,14 +81,16 @@ function inclusionLabel(branch: Branch, incomplete: boolean) {
     );
   if (incomplete || !branch.expectedCommits) return "未完成检查";
   const missing = branch.missingCommits || [];
+  if (!missing.length && (branch.equivalentCommits || []).length)
+    return <span className="ir-added">已包含（提交号不同）</span>;
   if (!missing.length) return <span className="ir-added">已包含</span>;
-  const shorts = missing.map((sha) => sha.slice(0, 7));
+  const labeled = missing.map((sha) => commitWithSubject(sha, branch.commitDetails));
   const text =
-    shorts.length <= 3
-      ? "未包含（" + shorts.join("、") + "）"
-      : "未包含（" + shorts.length + " 个提交）";
+    labeled.length <= 3
+      ? "未包含（" + labeled.join("、") + "）"
+      : "未包含（" + labeled.length + " 个提交）";
   return (
-    <span className="ir-missing" title={shorts.join("、")}>
+    <span className="ir-missing" title={labeled.join("、")}>
       {text}
     </span>
   );
@@ -54,13 +100,10 @@ function UncoveredRequirementsNote({ items }: { items: Array<{ key: string; titl
   return <p className="ir-note ir-missing">需求未配置仓库：{uncoveredRequirementText(items)}</p>;
 }
 export function IntegrityReport({ analysis }: { analysis: ReportAnalysis }) {
-  if (analysis.formatVersion < 4)
+  if (analysis.formatVersion < 5)
     return (
       <>
-        <p className="ir-note">
-          此报告使用旧审查口径。请点击“重新审查”，按 staging 相对 production
-          的提交图检查版本内分支是否进入、提交是否合并，以及是否多出清单外变更。
-        </p>
+        <p className="ir-note">旧审查口径，请重新审查</p>
         <UncoveredRequirementsNote items={analysis.uncoveredRequirements || []} />
       </>
     );
