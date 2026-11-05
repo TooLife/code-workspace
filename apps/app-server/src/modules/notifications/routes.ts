@@ -15,6 +15,7 @@ import {
   stagingCoverage,
   stagingCoverageText,
 } from "../../../../../packages/runtime/src/reviews/staging-coverage.ts";
+import { scriptChangesText } from "../../../../../packages/runtime/src/reviews/script-changes.ts";
 import { renderPushPlan } from "@code-workspace/core";
 import { pushPlanDraft } from "../releases/push-plan.ts";
 type Channel = { platform: "wecom" | "feishu"; webhook: string; secret: string };
@@ -271,6 +272,7 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
       .filter((row) => row.status === "CONFLICT")
       .map((row) => row.alias + "：staging 合入 production 存在冲突");
     const coverage = stagingCoverageText(stagingCoverage(snapshot));
+    const scripts = scriptChangesText(snapshot.scriptChanges);
     const content = [
       "【版本审查】" + (current.version?.name || snapshot.version.name),
       "发布日期：" + (current.version?.release_date || "待定"),
@@ -279,6 +281,7 @@ export function registerNotifications(app: FastifyInstance, contexts: WorkbenchC
       ...uncoveredRequirementLines(snapshot.uncoveredRequirements),
       ...(conflicts.length ? ["", ...conflicts] : []),
       ...(coverage ? ["", coverage] : []),
+      ...(scripts ? ["", scripts] : []),
     ].join("\n");
     if (Buffer.byteLength(content) > 3800) throw new Error("通知摘要过长");
     const fingerprint = createHash("sha256")

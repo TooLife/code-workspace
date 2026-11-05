@@ -20,6 +20,10 @@ function enabled(repository: Repository) {
   return repository.aiSummaryEnabled !== 0 && repository.aiSummaryEnabled !== false;
 }
 
+function reviewEnabled(repository: Repository) {
+  return repository.reviewEnabled !== 0 && repository.reviewEnabled !== false;
+}
+
 export function RepositoryAiSummaryPanel({ repository }: { repository: Repository }) {
   const client = useQueryClient();
   const starting = useRef(false);
@@ -105,74 +109,92 @@ export function RepositoryAiSummaryPanel({ repository }: { repository: Repositor
       .catch((failure: Error) => setError(failure.message));
   }, [client, job.data, jobId, posted, repository.id]);
 
-  if (!on) {
-    return (
-      <section>
-        <h2>AI 仓库摘要</h2>
-        <p className="muted">已关闭。可在「编辑仓库」中开启自动 AI 仓库摘要。</p>
-      </section>
-    );
-  }
-
   const summary = repository.aiSummary;
   const entities = summary?.entities;
   const tech = summary?.techStack?.items || [];
   const strong = summary?.matchHints?.strong || [];
+  const alert = error || job.data?.error || repository.aiSummaryError || "";
 
   return (
-    <section>
-      <h2>AI 仓库摘要</h2>
-      <div className="workspace-actions" style={{ marginBottom: "0.75rem" }}>
-        <button
-          type="button"
-          disabled={running || !configured}
-          onClick={() => setForceToken((value) => value + 1)}
-        >
-          {running ? "生成中…" : "重新生成"}
-        </button>
+    <article className="panel repository-profile-panel">
+      <div className="panel-heading repository-profile-heading">
+        <h3>仓库画像</h3>
+        <div className="repository-profile-actions">
+          {on && (
+            <button
+              type="button"
+              disabled={running || !configured}
+              onClick={() => setForceToken((value) => value + 1)}
+            >
+              {running ? "生成中…" : "重新生成"}
+            </button>
+          )}
+        </div>
       </div>
+
+      <div className="repository-profile-meta">
+        <span className="repository-entity-label" title="Commit 对比分支">
+          对比 <code>{repository.commitCompareBranch || "production"}</code>
+        </span>
+        <span
+          className={
+            "repository-review-label " + (reviewEnabled(repository) ? "enabled" : "disabled")
+          }
+        >
+          {reviewEnabled(repository) ? "参与审查" : "不参与审查"}
+        </span>
+        <span className={"repository-review-label " + (on ? "enabled" : "disabled")}>
+          {on ? "自动摘要" : "关闭摘要"}
+        </span>
+        {summary?.domain && (
+          <span className="repository-review-label enabled">{summary.domain}</span>
+        )}
+        {summary?.role && summary.role !== "unknown" && (
+          <span className="repository-entity-label">{summary.role}</span>
+        )}
+      </div>
+
+      {!on && (
+        <p className="muted repository-profile-empty">
+          已关闭自动 AI 仓库摘要。可在「编辑仓库」中开启，用于后续需求创建 Workspace 时预关联仓库。
+        </p>
+      )}
+
       {on && !configured && settings.isSuccess && (
         <p className="muted">请先在设置中配置本机 AI 模型。</p>
       )}
-      {running && <p className="muted">正在扫描源码并生成摘要…</p>}
-      {(error || job.data?.error || repository.aiSummaryError) && (
-        <p role="alert">{error || job.data?.error || repository.aiSummaryError}</p>
-      )}
-      {(summary?.domain || summary?.role) && (
-        <div className="repository-labels repository-summary-labels">
-          {summary.domain && (
-            <span className="repository-review-label enabled">{summary.domain}</span>
-          )}
-          {summary.role && summary.role !== "unknown" && (
-            <span className="repository-entity-label">{summary.role}</span>
-          )}
-        </div>
-      )}
-      {entities && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <h3>实体边界</h3>
-          {entities.scanned ? (
-            <>
-              {entities.note && <p className="muted">{entities.note}</p>}
-              <div className="repository-labels repository-summary-labels">
-                {(entities.items || []).slice(0, 40).map((item) => (
-                  <span key={item.path} className="repository-entity-label" title={item.path}>
-                    {item.name}
-                  </span>
-                ))}
-              </div>
-              {(entities.items?.length || 0) > 40 && (
-                <p className="muted">仅展示前 40 个，完整列表已写入摘要结果。</p>
-              )}
-            </>
-          ) : (
-            <p className="muted">{entities.note || "未扫描实体边界"}</p>
+      {on && running && <p className="muted">正在扫描源码并生成摘要…</p>}
+      {alert && <p role="alert">{alert}</p>}
+
+      {on && summary?.summary && <p className="repository-profile-summary">{summary.summary}</p>}
+
+      {on && entities?.scanned && (entities.items?.length || 0) > 0 && (
+        <div className="repository-profile-band">
+          <h4>实体边界</h4>
+          {entities.note && <p className="muted">{entities.note}</p>}
+          <div className="repository-labels repository-summary-labels">
+            {(entities.items || []).slice(0, 40).map((item) => (
+              <span key={item.path} className="repository-entity-label" title={item.path}>
+                {item.name}
+              </span>
+            ))}
+          </div>
+          {(entities.items?.length || 0) > 40 && (
+            <p className="muted">仅展示前 40 个，完整列表已写入摘要结果。</p>
           )}
         </div>
       )}
-      {strong.length > 0 && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <h3>匹配词</h3>
+
+      {on && entities && !entities.scanned && (
+        <div className="repository-profile-band">
+          <h4>实体边界</h4>
+          <p className="muted">{entities.note || "未扫描实体边界"}</p>
+        </div>
+      )}
+
+      {on && strong.length > 0 && (
+        <div className="repository-profile-band">
+          <h4>匹配词</h4>
           <div className="repository-labels repository-summary-labels">
             {strong.slice(0, 20).map((term) => (
               <span key={term} className="repository-compare-label">
@@ -182,9 +204,10 @@ export function RepositoryAiSummaryPanel({ repository }: { repository: Repositor
           </div>
         </div>
       )}
-      {tech.length > 0 && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <h3>技术栈</h3>
+
+      {on && tech.length > 0 && (
+        <div className="repository-profile-band">
+          <h4>技术栈</h4>
           <div className="repository-labels repository-summary-labels">
             {tech.map((item) => (
               <span key={item} className="repository-entity-label">
@@ -194,21 +217,17 @@ export function RepositoryAiSummaryPanel({ repository }: { repository: Repositor
           </div>
         </div>
       )}
-      {summary?.summary && (
-        <div>
-          <h3>整体摘要</h3>
-          <p>{summary.summary}</p>
-          {repository.aiSummaryUpdatedAt && (
-            <p className="muted">
-              更新于 {repository.aiSummaryUpdatedAt}
-              {summary.model ? " · " + summary.model : ""}
-            </p>
-          )}
-        </div>
+
+      {on && summary && repository.aiSummaryUpdatedAt && (
+        <p className="muted repository-profile-updated">
+          更新于 {repository.aiSummaryUpdatedAt}
+          {summary.model ? " · " + summary.model : ""}
+        </p>
       )}
-      {!summary && !running && !error && configured && (
-        <p className="muted">尚无摘要，正在等待本机生成。</p>
+
+      {on && !summary && !running && !alert && configured && (
+        <p className="muted repository-profile-empty">尚无摘要，正在等待本机生成。</p>
       )}
-    </section>
+    </article>
   );
 }

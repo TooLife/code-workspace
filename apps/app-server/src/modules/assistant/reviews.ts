@@ -79,6 +79,7 @@ export function registerAssistantReviews(app: FastifyInstance, contexts: Workben
       findings?: unknown;
       summary?: unknown;
       coverage?: unknown;
+      scriptChanges?: unknown;
       model?: unknown;
       finishedAt?: unknown;
       rounds?: unknown;
@@ -88,6 +89,7 @@ export function registerAssistantReviews(app: FastifyInstance, contexts: Workben
     };
     const findings = semanticFindings(body?.findings);
     const compared = semanticCoverage(body?.coverage);
+    const scriptChanges = acceptPostedScriptChanges(body?.scriptChanges);
     const status = body?.status;
     if (!findings || (status !== "complete" && status !== "incomplete" && status !== "failed"))
       return reply.code(400).send({ error: "语义审查结果无效" });
@@ -120,6 +122,8 @@ export function registerAssistantReviews(app: FastifyInstance, contexts: Workben
         model: String(body.trace?.model || body.model || "").slice(0, 200),
       },
     };
+    // 有脚本变更只作标记，不改变审查 PASS / WARN。
+    snapshot.scriptChanges = scriptChanges;
     db.prepare("UPDATE audit_runs SET result=?, snapshot_json=? WHERE id=?").run(
       merged,
       JSON.stringify(snapshot),
@@ -209,4 +213,41 @@ function semanticCoverage(value: unknown) {
     coverage.push({ repository: row.repository.slice(0, 200), branches, extras });
   }
   return coverage;
+}
+
+function acceptPostedScriptChanges(value: unknown) {
+  if (!value || typeof value !== "object") return { status: "incomplete", items: [] };
+  const row = value as { status?: unknown; items?: unknown };
+  const status =
+    row.status === "none" || row.status === "found" || row.status === "incomplete"
+      ? row.status
+      : "incomplete";
+  const items = [];
+  if (Array.isArray(row.items)) {
+    for (const item of row.items.slice(0, 100)) {
+      const entry = item as { repository?: unknown; path?: unknown; reason?: unknown };
+      const path = String(entry.path || "")
+        .replace(/\\/g, "/")
+        .trim();
+      if (
+        typeof entry.repository !== "string" ||
+        !entry.repository.trim() ||
+        !path ||
+        path.startsWith("/") ||
+        /^[A-Za-z]:[\\/]/.test(path) ||
+        path.split("/").includes("..") ||
+        typeof entry.reason !== "string" ||
+        !entry.reason.trim()
+      )
+        continue;
+      items.push({
+        repository: entry.repository.trim().slice(0, 200),
+        path: path.slice(0, 500),
+        reason: entry.reason.trim().slice(0, 300),
+      });
+    }
+  }
+  if (status === "found" && !items.length) return { status: "incomplete", items: [] };
+  if (status === "none") return { status: "none", items: [] };
+  return { status, items };
 }

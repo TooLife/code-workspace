@@ -58,6 +58,10 @@ export type SemanticReview = {
   status: "complete" | "incomplete" | "failed";
   error?: string;
 };
+export type ScriptChanges = {
+  status: "none" | "found" | "incomplete";
+  items: Array<{ repository: string; path: string; reason: string }>;
+};
 export type ReportAnalysis = {
   results: RepositoryResult[];
   excludedRepositories: { repositoryId: string; alias: string; reason: string }[];
@@ -65,6 +69,7 @@ export type ReportAnalysis = {
   uncoveredRequirements: { id: string; key: string; title?: string }[];
   formatVersion: number;
   semanticReview?: SemanticReview;
+  scriptChanges?: ScriptChanges;
 };
 export function reviewLabel(status: string) {
   return status === "PASS" ? "审查通过" : "审查不通过";

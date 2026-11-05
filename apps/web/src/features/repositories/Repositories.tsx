@@ -12,6 +12,7 @@ import { RepositoryActions } from "./RepositoryActions.tsx";
 import { RepositoryAiSummaryPanel } from "./RepositoryAiSummary.tsx";
 import { RepositoryLabels } from "./RepositoryLabels.tsx";
 import { RepositoryRemoteAddress } from "./RepositoryRemoteAddress.tsx";
+
 export function Repositories() {
   const { id } = useParams();
   const { data = [], error } = useApiQuery<Repository[]>(["repositories"], "/repositories");
@@ -22,7 +23,7 @@ export function Repositories() {
   });
   if (id)
     return (
-      <section className="page enter unified-detail repository-detail">
+      <section className="page enter unified-detail repository-detail repository-focused">
         <div className="workspace-breadcrumb">
           <Link to="/repositories">仓库</Link>
           <span>/</span>
@@ -37,69 +38,42 @@ export function Repositories() {
                 <div>
                   <div className="eyebrow">REPOSITORY</div>
                   <h1>{detail.data.alias}</h1>
+                  <RepositoryLabels repository={detail.data} />
+                  <div className="repository-hero-remote">
+                    {detail.data.remoteUrl ? (
+                      <SoftPath text={detail.data.remoteUrl} />
+                    ) : (
+                      <code>尚未配置远程地址</code>
+                    )}
+                    {detail.data.subpath && (
+                      <code className="repository-hero-subpath">{detail.data.subpath}</code>
+                    )}
+                  </div>
                 </div>
                 <RepositoryActions repository={detail.data} />
               </div>
-              <div className="unified-layout">
-                <div className="unified-main">
-                  <div className="panel">
-                    <div className="panel-heading">
-                      <h3>关联需求</h3>
-                      <span>{detail.data.requirements?.length || 0}</span>
-                    </div>
+              <div className="unified-main repository-detail-main">
+                <RepositoryAiSummaryPanel repository={detail.data} />
+                <div className="panel repository-requirements-panel">
+                  <div className="panel-heading">
+                    <h3>关联需求</h3>
+                    <span>{detail.data.requirements?.length || 0}</span>
+                  </div>
+                  <div className="repository-requirement-list">
                     {detail.data.requirements?.map((req) => (
-                      <Link className="relation-card" key={req.id} to={`/requirements/${req.id}`}>
-                        <div>
-                          <b>{req.key}</b>
-                          <strong>{req.title}</strong>
-                        </div>
+                      <Link
+                        className="repository-requirement-row"
+                        key={req.id}
+                        to={`/requirements/${req.id}`}
+                      >
+                        <b>{req.key}</b>
+                        <strong>{req.title}</strong>
                         <Icon name="arrow" />
                       </Link>
                     ))}
                     {!detail.data.requirements?.length && <p className="muted">尚未关联需求</p>}
                   </div>
                 </div>
-                <aside className="unified-sidebar">
-                  <section>
-                    <h2>仓库信息</h2>
-                    <dl>
-                      <dt>Commit 对比分支</dt>
-                      <dd>
-                        <code>{detail.data.commitCompareBranch || "production"}</code>
-                      </dd>
-                      <dt>版本审查</dt>
-                      <dd>
-                        {detail.data.reviewEnabled === 0 || detail.data.reviewEnabled === false
-                          ? "不参与审查"
-                          : "参与审查"}
-                      </dd>
-                      <dt>自动 AI 摘要</dt>
-                      <dd>
-                        {detail.data.aiSummaryEnabled === 0 ||
-                        detail.data.aiSummaryEnabled === false
-                          ? "已关闭"
-                          : "已开启"}
-                      </dd>
-                      <dt>远程地址</dt>
-                      <dd>
-                        {detail.data.remoteUrl ? (
-                          <SoftPath text={detail.data.remoteUrl} />
-                        ) : (
-                          <code>尚未配置远程地址</code>
-                        )}
-                      </dd>
-                      {detail.data.subpath && (
-                        <>
-                          <dt>子目录</dt>
-                          <dd>
-                            <code>{detail.data.subpath}</code>
-                          </dd>
-                        </>
-                      )}
-                    </dl>
-                  </section>
-                  <RepositoryAiSummaryPanel repository={detail.data} />
-                </aside>
               </div>
             </>
           )

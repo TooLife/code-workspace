@@ -9,8 +9,31 @@ import {
   reviewLabel,
   uncoveredRequirementText,
   type ReportAnalysis,
+  type ScriptChanges,
 } from "./IntegrityReport";
 import { VersionAuditProgress } from "./VersionAuditProgress.tsx";
+
+function ScriptChangesNote({ changes }: { changes?: ScriptChanges }) {
+  if (!changes) return null;
+  if (changes.status === "incomplete")
+    return (
+      <p className="aggregate-review-note" role="status">
+        脚本变更：未完成识别
+      </p>
+    );
+  if (changes.status === "none" || !changes.items.length)
+    return (
+      <p className="aggregate-review-note" role="status">
+        脚本变更：无
+      </p>
+    );
+  return (
+    <p className="aggregate-review-note" role="status">
+      脚本变更：有（{changes.items.length}）
+    </p>
+  );
+}
+
 export function AggregatedRepositoryReview({
   version,
   enabled = true,
@@ -128,6 +151,7 @@ export function AggregatedRepositoryReview({
       {loadingSide && <p className="ir-note">正在加载聚合仓库…</p>}
       {reports.error && <ErrorState error={reports.error} />}
       {!loadingSide && usable && <h4 className="semantic-column-title">提交覆盖</h4>}
+      {!loadingSide && usable && <ScriptChangesNote changes={report?.analysis?.scriptChanges} />}
       {!loadingSide && (
         <div className="aggregate-review-legend">
           {statusIcon("included", "版本内已包含")}已包含 {statusIcon("missing", "版本内未包含")}
@@ -141,6 +165,12 @@ export function AggregatedRepositoryReview({
             const result = report?.analysis?.results.find(
               (item) => item.repositoryId === repo.id || item.alias === repo.alias,
             );
+            const repoScripts =
+              usable && report?.analysis?.scriptChanges?.status === "found"
+                ? (report.analysis.scriptChanges.items || []).filter(
+                    (item) => item.repository === repo.alias || item.repository === repo.id,
+                  )
+                : [];
             const failed = Boolean(result && result.status === "ERROR");
             const reason = excluded
               ? "不参与审查"
@@ -172,8 +202,22 @@ export function AggregatedRepositoryReview({
                         : result?.status === "CONFLICT"
                           ? "合入 production 冲突"
                           : (repo.branches?.length || 0) + " 个版本内分支"}
+                    {repoScripts.length ? " · 有脚本变更" : ""}
                   </small>
                 </div>
+                {repoScripts.length > 0 && (
+                  <ul
+                    className="aggregate-script-list"
+                    title={repoScripts.map((item) => item.path + "：" + item.reason).join("\n")}
+                  >
+                    {repoScripts.map((item) => (
+                      <li key={item.path}>
+                        <code>{item.path}</code>
+                        <span>{item.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <div className="version-branch-list">
                   {repo.branches?.map((name) => {
                     const branch = result?.branches.find(

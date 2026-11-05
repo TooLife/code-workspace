@@ -1,0 +1,166 @@
+.repository-focused .detail-hero {
+  min-height: 0;
+  align-items: flex-start;
+}
+
+.repository-focused .detail-hero .repository-labels {
+  margin-top: 12px;
+}
+
+.repository-hero-remote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.repository-hero-remote code,
+.repository-hero-subpath {
+  margin: 0;
+  font-size: 12px;
+}
+
+.repository-detail-main {
+  display: grid;
+  gap: 16px;
+  margin-top: 18px;
+}
+
+.repository-profile-panel {
+  padding: 22px 24px 20px;
+}
+
+.repository-profile-heading {
+  align-items: center;
+  gap: 12px;
+}
+
+.repository-profile-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.repository-profile-actions button {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.repository-profile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 14px 0 12px;
+}
+
+.repository-profile-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.repository-profile-meta code {
+  display: inline;
+  margin: 0;
+  font-size: 10px;
+}
+
+.repository-profile-summary {
+  margin: 0 0 16px;
+  color: #2f3a4f;
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.repository-profile-band {
+  margin-top: 14px;
+}
+
+.repository-profile-band h4 {
+  margin: 0 0 8px;
+  color: #718097;
+  font:
+    500 11px "DM Mono",
+    monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.repository-profile-empty,
+.repository-profile-updated {
+  margin: 8px 0 0;
+}
+
+.repository-requirements-panel {
+  padding-bottom: 10px;
+}
+
+.repository-requirement-list {
+  max-height: min(42vh, 420px);
+  overflow: auto;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+
+.repository-requirement-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: inherit;
+}
+
+.repository-requirement-row:hover {
+  background: #f5f7fb;
+}
+
+.repository-requirement-row b {
+  color: var(--blue);
+  font:
+    500 12px "DM Mono",
+    monospace;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.repository-requirement-row strong {
+  overflow: hidden;
+  color: #2f3a4f;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.repository-requirement-row svg {
+  width: 14px;
+  height: 14px;
+  color: #9aa6b8;
+}
+
+@media (max-width: 720px) {
+  .repository-focused .detail-hero {
+    padding: 22px 18px;
+  }
+
+  .repository-profile-panel {
+    padding: 18px 16px 16px;
+  }
+
+  .repository-requirement-list {
+    max-height: 50vh;
+  }
+}

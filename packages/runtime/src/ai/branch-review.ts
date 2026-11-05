@@ -370,3 +370,11 @@ export {
   stagingCoverageText,
   type StagingCoverage,
 } from "../reviews/staging-coverage.ts";
+
+export {
+  acceptScriptChanges,
+  isScriptCandidatePath,
+  scriptChangesText,
+  splitScriptChangesOutput,
+  type ScriptChanges,
+} from "../reviews/script-changes.ts";

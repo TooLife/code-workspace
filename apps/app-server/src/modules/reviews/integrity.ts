@@ -150,6 +150,7 @@ export function registerReleaseIntegrity(app: FastifyInstance, contexts: Workben
           uncoveredRequirements: snapshot.uncoveredRequirements || [],
           formatVersion: snapshot.formatVersion || 1,
           semanticReview: snapshot.semanticReview,
+          scriptChanges: snapshot.scriptChanges,
         }),
         stale: snapshotHash(snapshot.input) !== snapshotHash(releaseSnapshot(db, id)),
       };

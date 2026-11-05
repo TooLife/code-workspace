@@ -12,6 +12,10 @@ import { createReviewTools } from "../../../packages/runtime/src/ai/review-tools
 import { openTrace } from "../../../packages/runtime/src/ai/trace.ts";
 import { remoteBranchNames } from "../../../packages/runtime/src/ai/branch-review.ts";
 import { reviewCloneDirectory } from "../../../packages/runtime/src/reviews/audit.ts";
+import {
+  splitScriptChangesOutput,
+  type ScriptChanges,
+} from "../../../packages/runtime/src/reviews/script-changes.ts";
 import { LocalJobs } from "./jobs.ts";
 import { requestGrant } from "./routes.ts";
 import { aiSettings } from "./ai-routes.ts";
@@ -28,6 +32,9 @@ const SYSTEM_PROMPT = [
   "- 「未包含」输出（staging 未包含）。messageDiffers 不改变未包含。",
   "extras 为空时不要输出「多出部分」。有 note 时写在说明后面，格式：7位sha：说明（note）。",
   "list_range_commits、show_commit_meta、diff_file_list 只在需要核对标题或文件时使用，不能推翻 compare_staging。",
+  "每个仓库再调用一次 list_script_candidates；对可疑路径调用 show_file_diff 查看截断后的 diff。",
+  "脚本变更只根据候选路径与 diff 判断：DDL/DML、Mapper SQL、实体字段映射等算有变更；仅注释、import、格式化不算。",
+  "不得编造候选列表或 diff 里没有出现的路径。脚本变更不影响包含关系结论。",
   "repository 填 id 或 alias。远端分支不存在时工具会给出未包含。",
   "请只按下面格式输出纯文本，不要 markdown，不要解释：",
   "仓库别名:",
@@ -35,6 +42,9 @@ const SYSTEM_PROMPT = [
   "- 多出部分",
   "    - 7位sha：提交说明",
   "不得编造工具结果里没有出现的分支、提交或说明。",
+  "正文结束后单独一行写 ---script-changes---，下一行只输出一个 JSON 对象：",
+  '{"status":"none"|"found","items":[{"repository":"别名","path":"相对路径","reason":"简短理由"}]}',
+  "无脚本变更时 status 为 none 且 items 为空数组。",
 ].join("\n");
 
 async function git(cwd: string, args: string[]) {
@@ -151,6 +161,7 @@ export function registerBranchReviewRoute(
         let status: "complete" | "incomplete" | "failed" = "complete";
         let error = "";
         let output = "";
+        let scriptChanges: ScriptChanges = { status: "incomplete", items: [] };
         try {
           const outcome = await runAgentLoop({
             settings,
@@ -182,10 +193,18 @@ export function registerBranchReviewRoute(
           error = message;
           trace.write({ type: "error", message: message.slice(0, 500) });
         }
+        if (output) {
+          const split = splitScriptChangesOutput(output);
+          output = split.summary;
+          scriptChanges = split.scriptChanges;
+        }
+        if (status !== "complete" && scriptChanges.status !== "incomplete")
+          scriptChanges = { status: "incomplete", items: scriptChanges.items };
         log(status === "complete" ? "Staging 内容审查完成" : "Staging 内容审查未完成");
         return {
           findings: [],
           summary: output,
+          scriptChanges,
           model: settings.model,
           finishedAt: new Date().toISOString(),
           rounds: budget.toolRounds,

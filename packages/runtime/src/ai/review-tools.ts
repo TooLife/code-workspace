@@ -4,6 +4,11 @@ import {
   takeCommitDetails,
 } from "../reviews/commit-details.ts";
 import { compareStagingRepository } from "../reviews/patch-equivalence.ts";
+import {
+  MAX_SCRIPT_DIFF_CHARS,
+  mergeScriptCandidates,
+  safeRelativePath,
+} from "../reviews/script-changes.ts";
 import type { AgentTool } from "./loop.ts";
 
 type Git = (cwd: string, args: string[]) => Promise<string>;
@@ -190,6 +195,98 @@ export function createReviewTools(options: {
         const detail = details.get(resolved.sha);
         if (!detail) throw new Error("sha 不在本次审查的仓库中");
         return detail;
+      },
+    },
+    {
+      name: "list_script_candidates",
+      description:
+        "列出该仓库可能涉及数据库脚本的改动路径（SQL、Mapper、实体/领域模型 Java），合并 production..staging 与各版本内分支相对 production 的改动。只回路径与状态，不含 diff。",
+      parameters: {
+        ...OBJECT,
+        properties: { repository: { type: "string" } },
+        required: ["repository"],
+      },
+      execute: async (args) => {
+        const repository = String(args.repository || "");
+        const scope = options.ranges?.(repositoryId(repository));
+        if (!scope) throw new Error("repository 不在本次审查中");
+        const cwd = dir(repository);
+        const collected: Array<{ path: string; status: string; range: string }> = [];
+        const collect = async (baseName: string, headName: string) => {
+          try {
+            const base = await endpoint(repository, baseName);
+            const head = await endpoint(repository, headName);
+            const diff = await options.git(cwd, [
+              "diff",
+              "--name-status",
+              "--no-ext-diff",
+              "--no-textconv",
+              base,
+              head,
+            ]);
+            const range = baseName + ".." + headName;
+            for (const file of parseNameStatus(diff))
+              collected.push({ path: file.path, status: file.status, range });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "";
+            if (
+              message.includes("branch 不在") ||
+              message.includes("unknown revision") ||
+              message.includes("未知的修订")
+            )
+              return;
+            throw error;
+          }
+        };
+        await collect(scope.production, scope.staging);
+        for (const branch of scope.branches) await collect(scope.production, branch);
+        return mergeScriptCandidates(collected);
+      },
+    },
+    {
+      name: "show_file_diff",
+      description:
+        "读取单个相对路径在 base..head 的 unified diff，默认 production..staging。结果约 4KB 截断。只用于核对脚本候选，禁止绝对路径。",
+      parameters: {
+        ...OBJECT,
+        properties: {
+          repository: { type: "string" },
+          path: { type: "string" },
+          base: { type: "string" },
+          head: { type: "string" },
+        },
+        required: ["repository", "path"],
+      },
+      execute: async (args) => {
+        const repository = String(args.repository || "");
+        const scope = options.ranges?.(repositoryId(repository));
+        if (!scope) throw new Error("repository 不在本次审查中");
+        const filePath = safeRelativePath(args.path);
+        if (!filePath) throw new Error("path 无效");
+        const cwd = dir(repository);
+        const baseName =
+          typeof args.base === "string" && args.base.trim() ? args.base : scope.production;
+        const headName =
+          typeof args.head === "string" && args.head.trim() ? args.head : scope.staging;
+        const base = await endpoint(repository, baseName);
+        const head = await endpoint(repository, headName);
+        const diff = await options.git(cwd, [
+          "diff",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--unified=3",
+          base,
+          head,
+          "--",
+          filePath,
+        ]);
+        const truncated = diff.length > MAX_SCRIPT_DIFF_CHARS;
+        return {
+          path: filePath,
+          range: baseName + ".." + headName,
+          truncated,
+          diff: truncated ? diff.slice(0, MAX_SCRIPT_DIFF_CHARS) : diff,
+        };
       },
     },
   ];

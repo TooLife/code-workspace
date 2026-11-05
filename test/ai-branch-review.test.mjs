@@ -17,6 +17,13 @@ import {
 } from "../packages/runtime/src/ai/loop.ts";
 import { createReviewTools } from "../packages/runtime/src/ai/review-tools.ts";
 import { openTrace } from "../packages/runtime/src/ai/trace.ts";
+import {
+  isScriptCandidatePath,
+  MAX_SCRIPT_DIFF_CHARS,
+  mergeScriptCandidates,
+  scriptChangesText,
+  splitScriptChangesOutput,
+} from "../packages/runtime/src/reviews/script-changes.ts";
 
 const settings = { baseUrl: "https://gateway.example.com/v1", model: "demo", apiKey: "sk-test" };
 
@@ -323,4 +330,143 @@ test("rejected tool calls do not consume the success budget", async (t) => {
   assert.match(outcome.content, /findings/);
   assert.equal(executions, MAX_TOOL_FAILURES);
   assert.equal(budget.toolRounds, 0);
+});
+
+test("script candidate paths cover sql mapper and entity java only", () => {
+  assert.equal(isScriptCandidatePath("db/V1__init.sql"), true);
+  assert.equal(isScriptCandidatePath("mapper/OrderMapper.xml"), true);
+  assert.equal(isScriptCandidatePath("src/main/resources/mapper/foo.xml"), true);
+  assert.equal(isScriptCandidatePath("src/main/java/com/x/entity/Order.java"), true);
+  assert.equal(isScriptCandidatePath("src/main/java/com/x/domain/Order.java"), true);
+  assert.equal(isScriptCandidatePath("src/main/java/com/x/service/OrderService.java"), false);
+  assert.equal(isScriptCandidatePath("../secret.sql"), false);
+  assert.equal(isScriptCandidatePath("/abs/path.sql"), false);
+});
+
+test("mergeScriptCandidates dedupes paths and keeps ranges", () => {
+  const merged = mergeScriptCandidates([
+    { path: "a.sql", status: "A", range: "production..staging" },
+    { path: "a.sql", status: "A", range: "production..feat" },
+    { path: "src/service/X.java", status: "M", range: "production..staging" },
+    { path: "../evil.sql", status: "M", range: "production..staging" },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.deepEqual(merged[0].ranges, ["production..staging", "production..feat"]);
+});
+
+test("splitScriptChangesOutput parses marker json and marks missing marker incomplete", () => {
+  const found = splitScriptChangesOutput(
+    [
+      "app:",
+      "- feat（staging 已包含）",
+      "---script-changes---",
+      '{"status":"found","items":[{"repository":"app","path":"db/a.sql","reason":"新增表"}]}',
+    ].join("\n"),
+  );
+  assert.match(found.summary, /staging 已包含/);
+  assert.equal(found.scriptChanges.status, "found");
+  assert.equal(found.scriptChanges.items[0].path, "db/a.sql");
+  const missing = splitScriptChangesOutput("app:\n- feat（staging 已包含）");
+  assert.equal(missing.scriptChanges.status, "incomplete");
+  assert.equal(scriptChangesText({ status: "none", items: [] }), "脚本变更：无");
+  assert.match(
+    scriptChangesText({
+      status: "found",
+      items: [{ repository: "app", path: "db/a.sql", reason: "新增表" }],
+    }),
+    /app：db\/a\.sql（新增表）/,
+  );
+});
+
+test("list_script_candidates and show_file_diff enforce path and truncation", async () => {
+  const longDiff = "x".repeat(MAX_SCRIPT_DIFF_CHARS + 20);
+  const tools = createReviewTools({
+    git: async (_cwd, args) => {
+      if (args.includes("--name-status"))
+        return ["A\tdb/init.sql", "M\tsrc/main/java/com/x/service/S.java"].join("\n");
+      if (args[0] === "diff") return longDiff;
+      throw new Error("unexpected " + args.join(" "));
+    },
+    cloneDir: () => "/tmp/review",
+    branches: () => ["production", "staging", "feat"],
+    ranges: () => ({ production: "production", staging: "staging", branches: ["feat"] }),
+  });
+  const candidates = await tools
+    .find((tool) => tool.name === "list_script_candidates")
+    .execute({ repository: "repo" });
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].path, "db/init.sql");
+  const show = tools.find((tool) => tool.name === "show_file_diff");
+  await assert.rejects(
+    () => show.execute({ repository: "repo", path: "../secret.sql" }),
+    /path 无效/,
+  );
+  const diff = await show.execute({ repository: "repo", path: "db/init.sql" });
+  assert.equal(diff.truncated, true);
+  assert.equal(diff.diff.length, MAX_SCRIPT_DIFF_CHARS);
+});
+
+test("agent can conclude script changes after reading a sql diff", async (t) => {
+  let round = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    round += 1;
+    if (round === 1)
+      return jsonResponse({
+        content: "",
+        tool_calls: [
+          {
+            id: "cand-1",
+            type: "function",
+            function: {
+              name: "list_script_candidates",
+              arguments: '{"repository":"app"}',
+            },
+          },
+        ],
+      });
+    if (round === 2)
+      return jsonResponse({
+        content: "",
+        tool_calls: [
+          {
+            id: "diff-1",
+            type: "function",
+            function: {
+              name: "show_file_diff",
+              arguments: '{"repository":"app","path":"db/a.sql"}',
+            },
+          },
+        ],
+      });
+    return jsonResponse({
+      content: [
+        "app:",
+        "- feat（staging 已包含）",
+        "---script-changes---",
+        '{"status":"found","items":[{"repository":"app","path":"db/a.sql","reason":"新增表"}]}',
+      ].join("\n"),
+    });
+  });
+  const tools = createReviewTools({
+    git: async (_cwd, args) => {
+      if (args.includes("--name-status")) return "A\tdb/a.sql\n";
+      if (args[0] === "diff") return "+CREATE TABLE t (id int);\n";
+      throw new Error("unexpected");
+    },
+    cloneDir: () => "/tmp/review",
+    branches: () => ["production", "staging", "feat"],
+    ranges: () => ({ production: "production", staging: "staging", branches: ["feat"] }),
+    aliases: { app: "repo" },
+  });
+  const outcome = await runAgentLoop({
+    settings,
+    system: "审查",
+    user: "审查",
+    tools,
+    budget: { tokens: 0, deadline: Date.now() + 300_000, toolRounds: 0 },
+    trace: () => {},
+  });
+  const parsed = splitScriptChangesOutput(outcome.content);
+  assert.equal(parsed.scriptChanges.status, "found");
+  assert.equal(parsed.scriptChanges.items[0].path, "db/a.sql");
 });
