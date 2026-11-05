@@ -67,7 +67,8 @@ const RANK: Record<string, number> = {
 };
 
 const SYSTEM_PROMPT = [
-  "你是版本分支审查助手。用户给出需求标题、正文摘要、提交标题，以及该分支相对 production 的改动文件清单 changedFiles。",
+  "你是版本分支审查助手。思考与说明使用简体中文；message、summary 用中文，分支名、路径、提交号保持原文。",
+  "用户给出需求标题、正文摘要、提交标题，以及该分支相对 production 的改动文件清单 changedFiles。",
   "请只输出一个 JSON 对象，不要输出解释、不要使用 markdown 代码块，字段如下：",
   '{"findings":[{"repository":string,"branch":string,"kind":"mismatch"|"incomplete"|"contamination"|"risk","severity":"high"|"medium"|"low","message":string,"evidence":{"shas":string[],"files"?:string[]}}],"summary":string}',
   "- mismatch：提交不像属于登记的需求。",

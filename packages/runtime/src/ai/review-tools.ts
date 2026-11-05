@@ -200,7 +200,7 @@ export function createReviewTools(options: {
     {
       name: "list_script_candidates",
       description:
-        "列出该仓库可能涉及数据库脚本的改动路径（SQL、Mapper、实体/领域模型 Java），合并 production..staging 与各版本内分支相对 production 的改动。只回路径与状态，不含 diff。",
+        "列出该仓库可能涉及表结构或字段类型的改动路径（SQL、Mapper、实体 Java）。每条带 ranges，形如 production..分支名。只回路径与状态，不含 diff。",
       parameters: {
         ...OBJECT,
         properties: { repository: { type: "string" } },

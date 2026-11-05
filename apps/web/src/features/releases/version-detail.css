@@ -643,14 +643,48 @@
   padding: 4px 8px;
 }
 
+.version-detail .version-requirement-list {
+  display: grid;
+  margin: 0 -6px;
+}
+
 .version-detail .version-requirement-row {
   position: relative;
-  display: block;
-  padding: 18px 0;
-  border-bottom: 1px solid #edf0f5;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
 }
 .version-detail .version-requirement-row:last-child {
   border-bottom: 0;
+}
+.version-detail .version-requirement-row:hover {
+  background: #f5f7fb;
+}
+.version-detail .version-requirement-row > b {
+  color: var(--blue);
+  font:
+    500 12px "DM Mono",
+    monospace;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.version-detail .version-requirement-row > strong {
+  overflow: hidden;
+  color: #2f3a4f;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.version-detail .version-requirement-row:hover > strong {
+  color: var(--blue);
 }
 .version-requirement-link {
   display: flex;
@@ -706,34 +740,12 @@
 .version-detail .version-repositories-column > .panel > .panel-heading {
   display: flex;
   align-items: center;
-  min-height: 38px;
-  margin: 0 0 16px;
+  min-height: 32px;
+  margin: 0 0 8px;
   padding: 0;
 }
 .version-detail .panel-heading > h3 {
   margin: 0;
-  line-height: 1.5;
-}
-.version-detail .version-requirement-row {
-  padding: 10px 0 16px;
-}
-.version-detail .version-requirement-row:first-of-type {
-  padding-top: 0;
-}
-.version-requirement-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 38px;
-  margin-bottom: 2px;
-}
-.version-requirement-key {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: #6e819f;
-  font-size: 11px;
-  font-weight: 500;
   line-height: 1.5;
 }
 .version-requirement-uncovered {
@@ -741,17 +753,7 @@
   color: #b54d3e;
   font-size: 11px;
   font-weight: 500;
-}
-.version-requirement-title {
-  display: block;
-  color: #233047;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-}
-.version-requirement-title:hover {
-  color: var(--blue);
+  white-space: nowrap;
 }
 .version-detail .version-requirement-heading > .schedule-inline-trigger {
   position: static;

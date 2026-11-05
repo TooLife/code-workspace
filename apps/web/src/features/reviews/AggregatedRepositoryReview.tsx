@@ -1,3 +1,5 @@
+import * as Dialog from "@radix-ui/react-dialog";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApiQuery } from "../../shared/hooks/useApiQuery.ts";
 import { type Repository, type Version } from "../../shared/types.ts";
@@ -13,24 +15,41 @@ import {
 } from "./IntegrityReport";
 import { VersionAuditProgress } from "./VersionAuditProgress.tsx";
 
-function ScriptChangesNote({ changes }: { changes?: ScriptChanges }) {
-  if (!changes) return null;
-  if (changes.status === "incomplete")
-    return (
-      <p className="aggregate-review-note" role="status">
-        脚本变更：未完成识别
-      </p>
-    );
-  if (changes.status === "none" || !changes.items.length)
-    return (
-      <p className="aggregate-review-note" role="status">
-        脚本变更：无
-      </p>
-    );
+function ScriptChangeButton({ alias, items }: { alias: string; items: ScriptChanges["items"] }) {
+  const [open, setOpen] = useState(false);
+  if (!items.length) return null;
   return (
-    <p className="aggregate-review-note" role="status">
-      脚本变更：有（{changes.items.length}）
-    </p>
+    <>
+      {" · "}
+      <button type="button" className="aggregate-script-toggle" onClick={() => setOpen(true)}>
+        脚本变更
+      </button>
+      <Dialog.Root open={open} onOpenChange={setOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content aggregate-script-dialog">
+            <Dialog.Title>{alias} 脚本变更</Dialog.Title>
+            <Dialog.Description>共 {items.length} 项表结构或字段类型变更。</Dialog.Description>
+            <ul className="aggregate-script-list">
+              {items.map((item) => (
+                <li key={(item.branch || "") + ":" + item.path}>
+                  <code>
+                    {item.branch ? "分支" + item.branch + " · " : ""}
+                    {item.path}
+                  </code>
+                  <span>{item.reason}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="dialog-actions">
+              <Dialog.Close asChild>
+                <button type="button">关闭</button>
+              </Dialog.Close>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
   );
 }
 
@@ -143,15 +162,8 @@ export function AggregatedRepositoryReview({
               : "旧审查口径，请重新审查"}
         </p>
       )}
-      {uncovered.length > 0 && (
-        <p className="aggregate-review-note" role="status">
-          需求未配置仓库：{uncoveredRequirementText(uncovered)}
-        </p>
-      )}
       {loadingSide && <p className="ir-note">正在加载聚合仓库…</p>}
       {reports.error && <ErrorState error={reports.error} />}
-      {!loadingSide && usable && <h4 className="semantic-column-title">提交覆盖</h4>}
-      {!loadingSide && usable && <ScriptChangesNote changes={report?.analysis?.scriptChanges} />}
       {!loadingSide && (
         <div className="aggregate-review-legend">
           {statusIcon("included", "版本内已包含")}已包含 {statusIcon("missing", "版本内未包含")}
@@ -202,22 +214,9 @@ export function AggregatedRepositoryReview({
                         : result?.status === "CONFLICT"
                           ? "合入 production 冲突"
                           : (repo.branches?.length || 0) + " 个版本内分支"}
-                    {repoScripts.length ? " · 有脚本变更" : ""}
+                    <ScriptChangeButton alias={repo.alias} items={repoScripts} />
                   </small>
                 </div>
-                {repoScripts.length > 0 && (
-                  <ul
-                    className="aggregate-script-list"
-                    title={repoScripts.map((item) => item.path + "：" + item.reason).join("\n")}
-                  >
-                    {repoScripts.map((item) => (
-                      <li key={item.path}>
-                        <code>{item.path}</code>
-                        <span>{item.reason}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
                 <div className="version-branch-list">
                   {repo.branches?.map((name) => {
                     const branch = result?.branches.find(
@@ -301,6 +300,11 @@ export function AggregatedRepositoryReview({
           })}
           {!version.repositories?.length && <p>尚无关联仓库</p>}
         </div>
+      )}
+      {uncovered.length > 0 && (
+        <p className="aggregate-review-note" role="status">
+          需求未配置仓库：{uncoveredRequirementText(uncovered)}
+        </p>
       )}
     </article>
   );

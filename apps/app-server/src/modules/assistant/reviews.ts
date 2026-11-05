@@ -225,13 +225,21 @@ function acceptPostedScriptChanges(value: unknown) {
   const items = [];
   if (Array.isArray(row.items)) {
     for (const item of row.items.slice(0, 100)) {
-      const entry = item as { repository?: unknown; path?: unknown; reason?: unknown };
+      const entry = item as {
+        repository?: unknown;
+        branch?: unknown;
+        path?: unknown;
+        reason?: unknown;
+      };
       const path = String(entry.path || "")
         .replace(/\\/g, "/")
         .trim();
+      const branch = typeof entry.branch === "string" ? entry.branch.trim() : "";
       if (
         typeof entry.repository !== "string" ||
         !entry.repository.trim() ||
+        !branch ||
+        branch.includes("..") ||
         !path ||
         path.startsWith("/") ||
         /^[A-Za-z]:[\\/]/.test(path) ||
@@ -242,6 +250,7 @@ function acceptPostedScriptChanges(value: unknown) {
         continue;
       items.push({
         repository: entry.repository.trim().slice(0, 200),
+        branch: branch.slice(0, 200),
         path: path.slice(0, 500),
         reason: entry.reason.trim().slice(0, 300),
       });

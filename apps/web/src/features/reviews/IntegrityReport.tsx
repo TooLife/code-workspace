@@ -60,7 +60,7 @@ export type SemanticReview = {
 };
 export type ScriptChanges = {
   status: "none" | "found" | "incomplete";
-  items: Array<{ repository: string; path: string; reason: string }>;
+  items: Array<{ repository: string; branch?: string; path: string; reason: string }>;
 };
 export type ReportAnalysis = {
   results: RepositoryResult[];

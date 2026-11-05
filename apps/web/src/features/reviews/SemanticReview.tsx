@@ -1,6 +1,8 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { localApi } from "../assistant/controller.ts";
 
 type TraceStep = {
@@ -19,14 +21,6 @@ type TraceStep = {
   message?: string;
 };
 
-const STEP_TITLE: Record<string, string> = {
-  prompt: "发送内容",
-  thinking: "思考内容",
-  tool: "工具调用",
-  response: "输出内容",
-  error: "错误",
-};
-
 function dump(value: unknown) {
   if (typeof value === "string") return value;
   try {
@@ -34,6 +28,75 @@ function dump(value: unknown) {
   } catch {
     return String(value);
   }
+}
+
+type TraceTurn = {
+  key: string;
+  thinking: string;
+  response: string;
+  tools: TraceStep[];
+  errors: string[];
+};
+
+function groupTurns(steps: TraceStep[]) {
+  const turns: TraceTurn[] = [];
+  let prompt: TraceStep | undefined;
+  let thinking = "";
+  let response = "";
+  let tools: TraceStep[] = [];
+  let errors: string[] = [];
+  const flush = () => {
+    if (!thinking && !response && !tools.length && !errors.length) return;
+    turns.push({
+      key: String(tools[0]?.seq ?? turns.length),
+      thinking,
+      response,
+      tools,
+      errors,
+    });
+    thinking = "";
+    response = "";
+    tools = [];
+    errors = [];
+  };
+  for (const step of steps) {
+    if (step.type === "prompt") prompt = step;
+    else if (step.type === "thinking") {
+      if (thinking || response || tools.length || errors.length) flush();
+      thinking = step.content || "";
+    } else if (step.type === "response") response = step.content || "";
+    else if (step.type === "tool") tools.push(step);
+    else if (step.type === "error" && step.message) errors.push(step.message);
+  }
+  flush();
+  return { prompt, turns };
+}
+
+function toolLabel(name?: string) {
+  return (name || "tool").replaceAll("_", " ");
+}
+
+function Reasoning({ text }: { text: string }) {
+  return (
+    <div className="agent-markdown">
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+    </div>
+  );
+}
+
+function Prose({ text }: { text: string }) {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  return (
+    <p className="agent-prose">
+      {parts.map((part, index) => {
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2)
+          return <code key={index}>{part.slice(1, -1)}</code>;
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4)
+          return <strong key={index}>{part.slice(2, -2)}</strong>;
+        return <span key={index}>{part}</span>;
+      })}
+    </p>
+  );
 }
 
 export function AgentTraceDialog({
@@ -47,7 +110,7 @@ export function AgentTraceDialog({
   onOpenChange: (open: boolean) => void;
   live?: boolean;
 }) {
-  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+  const [openTool, setOpenTool] = useState<number | null>(null);
   const trace = useQuery({
     queryKey: ["ai-trace", runId, live],
     enabled: open && Boolean(runId),
@@ -59,26 +122,18 @@ export function AgentTraceDialog({
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay agent-trace-overlay" />
         <Dialog.Content className="dialog-content agent-trace-dialog">
-          <Dialog.Title>处理明细</Dialog.Title>
-          <Dialog.Description>发送内容、思考内容、工具调用与输出内容。</Dialog.Description>
-          {trace.isLoading && <p className="ir-note">正在读取处理明细…</p>}
+          <Dialog.Title>处理过程</Dialog.Title>
+          <Dialog.Description className="agent-trace-description">
+            工具调用与推理过程。
+          </Dialog.Description>
+          {trace.isLoading && <p className="ir-note">正在读取处理过程…</p>}
           {trace.error && <p role="alert">{(trace.error as Error).message}</p>}
           {trace.data && (
-            <ol className="agent-trace-steps">
-              {trace.data.steps.map((step, index) => (
-                <TraceStepView
-                  key={String(step.seq ?? index)}
-                  step={step}
-                  expanded={Boolean(expanded[step.seq ?? index])}
-                  onToggle={() =>
-                    setExpanded((current) => ({
-                      ...current,
-                      [step.seq ?? index]: !current[step.seq ?? index],
-                    }))
-                  }
-                />
-              ))}
-            </ol>
+            <TraceBody
+              steps={trace.data.steps}
+              openTool={openTool}
+              onToggleTool={(seq) => setOpenTool((current) => (current === seq ? null : seq))}
+            />
           )}
           <div className="dialog-actions">
             <Dialog.Close asChild>
@@ -95,66 +150,75 @@ function toolFailed(result: unknown) {
   return Boolean(result && typeof result === "object" && "error" in result && result.error);
 }
 
-function formatArgs(args: unknown) {
-  if (!args || typeof args !== "object") return "{}";
-  const parts = Object.entries(args as Record<string, unknown>).map(([key, value]) =>
-    typeof value === "string" || typeof value === "number" || typeof value === "boolean"
-      ? key + ":" + value
-      : key + ":" + JSON.stringify(value),
-  );
-  return "{" + parts.join(", ") + "}";
-}
-
-function TraceStepView({
-  step,
-  expanded,
-  onToggle,
+function TraceBody({
+  steps,
+  openTool,
+  onToggleTool,
 }: {
-  step: TraceStep;
-  expanded: boolean;
-  onToggle: () => void;
+  steps: TraceStep[];
+  openTool: number | null;
+  onToggleTool: (seq: number) => void;
 }) {
-  if (step.type === "tool") {
-    const failed = toolFailed(step.result);
-    return (
-      <li>
-        <button
-          type="button"
-          className={"agent-tool-tag " + (failed ? "fail" : "ok")}
-          aria-expanded={expanded}
-          onClick={onToggle}
-        >
-          <span aria-hidden="true">{failed ? "✕" : "✓"}</span>
-          <code>{(step.name || "tool") + "(" + formatArgs(step.args) + ")"}</code>
-        </button>
-        {expanded && (
-          <>
-            <h5>输入</h5>
-            <pre>{dump(step.args)}</pre>
-            <h5>输出</h5>
-            <pre>{dump(step.result ?? step.resultSummary)}</pre>
-          </>
-        )}
-      </li>
-    );
-  }
+  const { prompt, turns } = groupTurns(steps);
+  const openStep = steps.find((step) => step.seq === openTool);
   return (
-    <li>
-      <header>
-        <strong>{STEP_TITLE[String(step.type)] || String(step.type || "步骤")}</strong>
-        {step.model ? <span>{step.model}</span> : null}
-      </header>
-      {step.type === "prompt" && (
-        <>
+    <div className="agent-trace-body">
+      {turns.map((turn, index) => (
+        <section className="agent-turn" key={turn.key + ":" + index}>
+          {turn.tools.length > 0 && (
+            <div className="agent-tool-row">
+              {turn.tools.map((step, toolIndex) => {
+                const seq = step.seq ?? toolIndex;
+                const failed = toolFailed(step.result);
+                return (
+                  <button
+                    key={seq}
+                    type="button"
+                    className={"agent-tool-pill" + (failed ? " fail" : "")}
+                    aria-expanded={openTool === seq}
+                    onClick={() => onToggleTool(seq)}
+                  >
+                    <span className="agent-tool-mark" aria-hidden="true">
+                      {failed ? "✕" : "✓"}
+                    </span>
+                    <span className="agent-tool-name">{toolLabel(step.name)}</span>
+                    <span className="agent-tool-chevron" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {openStep && turn.tools.some((step) => step.seq === openTool) && (
+            <div className="agent-tool-detail">
+              <h5>输入</h5>
+              <pre>{dump(openStep.args)}</pre>
+              <h5>输出</h5>
+              <pre>{dump(openStep.result ?? openStep.resultSummary)}</pre>
+            </div>
+          )}
+          {turn.thinking && (
+            <details className="agent-reasoning" defaultOpen={index === turns.length - 1}>
+              <summary>推理过程</summary>
+              <Reasoning text={turn.thinking} />
+            </details>
+          )}
+          {turn.response && <Prose text={turn.response} />}
+          {turn.errors.map((message) => (
+            <p className="agent-turn-error" role="alert" key={message}>
+              {message}
+            </p>
+          ))}
+        </section>
+      ))}
+      {prompt && (
+        <details className="agent-prompt">
+          <summary>发送内容{prompt.model ? " · " + prompt.model : ""}</summary>
           <h5>系统提示</h5>
-          <pre>{step.system || ""}</pre>
+          <pre>{prompt.system || ""}</pre>
           <h5>用户内容</h5>
-          <pre>{step.user || ""}</pre>
-        </>
+          <pre>{prompt.user || ""}</pre>
+        </details>
       )}
-      {step.type === "thinking" && <pre>{step.content || ""}</pre>}
-      {step.type === "response" && <pre>{step.content || ""}</pre>}
-      {step.type === "error" && <pre>{step.message || ""}</pre>}
-    </li>
+    </div>
   );
 }

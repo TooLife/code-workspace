@@ -224,6 +224,51 @@
 .assistant-field-note[data-tone="locked"] {
   color: var(--amber);
 }
+.assistant-ai-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #435777;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: none;
+  text-align: left;
+}
+.assistant-ai-toggle span {
+  color: var(--blue);
+  font-weight: 600;
+}
+.assistant-ai-toggle:hover:not(:disabled) {
+  background: transparent;
+  color: #0b50da;
+}
+.assistant-ai-field .assistant-ai-sublabel {
+  display: block;
+  margin: 12px 0 7px;
+  color: #59677d;
+  font-size: 12px;
+  font-weight: 600;
+}
+.assistant-ai-field .assistant-ai-sublabel:first-of-type {
+  margin-top: 12px;
+}
+.assistant-ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.assistant-ai-actions button {
+  margin: 0;
+}
 .assistant-field-hint {
   display: flex;
   align-items: center;

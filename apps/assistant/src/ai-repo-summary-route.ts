@@ -4,7 +4,10 @@ import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { runGit } from "../../../packages/runtime/src/git/commands.ts";
 import { MAX_DURATION_MS, type LoopBudget } from "../../../packages/runtime/src/ai/loop.ts";
-import { runRepoSummary } from "../../../packages/runtime/src/ai/repo-summary.ts";
+import {
+  acceptRepoSummaryPrior,
+  runRepoSummary,
+} from "../../../packages/runtime/src/ai/repo-summary.ts";
 import { openTrace } from "../../../packages/runtime/src/ai/trace.ts";
 import { LocalJobs } from "./jobs.ts";
 import { requestGrant } from "./routes.ts";
@@ -89,6 +92,7 @@ export function registerRepoSummaryRoute(app: FastifyInstance, store: StateStore
       subpath?: unknown;
       force?: unknown;
       knownHead?: unknown;
+      prior?: unknown;
     };
     const repositoryId = String(body.repositoryId || "");
     const alias = String(body.alias || "").trim() || repositoryId;
@@ -96,6 +100,7 @@ export function registerRepoSummaryRoute(app: FastifyInstance, store: StateStore
     const subpath = String(body.subpath || "").trim();
     const force = Boolean(body.force);
     const knownHead = String(body.knownHead || "").trim();
+    const prior = acceptRepoSummaryPrior(body.prior);
     if (!REPO_ID.test(repositoryId)) throw new Error("仓库无效");
     if (
       subpath &&
@@ -148,6 +153,7 @@ export function registerRepoSummaryRoute(app: FastifyInstance, store: StateStore
           subpath,
           sourceKind: source.kind,
           headSha,
+          prior,
           budget,
           trace: trace.write,
         });

@@ -360,21 +360,26 @@ test("splitScriptChangesOutput parses marker json and marks missing marker incom
       "app:",
       "- feat（staging 已包含）",
       "---script-changes---",
-      '{"status":"found","items":[{"repository":"app","path":"db/a.sql","reason":"新增表"}]}',
+      '{"status":"found","items":[{"repository":"app","branch":"feat","path":"db/a.sql","reason":"新增表"}]}',
     ].join("\n"),
   );
   assert.match(found.summary, /staging 已包含/);
   assert.equal(found.scriptChanges.status, "found");
   assert.equal(found.scriptChanges.items[0].path, "db/a.sql");
+  assert.equal(found.scriptChanges.items[0].branch, "feat");
   const missing = splitScriptChangesOutput("app:\n- feat（staging 已包含）");
   assert.equal(missing.scriptChanges.status, "incomplete");
+  const dropped = splitScriptChangesOutput(
+    '---script-changes---\n{"status":"found","items":[{"repository":"app","path":"db/a.sql","reason":"新增表"}]}',
+  );
+  assert.equal(dropped.scriptChanges.items.length, 0);
   assert.equal(scriptChangesText({ status: "none", items: [] }), "脚本变更：无");
   assert.match(
     scriptChangesText({
       status: "found",
-      items: [{ repository: "app", path: "db/a.sql", reason: "新增表" }],
+      items: [{ repository: "app", branch: "feat", path: "db/a.sql", reason: "新增表" }],
     }),
-    /app：db\/a\.sql（新增表）/,
+    /app（分支feat）：db\/a\.sql（新增表）/,
   );
 });
 
@@ -443,7 +448,7 @@ test("agent can conclude script changes after reading a sql diff", async (t) => 
         "app:",
         "- feat（staging 已包含）",
         "---script-changes---",
-        '{"status":"found","items":[{"repository":"app","path":"db/a.sql","reason":"新增表"}]}',
+        '{"status":"found","items":[{"repository":"app","branch":"feat","path":"db/a.sql","reason":"新增表"}]}',
       ].join("\n"),
     });
   });

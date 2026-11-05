@@ -95,7 +95,7 @@ export function AiBranchReview({
       {running && <p className="ir-note">正在比对 staging 内容…</p>}
       {(error || job.data?.error) && <p role="alert">{error || job.data?.error}</p>}
       {autostart && !configured && settings.isSuccess && (
-        <p className="ir-note">请先配置 AI 模型</p>
+        <p className="ir-note">请先在顶部「Workspace 助手」中配置 AI 模型</p>
       )}
     </>
   );

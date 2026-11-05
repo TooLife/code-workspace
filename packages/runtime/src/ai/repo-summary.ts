@@ -13,7 +13,9 @@ export const REPO_ROLES = ["domain-service", "bff-api", "frontend", "infra", "un
 export type RepoRole = (typeof REPO_ROLES)[number];
 
 /** 面向人的短摘要上限（字）。匹配不依赖这段正文。 */
-export const SUMMARY_TEXT_MAX = 120;
+export const SUMMARY_TEXT_MAX = 400;
+/** 用户手工修订摘要上限，略宽于模型输出，避免改完再被截断。 */
+export const USER_SUMMARY_TEXT_MAX = 800;
 const TERM_MAX = 40;
 const TERMS_MAX = 40;
 
@@ -43,10 +45,15 @@ const OBJECT = {
 } as const;
 
 const SYSTEM_PROMPT = [
-  "你是仓库摘要助手。用户会提供确定性扫描得到的实体边界与技术栈证据。",
+  "你是仓库摘要助手。思考与说明使用简体中文；domain、summary、matchHints 用中文，路径与标识保持原文。",
+  "用户会提供确定性扫描得到的实体边界与技术栈证据。",
   "你可以根据工具只读查看目录和少量源文件以补充理解，但不得编造扫描结果中不存在的实体或依赖。",
+  "若提供 priorRevision，这是用户已手工修订的上一版画像。请以其为底稿，结合最新扫描更新：",
+  "- 保留用户补充的业务说明、边界表述与匹配词，不得用更短空泛摘要覆盖掉",
+  "- 扫描新增的实体、技术证据可写入 matchTerms / matchHints",
+  "- 明显过时或与扫描冲突的表述可以改写，但先保留用户原意",
   "只输出一个 JSON 对象，不要 markdown，字段：",
-  '{"domain":"业务域短标签","role":"domain-service|bff-api|frontend|infra|unknown","matchTerms":["可检索词"],"matchHints":{"strong":["强相关中文词"],"weak":["弱相关中文词"]},"summary":"不超过120字，说明管什么对象、不做什么"}',
+  '{"domain":"业务域短标签","role":"domain-service|bff-api|frontend|infra|unknown","matchTerms":["可检索词"],"matchHints":{"strong":["强相关中文词"],"weak":["弱相关中文词"]},"summary":"不超过400字，说明管什么对象、不做什么"}',
   "matchTerms 含实体简名、去 Entity/DO/PO 后缀后的词、以及从别名能推断的同义词。",
   "role：领域服务用 domain-service，网关/聚合 API 用 bff-api，前端用 frontend，基础设施用 infra，无法判断用 unknown。",
 ].join("\n");
@@ -201,10 +208,73 @@ export function parseRepoSummaryModel(
   };
 }
 
+export type RepoSummaryPrior = {
+  domain?: string;
+  role?: string;
+  summary?: string;
+  matchTerms?: string[];
+  matchHints?: { strong?: string[]; weak?: string[] };
+};
+
+/** 把用户上一版修订并进模型结果：匹配词取并集；空字段回退到用户版。 */
+export function mergeRepoSummaryPrior(
+  next: RepoMatchProfile & { structured: boolean },
+  prior?: RepoSummaryPrior | null,
+): RepoMatchProfile & { structured: boolean } {
+  if (!prior) return next;
+  const priorRole = (REPO_ROLES as readonly string[]).includes(String(prior.role || ""))
+    ? (prior.role as RepoRole)
+    : undefined;
+  return {
+    ...next,
+    domain:
+      next.domain ||
+      String(prior.domain || "")
+        .trim()
+        .slice(0, 40),
+    role: next.role !== "unknown" ? next.role : priorRole || "unknown",
+    summary: (next.summary || String(prior.summary || "").trim()).slice(0, SUMMARY_TEXT_MAX),
+    matchTerms: clipTerms([...(prior.matchTerms || []), ...next.matchTerms]),
+    matchHints: {
+      strong: clipTerms([...(prior.matchHints?.strong || []), ...next.matchHints.strong]),
+      weak: clipTerms([...(prior.matchHints?.weak || []), ...next.matchHints.weak]),
+    },
+  };
+}
+
+export function acceptRepoSummaryPrior(value: unknown): RepoSummaryPrior | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const row = value as RepoSummaryPrior;
+  const prior: RepoSummaryPrior = {
+    domain: typeof row.domain === "string" ? row.domain.trim().slice(0, 40) : "",
+    role: typeof row.role === "string" ? row.role.trim().slice(0, 40) : "",
+    summary:
+      typeof row.summary === "string" ? row.summary.trim().slice(0, USER_SUMMARY_TEXT_MAX) : "",
+    matchTerms: clipTerms(row.matchTerms),
+    matchHints: {
+      strong: clipTerms(row.matchHints?.strong),
+      weak: clipTerms(row.matchHints?.weak),
+    },
+  };
+  const strong = prior.matchHints?.strong || [];
+  const weak = prior.matchHints?.weak || [];
+  if (
+    !prior.domain &&
+    !prior.role &&
+    !prior.summary &&
+    !(prior.matchTerms || []).length &&
+    !strong.length &&
+    !weak.length
+  )
+    return undefined;
+  return prior;
+}
+
 export function repoSummaryUserPrompt(input: {
   alias: string;
   entities: EntityScan;
   techStack: TechStackScan;
+  prior?: RepoSummaryPrior;
 }) {
   return JSON.stringify(
     {
@@ -218,6 +288,7 @@ export function repoSummaryUserPrompt(input: {
         items: input.entities.items.slice(0, 120),
       },
       techStack: input.techStack,
+      ...(input.prior ? { priorRevision: input.prior } : {}),
     },
     null,
     2,
@@ -231,6 +302,7 @@ export async function runRepoSummary(options: {
   subpath?: string;
   sourceKind: "registered" | "cache";
   headSha: string;
+  prior?: RepoSummaryPrior;
   budget: LoopBudget;
   trace: (step: TraceDraft) => void;
 }): Promise<RepoSummaryPayload> {
@@ -247,12 +319,16 @@ export async function runRepoSummary(options: {
         alias: options.alias,
         entities: scanned.entities,
         techStack: scanned.techStack,
+        prior: options.prior,
       }),
       tools,
       budget: options.budget,
       trace: options.trace,
     });
-    profile = parseRepoSummaryModel(outcome.content, scanned.entities);
+    profile = mergeRepoSummaryPrior(
+      parseRepoSummaryModel(outcome.content, scanned.entities),
+      options.prior,
+    );
     if (outcome.stop) {
       status = "incomplete";
       error =

@@ -61,7 +61,8 @@ export function PushPlanSettingsPanel() {
           </button>
         </div>
         <small className="settings-footnote">
-          提示词与模型调用只在当前电脑的 Workspace 助手中执行，密钥不进入中心数据库。
+          AI 模型在顶部「Workspace
+          助手」对话框中配置；提示词与模型调用只在当前电脑执行，密钥不进入中心数据库。
         </small>
         {save.error && <ErrorState error={save.error} />}
       </div>

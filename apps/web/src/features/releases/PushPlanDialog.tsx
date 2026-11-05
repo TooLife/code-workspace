@@ -8,7 +8,7 @@ import { type Version } from "../../shared/types.ts";
 import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { notify } from "../../shared/ui/notifications";
 import { pruneUnchangedBranches } from "../assistant/branch-activity.ts";
-import { localApi } from "../assistant/controller.ts";
+import { localApi, showAssistant } from "../assistant/controller.ts";
 import { PushPlanNotificationDialog } from "./PushPlanNotificationDialog.tsx";
 
 export type PushPlanDraft = {
@@ -30,13 +30,6 @@ export type PushPlanDraft = {
 
 type AiSource = PushPlanDraft & {
   requirements: Array<{ key: string; title: string; contentMd: string }>;
-};
-
-export type AiSettings = {
-  baseUrl: string;
-  model: string;
-  hasApiKey: boolean;
-  configured: boolean;
 };
 
 const EDITABLE = [
@@ -167,7 +160,12 @@ export function PushPlanDialog({ version }: { version: Version }) {
                   </label>
                 ))}
               </div>
-              <AiSettingsPanel />
+              <p className="push-plan-ai-hint">
+                AI 模型在 Workspace 助手中配置。
+                <button type="button" className="assistant-link" onClick={() => showAssistant()}>
+                  打开助手
+                </button>
+              </p>
               <details>
                 <summary>预览</summary>
                 <pre className="integrity-report">{renderPushPlan(merged as PushPlanInput)}</pre>
@@ -201,84 +199,5 @@ export function PushPlanDialog({ version }: { version: Version }) {
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
-  );
-}
-
-/**
- * The gateway is reached from the browser's own machine, so it is configured in the assistant
- * rather than the center; the API key never enters the shared database.
- */
-function AiSettingsPanel() {
-  const [open, setOpen] = useState(false);
-  const settings = useApiQuery<AiSettings>(["ai-settings"], "/ai/settings", open);
-  const [form, setForm] = useState({ baseUrl: "", model: "", apiKey: "" });
-  useEffect(() => {
-    if (!settings.data) return;
-    setForm({ baseUrl: settings.data.baseUrl, model: settings.data.model, apiKey: "" });
-  }, [settings.data]);
-  const save = useMutation({
-    mutationFn: () =>
-      api<AiSettings>("/ai/settings", { method: "PATCH", body: JSON.stringify(form) }),
-    onSuccess: () => notify("AI 模型配置已保存到本机助手"),
-  });
-  const test = useMutation({
-    mutationFn: () => localApi<{ success: boolean }>("/ai/test", { method: "POST", body: "{}" }),
-    onSuccess: () => notify("AI 模型连接正常"),
-  });
-  const dirty = Boolean(form.baseUrl || form.model || form.apiKey);
-  return (
-    <div className="push-plan-ai">
-      <button type="button" className="push-plan-ai-toggle" onClick={() => setOpen(!open)}>
-        AI 模型：{settings.data?.configured ? settings.data.model : "未配置"}{" "}
-        {open ? "收起" : "设置"}
-      </button>
-      {open && (
-        <div className="push-plan-ai-fields">
-          {settings.error && <ErrorState error={settings.error} />}
-          {save.error && <ErrorState error={save.error} />}
-          {test.error && <ErrorState error={test.error} />}
-          <label>
-            Base URL
-            <input
-              value={form.baseUrl}
-              placeholder="https://gateway.example.com/v1"
-              spellCheck={false}
-              onChange={(event) => setForm({ ...form, baseUrl: event.target.value })}
-            />
-          </label>
-          <label>
-            模型 ID
-            <input
-              value={form.model}
-              placeholder="deepseek-v4-pro"
-              spellCheck={false}
-              onChange={(event) => setForm({ ...form, model: event.target.value })}
-            />
-          </label>
-          <label>
-            API 密钥
-            <input
-              type="password"
-              value={form.apiKey}
-              placeholder={settings.data?.hasApiKey ? "已保存，留空则不修改" : "填写网关密钥"}
-              onChange={(event) => setForm({ ...form, apiKey: event.target.value })}
-            />
-          </label>
-          <div className="dialog-actions">
-            <button type="button" disabled={save.isPending || !dirty} onClick={() => save.mutate()}>
-              {save.isPending ? "保存中…" : "保存配置"}
-            </button>
-            <button
-              type="button"
-              disabled={test.isPending || !settings.data?.configured}
-              onClick={() => test.mutate()}
-            >
-              {test.isPending ? "测试中…" : "测试连接"}
-            </button>
-          </div>
-          <small>密钥只保存在当前电脑的 Workspace 助手中，不写入中心数据库。</small>
-        </div>
-      )}
-    </div>
   );
 }

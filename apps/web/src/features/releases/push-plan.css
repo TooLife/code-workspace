@@ -30,34 +30,26 @@
 .push-plan-fields textarea {
   font: 12px/1.7 monospace;
 }
-.push-plan-ai {
-  margin: 16px 0 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-}
-.push-plan-ai-toggle {
-  padding: 0;
-  font-size: 12px;
-  color: #4a6ea8;
-  background: none;
-  border: none;
-}
-.push-plan-ai-fields {
+.push-plan-ai-hint {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 12px;
-}
-.push-plan-ai-fields label {
-  display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+  margin: 12px 0 8px;
+  color: #788398;
+  font-size: 12px;
+}
+.push-plan-ai-hint .assistant-link {
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
   font-size: 12px;
   font-weight: 600;
-  color: #5c6779;
-}
-.push-plan-ai-fields small {
-  font-size: 11px;
-  color: #788398;
+  box-shadow: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }

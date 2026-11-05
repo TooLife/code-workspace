@@ -211,9 +211,19 @@
     width: 60%;
   }
 }
+.version-repositories-column .aggregate-review-panel {
+  padding: 12px 14px;
+}
 .aggregate-review-panel .panel-heading {
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.aggregate-review-heading-actions button {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
 }
 .aggregate-review-result {
   font-size: 11px;
@@ -259,8 +269,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-bottom: 12px;
+  gap: 4px 8px;
+  margin-bottom: 8px;
   color: var(--muted);
   font-size: 11px;
 }
@@ -306,13 +316,69 @@
 }
 .aggregate-review-note {
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.5;
   color: #8b7152;
-  margin: 8px 0;
+  margin: 8px 0 0;
+}
+.version-repositories-column .aggregate-review-panel .version-repository-groups {
+  gap: 6px;
+}
+.version-repositories-column .aggregate-review-panel .version-repository-group {
+  padding: 7px 8px;
+}
+.version-repositories-column .aggregate-review-panel .version-repository-heading {
+  margin-bottom: 4px;
+  gap: 6px;
+}
+.version-repositories-column .aggregate-review-panel .version-branch-list {
+  gap: 2px;
+}
+.version-repositories-column .aggregate-review-panel .aggregate-branch {
+  gap: 6px;
+  padding: 2px 6px;
+}
+.version-repositories-column .aggregate-review-panel .aggregate-branch code {
+  line-height: 1.45;
+}
+.version-repository-heading .aggregate-script-toggle {
+  display: inline;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--blue);
+  font-size: inherit;
+  font-weight: 600;
+  line-height: inherit;
+  vertical-align: baseline;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.version-repository-heading .aggregate-script-toggle:hover {
+  border: 0;
+  background: transparent;
+  color: #0b50da;
+}
+.aggregate-script-dialog {
+  width: min(760px, calc(100vw - 32px));
+}
+.aggregate-script-dialog .aggregate-script-list {
+  margin: 16px 0 0;
+}
+.aggregate-script-dialog .aggregate-script-list li {
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid #e8edf4;
 }
 .aggregate-script-list {
   list-style: none;
-  margin: 0 0 8px;
+  margin: 0;
   padding: 0;
   font-size: 12px;
   color: #6b5a45;
@@ -335,10 +401,9 @@
 .aggregate-review-heading-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   flex-wrap: wrap;
 }
-.semantic-column-title,
 .semantic-review h4 {
   margin: 16px 0 8px;
   font-size: 14px;
@@ -380,66 +445,211 @@
   max-height: 86vh;
   overflow: auto;
 }
-.agent-tool-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  margin: 0;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: #f6f8fb;
-  font:
-    12px/1.4 ui-monospace,
-    monospace;
-  cursor: pointer;
+.agent-trace-description {
+  margin-bottom: 12px;
 }
-.agent-tool-tag.ok {
-  color: #168058;
+.agent-trace-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
-.agent-tool-tag.fail {
-  color: #b23c3c;
+.agent-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
-.agent-tool-tag code {
-  overflow-wrap: anywhere;
-  font: inherit;
-  color: inherit;
-}
-.agent-trace-steps li:has(.agent-tool-tag) {
-  border: 0;
-  padding: 0;
-}
-.agent-trace-steps {
-  display: grid;
-  gap: 12px;
-  margin: 12px 0;
-  padding-left: 0;
-  list-style: none;
-}
-.agent-trace-steps li {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 12px;
-}
-.agent-trace-steps header {
+.agent-tool-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  align-items: center;
-  margin-bottom: 8px;
 }
-.agent-trace-steps h5 {
+.agent-trace-dialog .agent-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  height: 30px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 10px 0 6px;
+  border: 1px solid #e6ebf2;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 1px rgba(28, 39, 58, 0.03);
+  color: #3d4858;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+}
+.agent-trace-dialog .agent-tool-pill:hover {
+  border-color: #d5dce6;
+  background: #fbfcfe;
+}
+.agent-tool-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid #2ea15f;
+  border-radius: 50%;
+  color: #2ea15f;
+  font-size: 10px;
+  line-height: 1;
+}
+.agent-tool-pill.fail .agent-tool-mark {
+  border-color: #d2564e;
+  color: #d2564e;
+}
+.agent-tool-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-tool-chevron {
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  border-right: 3.5px solid transparent;
+  border-left: 3.5px solid transparent;
+  border-top: 4px solid #9aa6b5;
+}
+.agent-tool-pill[aria-expanded="true"] .agent-tool-chevron {
+  border-top: 0;
+  border-bottom: 4px solid #9aa6b5;
+}
+.agent-tool-detail,
+.agent-prompt {
+  border: 1px solid #e8edf4;
+  border-radius: 10px;
+  background: #fbfcfe;
+  padding: 10px 12px;
+}
+.agent-tool-detail h5,
+.agent-prompt h5 {
   margin: 8px 0 4px;
+  color: #718097;
   font-size: 12px;
 }
-.agent-trace-steps pre {
+.agent-tool-detail pre,
+.agent-prompt pre {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 320px;
+  max-height: 240px;
   overflow: auto;
   background: transparent;
+  font-size: 12px;
+}
+.agent-reasoning summary,
+.agent-prompt summary {
+  width: fit-content;
+  color: #7b8798;
+  font-size: 13px;
+  cursor: pointer;
+}
+.agent-trace-dialog .agent-markdown {
+  color: #8b95a5;
+  font-size: 14px;
+  line-height: 1.75;
+  word-break: break-word;
+}
+.agent-trace-dialog .agent-markdown > :first-child {
+  margin-top: 0;
+}
+.agent-trace-dialog .agent-markdown > :last-child {
+  margin-bottom: 0;
+}
+.agent-trace-dialog .agent-markdown p,
+.agent-trace-dialog .agent-markdown ul,
+.agent-trace-dialog .agent-markdown ol,
+.agent-trace-dialog .agent-markdown pre,
+.agent-trace-dialog .agent-markdown blockquote,
+.agent-trace-dialog .agent-markdown table {
+  margin: 0.55em 0;
+}
+.agent-trace-dialog .agent-markdown h1,
+.agent-trace-dialog .agent-markdown h2,
+.agent-trace-dialog .agent-markdown h3,
+.agent-trace-dialog .agent-markdown h4 {
+  margin: 0.8em 0 0.35em;
+  font-size: 14px;
+  line-height: 1.45;
+  letter-spacing: 0;
+}
+.agent-trace-dialog .agent-markdown ul,
+.agent-trace-dialog .agent-markdown ol {
+  padding-left: 1.3em;
+}
+.agent-trace-dialog .agent-markdown li + li {
+  margin-top: 0.2em;
+}
+.agent-trace-dialog .agent-markdown a {
+  color: var(--blue);
+}
+.agent-trace-dialog .agent-markdown blockquote {
+  margin-left: 0;
+  padding-left: 10px;
+  border-left: 3px solid #d5deea;
+  color: #5c6b80;
+}
+.agent-trace-dialog .agent-markdown pre {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f4f7fb;
+  overflow: auto;
+}
+.agent-trace-dialog .agent-markdown pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 12px;
+}
+.agent-trace-dialog .agent-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.agent-trace-dialog .agent-markdown th,
+.agent-trace-dialog .agent-markdown td {
+  border: 1px solid #e3e8f0;
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.agent-trace-dialog .agent-markdown th {
+  background: #f6f8fb;
+}
+.agent-prose {
+  margin: 0;
+  color: #2c3544;
+  font-size: 14px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.agent-prose code,
+.agent-trace-dialog .agent-markdown :not(pre) > code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #eef1f6;
+  font-size: 0.92em;
+}
+.agent-prose code {
+  color: #314058;
+}
+.agent-trace-dialog .agent-markdown :not(pre) > code,
+.agent-trace-dialog .agent-markdown pre code {
+  color: #6d7888;
+}
+.agent-prose strong {
+  font-weight: 600;
+}
+.agent-turn-error {
+  margin: 0;
+  color: #b23c3c;
+  font-size: 13px;
 }
 .aggregate-review-heading-actions button {
   white-space: nowrap;

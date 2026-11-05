@@ -5,6 +5,8 @@ export const MAX_SCRIPT_CANDIDATES = 30;
 
 export type ScriptChangeItem = {
   repository: string;
+  /** 版本内分支名；staging 上多出的变更用 staging。 */
+  branch: string;
   path: string;
   reason: string;
 };
@@ -111,9 +113,12 @@ export function acceptScriptChanges(value: unknown): ScriptChanges {
     for (const item of row.items.slice(0, 100)) {
       const entry = item as Partial<ScriptChangeItem>;
       const path = safeRelativePath(entry.path);
+      const branch = typeof entry.branch === "string" ? entry.branch.trim() : "";
       if (
         typeof entry.repository !== "string" ||
         !entry.repository.trim() ||
+        !branch ||
+        branch.includes("..") ||
         !path ||
         typeof entry.reason !== "string" ||
         !entry.reason.trim()
@@ -121,6 +126,7 @@ export function acceptScriptChanges(value: unknown): ScriptChanges {
         continue;
       items.push({
         repository: entry.repository.trim().slice(0, 200),
+        branch: branch.slice(0, 200),
         path: path.slice(0, 500),
         reason: entry.reason.trim().slice(0, 300),
       });
@@ -138,6 +144,16 @@ export function scriptChangesText(changes: ScriptChanges | undefined) {
   if (changes.status === "none" || !changes.items.length) return "脚本变更：无";
   const lines = ["脚本变更："];
   for (const item of changes.items)
-    lines.push("- " + item.repository + "：" + item.path + "（" + item.reason + "）");
+    lines.push(
+      "- " +
+        item.repository +
+        "（分支" +
+        (item.branch || "未知") +
+        "）：" +
+        item.path +
+        "（" +
+        item.reason +
+        "）",
+    );
   return lines.join("\n");
 }

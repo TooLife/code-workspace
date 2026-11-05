@@ -3,7 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parseRepoSummaryModel } from "../packages/runtime/src/ai/repo-summary.ts";
+import {
+  mergeRepoSummaryPrior,
+  parseRepoSummaryModel,
+} from "../packages/runtime/src/ai/repo-summary.ts";
 import { scanJavaEntities, scanTechStack } from "../packages/runtime/src/ai/repo-summary-scan.ts";
 
 test("scanJavaEntities collects entity-path and annotated classes", () => {
@@ -97,6 +100,31 @@ test("parseRepoSummaryModel falls back when the model returns prose", () => {
   assert.equal(parsed.structured, false);
   assert.equal(parsed.role, "unknown");
   assert.match(parsed.summary, /无法解析/);
+});
+
+test("mergeRepoSummaryPrior keeps user match terms across regeneration", () => {
+  const merged = mergeRepoSummaryPrior(
+    {
+      domain: "商品",
+      role: "domain-service",
+      matchTerms: ["Goods"],
+      matchHints: { strong: ["商品"], weak: [] },
+      summary: "管理商品主数据。",
+      structured: true,
+    },
+    {
+      domain: "供端商品",
+      role: "domain-service",
+      matchTerms: ["BOM", "果标"],
+      matchHints: { strong: ["果标标准", "库销比"], weak: ["门店"] },
+      summary: "用户补充：还管果标与库销比，不管门店运营。",
+    },
+  );
+  assert.ok(merged.matchTerms.includes("BOM"));
+  assert.ok(merged.matchTerms.includes("Goods"));
+  assert.ok(merged.matchHints.strong.includes("果标标准"));
+  assert.ok(merged.matchHints.strong.includes("商品"));
+  assert.ok(merged.matchHints.weak.includes("门店"));
 });
 
 test("scanJavaEntities notes when no Java sources exist", () => {

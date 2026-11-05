@@ -79,23 +79,26 @@ export function VersionDetail({ id }: { id: string }) {
               )}
             </div>
             {!data.requirements?.length && <p>尚未关联需求，点击“管理需求”添加。</p>}
-            {data.requirements?.map((item) => (
-              <div className="version-requirement-row" key={item.id}>
-                <div className="version-requirement-heading">
-                  <Link className="version-requirement-key" to={`/requirements/${item.id}`}>
-                    {item.key}
+            {data.requirements && data.requirements.length > 0 && (
+              <div className="version-requirement-list">
+                {data.requirements.map((item) => (
+                  <Link
+                    className="version-requirement-row"
+                    key={item.id}
+                    to={`/requirements/${item.id}`}
+                    title={item.key + " " + item.title}
+                  >
+                    <b>{item.key}</b>
+                    <strong>{item.title}</strong>
+                    <UncoveredRequirementMark
+                      versionId={data.id}
+                      requirementId={item.id}
+                      enabled={sideReady}
+                    />
                   </Link>
-                  <UncoveredRequirementMark
-                    versionId={data.id}
-                    requirementId={item.id}
-                    enabled={sideReady}
-                  />
-                </div>
-                <Link className="version-requirement-title" to={`/requirements/${item.id}`}>
-                  {item.title}
-                </Link>
+                ))}
               </div>
-            ))}
+            )}
           </article>
           {audit.error && <ErrorState error={audit.error} />}
           {jobId && (

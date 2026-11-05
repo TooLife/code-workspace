@@ -115,7 +115,8 @@ export async function completeChat(
 }
 
 const SYSTEM_PROMPT = [
-  "你是发布交接文档的整理助手。用户给出一个版本的需求清单、仓库分支和需求正文。",
+  "你是发布交接文档的整理助手。思考与说明使用简体中文；摘录保持原文。",
+  "用户给出一个版本的需求清单、仓库分支和需求正文。",
   "请只输出一个 JSON 对象，不要输出解释、不要使用 markdown 代码块，字段如下：",
   '{"wiki": string, "scripts": string, "configs": string}',
   "- wiki：需求正文中出现过的 wiki / 文档链接，每行一个；没有就输出空字符串。",

@@ -52,6 +52,9 @@ export type RepositoryAiSummary = {
   status?: string;
   error?: string;
   source?: { kind?: string; headSha?: string };
+  /** 用户手工保存过；重新生成时会作为参考底稿。 */
+  userRevised?: boolean;
+  userRevisedAt?: string;
 };
 
 export type Repository = {

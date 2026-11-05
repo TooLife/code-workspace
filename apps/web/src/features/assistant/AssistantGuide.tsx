@@ -18,6 +18,7 @@ import {
   subscribeAssistant,
 } from "./controller.ts";
 import { configurationDraft, emptyConfigurationDraft } from "./configuration-draft.ts";
+import { AiModelSettings } from "./AiModelSettings.tsx";
 import {
   type AssistantUpgradeStatus,
   type UpgradeAttempt,
@@ -377,6 +378,7 @@ export function AssistantGuide() {
                   : ""}
               </p>
             </div>
+            <AiModelSettings enabled={configured && state.status === "connected"} />
           </section>
           {(error || state.error) && (
             <p className="assistant-error" role="alert">
