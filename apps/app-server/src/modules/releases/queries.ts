@@ -1,11 +1,5 @@
 import type { WorkbenchDatabase } from "../../infrastructure/database.ts";
 import { parseJson, type JsonObject } from "../../shared/json.ts";
-export function validReleaseDate(value: unknown): boolean {
-  if (value === null || value === undefined || value === "") return true;
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(value + "T00:00:00Z");
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
 
 export function requirementVersions(db: WorkbenchDatabase, id: string): JsonObject[] {
   return db

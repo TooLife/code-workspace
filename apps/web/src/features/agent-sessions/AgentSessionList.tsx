@@ -1,3 +1,7 @@
+/**
+ * 展示落在当前 Workspace 上的本机 Agent 会话。列表由助手读取浏览器所在电脑的日志，
+ * 页面可见时每 5 秒刷新；点击后按工具协议恢复会话。
+ */
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, formatTime } from "../../shared/api/client";
@@ -30,6 +34,7 @@ export const AGENT_LABELS: Record<AgentSession["tool"], string> = {
   opencode: "OpenCode",
 };
 
+/** 虚拟 Workspace 没有本机目录，不能关联会话。嵌入需求页时文案更短。 */
 export function agentSessionMessage(
   virtual: boolean,
   embedded: boolean,

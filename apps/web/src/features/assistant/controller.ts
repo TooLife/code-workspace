@@ -96,8 +96,12 @@ async function request<T>(url: string, init: RequestInit = {}) {
     ...init,
     headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
     // Native dialogs complete when the user selects or cancels, not on the API deadline.
+    // 合入要等 fetch、merge 和 push，短于 Git 超时会让页面先断开、远端仍可能继续。
     signal:
-      init.signal || (url === "/directories/select" ? undefined : AbortSignal.timeout(10_000)),
+      init.signal ||
+      (url === "/directories/select"
+        ? undefined
+        : AbortSignal.timeout(/\/repositories\/\d+\/merge$/.test(url) ? 130_000 : 10_000)),
     credentials: "omit",
     ...({ targetAddressSpace: "loopback" } as RequestInit),
   });

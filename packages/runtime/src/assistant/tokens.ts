@@ -32,15 +32,3 @@ export function verifyGrant(token: string, publicKey: string): AssistantGrant {
     throw new Error("连接授权不完整");
   return grant;
 }
-
-export function workbenchOrigin(value: string): string {
-  const url = new URL(value);
-  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash)
-    throw new Error("工作台地址只需填写协议、主机和端口");
-  if (
-    url.protocol !== "https:" &&
-    !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
-  )
-    throw new Error("跨机器工作台必须使用可信 HTTPS 地址");
-  return url.origin;
-}

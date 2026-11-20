@@ -1,40 +1,6 @@
-.version-detail > .integrity-panel {
-  margin-top: 24px;
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-}
-.integrity-panel .ir-toolbar {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  margin: 20px 0;
-}
-.ir-toolbar select {
-  max-width: 100%;
-}
 .ir-report {
   color: var(--text, #243148);
 }
-.ir-metrics {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #f7f9fc;
-  margin: 20px 0;
-}
-.ir-metrics > div {
-  padding: 18px;
-  display: grid;
-  gap: 6px;
-}
-.ir-metrics strong {
-  font-size: 25px;
-}
-.ir-metrics span,
 .ir-note {
   font-size: 12px;
   color: var(--muted);
@@ -53,32 +19,6 @@
 .ir-repository header h3 {
   font-size: 21px;
   margin: 0;
-}
-.ir-status {
-  font-size: 12px;
-  padding: 5px 10px;
-  border-radius: 6px;
-  background: #eef2f8;
-  color: #52637f;
-  white-space: nowrap;
-}
-.ir-PASS {
-  background: #edf8f2;
-  color: #267357;
-}
-.ir-WARN {
-  background: #fff5e4;
-  color: #93641c;
-}
-.ir-ERROR,
-.ir-BLOCKED,
-.ir-CONFLICT {
-  background: #fff0f0;
-  color: #b44247;
-}
-.ir-conclusion {
-  font-size: 15px;
-  line-height: 1.7;
 }
 .ir-table-wrap {
   overflow-x: auto;
@@ -111,12 +51,6 @@
 .ir-report th:first-child {
   width: 32%;
 }
-.ir-report .ir-scope th:first-child {
-  width: 45%;
-}
-.ir-report .ir-scope th:nth-child(2) {
-  width: 14%;
-}
 .ir-report td code {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -129,20 +63,8 @@
   color: var(--muted);
   margin-top: 4px;
 }
-.ir-date {
-  color: var(--muted);
-  margin: 0 10px;
-}
 .ir-report h4 {
   margin: 22px 0 12px;
-}
-.ir-net {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-  flex-wrap: wrap;
-  padding: 16px 0;
-  font-size: 14px;
 }
 .ir-added {
   color: #26805b;
@@ -160,8 +82,7 @@
   color: #52637f;
   font-size: 13px;
 }
-.ir-report pre,
-.integrity-panel > details pre {
+.ir-report pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: none;
@@ -170,15 +91,7 @@
   background: #f6f8fc;
   padding: 14px;
 }
-.ir-excluded {
-  padding: 16px;
-  background: #f7f9fc;
-  border-radius: 10px;
-}
 @media (max-width: 700px) {
-  .ir-metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .ir-report table {
     min-width: 570px;
   }

@@ -1,3 +1,7 @@
+/**
+ * Codex 会话是按日期分目录的 rollout jsonl。第一条记录带 cwd，
+ * 对不上当前 Workspace 的直接丢掉；标题跳过 App Server 写在提示前的说明。
+ */
 import fs from "node:fs";
 import path from "node:path";
 import { sessionMatches } from "../matching.ts";

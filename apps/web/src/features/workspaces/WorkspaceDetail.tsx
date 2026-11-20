@@ -15,6 +15,7 @@ import { LaunchControls } from "../tools/LaunchControls.tsx";
 import { DeleteWorkspaceDialog } from "./DeleteWorkspaceDialog.tsx";
 import { EditWorkspaceDialog } from "./EditWorkspaceDialog.tsx";
 import { MaterializeWorkspace } from "./MaterializeWorkspace.tsx";
+import { MergeBranchActions } from "./MergeBranchActions.tsx";
 export function WorkspaceDetail() {
   const { id = "" } = useParams();
   const { data, error } = useApiQuery<Workspace>(["workspace", id], "/workspaces/" + id);
@@ -136,39 +137,48 @@ export function WorkspaceDetail() {
                   </span>
                 </div>
               </div>
-              {!virtual && <LaunchControls workspace={view} mountIndex={index} compact />}
+              <div className="mount-actions">
+                {!virtual && repo.pathExists && !data.archivedAt && repo.branch && (
+                  <MergeBranchActions
+                    workspaceId={data.id}
+                    mountIndex={index}
+                    alias={repo.alias}
+                    branch={repo.branch}
+                  />
+                )}
+                {!virtual && <LaunchControls workspace={view} mountIndex={index} compact />}
+              </div>
             </div>
-            {!virtual && (
-              <WorkspaceCommits
-                key={
-                  data.id +
-                  ":" +
-                  repo.alias +
-                  ":" +
-                  repo.branch +
-                  ":" +
-                  repo.fromBranch +
-                  ":" +
-                  repo.folderPath +
-                  ":" +
-                  repo.commitCompareBranch
-                }
-                workspaceId={data.id}
-                mountIndex={index}
-                compareBranch={repo.commitCompareBranch || "production"}
-                mountKey={
-                  repo.alias +
-                  ":" +
-                  repo.branch +
-                  ":" +
-                  repo.fromBranch +
-                  ":" +
-                  repo.folderPath +
-                  ":" +
-                  repo.commitCompareBranch
-                }
-              />
-            )}
+            <WorkspaceCommits
+              remote={virtual}
+              key={
+                data.id +
+                ":" +
+                repo.alias +
+                ":" +
+                repo.branch +
+                ":" +
+                repo.fromBranch +
+                ":" +
+                repo.folderPath +
+                ":" +
+                repo.commitCompareBranch
+              }
+              workspaceId={data.id}
+              mountIndex={index}
+              compareBranch={repo.commitCompareBranch || "production"}
+              mountKey={
+                repo.alias +
+                ":" +
+                repo.branch +
+                ":" +
+                repo.fromBranch +
+                ":" +
+                repo.folderPath +
+                ":" +
+                repo.commitCompareBranch
+              }
+            />
           </div>
         ))}
       </article>

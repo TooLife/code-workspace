@@ -53,8 +53,6 @@ export type BranchReviewResult = {
 
 export type BranchReviewStatus = "complete" | "incomplete" | "failed";
 
-/** 需求正文摘要上限，与推送计划单条正文上限一致。 */
-const MAX_EXCERPT = 6000;
 const KINDS = new Set(["mismatch", "incomplete", "contamination", "risk"]);
 const SEVERITIES = new Set(["high", "medium", "low"]);
 const RANK: Record<string, number> = {
@@ -89,25 +87,6 @@ export function findingResult(findings: Array<{ severity: string }>): "PASS" | "
 
 export function stricterResult(current: string, next: string) {
   return (RANK[next] ?? 0) > (RANK[current] ?? 0) ? next : current;
-}
-
-export function knownShas(input: BranchReviewInput) {
-  const shas = new Set<string>();
-  for (const repository of input.repositories) {
-    for (const branch of repository.branches)
-      for (const commit of branch.commits) {
-        shas.add(commit.sha);
-        shas.add(commit.shortSha);
-      }
-    for (const entry of repository.nonVersionEntries) {
-      shas.add(entry.sha);
-      for (const commit of entry.commits) {
-        shas.add(commit.sha);
-        shas.add(commit.shortSha);
-      }
-    }
-  }
-  return shas;
 }
 
 export function acceptFindings(value: unknown, allowed: Set<string>): BranchReviewFinding[] {
@@ -169,76 +148,9 @@ const STOP_TEXT: Record<string, string> = {
   timeout: "AI 审查超时",
 };
 
-type SnapshotRequirement = { id?: string; key?: string; title?: string };
-type SnapshotBranch = {
-  name?: string;
-  requirementIds?: string[];
-  commitDetails?: CommitDetail[];
-  unresolved?: string;
-};
-type SnapshotEntry = {
-  name?: string;
-  sha?: string;
-  reason?: string;
-  commitDetails?: CommitDetail[];
-};
-type SnapshotRepo = {
-  repositoryId?: string;
-  alias?: string;
-  remoteRefs?: Array<{ name?: string }>;
-  branches?: SnapshotBranch[];
-  nonVersionEntries?: SnapshotEntry[];
-};
-
-export function reviewInputFromSnapshot(
-  snapshot: {
-    version?: { name?: string };
-    production?: string;
-    staging?: string;
-    input?: { requirements?: SnapshotRequirement[] };
-    results?: SnapshotRepo[];
-  },
-  excerpts: Array<{ key: string; title: string; contentExcerpt: string }>,
-): BranchReviewInput {
-  const byKey = new Map(excerpts.map((item) => [item.key, item]));
-  const byId = new Map(
-    (snapshot.input?.requirements || []).map((item) => [String(item.id || ""), item]),
-  );
-  return {
-    versionName: String(snapshot.version?.name || ""),
-    production: String(snapshot.production || ""),
-    staging: String(snapshot.staging || ""),
-    repositories: (snapshot.results || []).map((repo) => ({
-      id: String(repo.repositoryId || ""),
-      alias: String(repo.alias || ""),
-      branches: (repo.branches || []).map((branch) => ({
-        name: String(branch.name || ""),
-        commits: branch.commitDetails || [],
-        ...(branch.unresolved ? { unresolved: String(branch.unresolved) } : {}),
-        requirements: (branch.requirementIds || []).flatMap((id) => {
-          const requirement = byId.get(id);
-          if (!requirement?.key) return [];
-          const excerpt = byKey.get(requirement.key);
-          return [
-            {
-              key: requirement.key,
-              title: excerpt?.title || requirement.title || "",
-              contentExcerpt: (excerpt?.contentExcerpt || "").slice(0, MAX_EXCERPT),
-            },
-          ];
-        }),
-      })),
-      nonVersionEntries: (repo.nonVersionEntries || []).map((entry) => ({
-        ...(entry.name ? { name: String(entry.name) } : {}),
-        sha: String(entry.sha || ""),
-        reason: String(entry.reason || ""),
-        commits: entry.commitDetails || [],
-      })),
-    })),
-  };
-}
-
-export function remoteBranchNames(snapshot: { results?: SnapshotRepo[] }) {
+export function remoteBranchNames(snapshot: {
+  results?: Array<{ repositoryId?: string; remoteRefs?: Array<{ name?: string }> }>;
+}) {
   const names = new Map<string, string[]>();
   for (const repo of snapshot.results || [])
     names.set(

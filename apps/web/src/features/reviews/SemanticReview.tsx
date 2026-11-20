@@ -197,7 +197,15 @@ function TraceBody({
             </div>
           )}
           {turn.thinking && (
-            <details className="agent-reasoning" defaultOpen={index === turns.length - 1}>
+            <details
+              className="agent-reasoning"
+              ref={(node) => {
+                if (node && index === turns.length - 1 && !node.dataset.opened) {
+                  node.open = true;
+                  node.dataset.opened = "1";
+                }
+              }}
+            >
               <summary>推理过程</summary>
               <Reasoning text={turn.thinking} />
             </details>

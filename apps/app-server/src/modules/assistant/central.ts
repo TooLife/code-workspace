@@ -122,5 +122,6 @@ export function registerCentralBoundary(app: FastifyInstance, contexts: Workbenc
   app.get("/api/workspaces/:id/agent-sessions", required);
   app.post("/api/workspaces/:id/agent-sessions/open", required);
   app.get("/api/workspaces/:id/repositories/:index/commits", required);
+  app.post("/api/workspaces/:id/repositories/:index/merge", required);
   app.post("/api/versions/:id/audits", required);
 }

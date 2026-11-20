@@ -10,8 +10,10 @@ import {
 import { runGit } from "../../../packages/runtime/src/git/commands.ts";
 import {
   branchHasChanges,
+  readRemoteBranchCommits,
   readWorkspaceCommits,
 } from "../../../packages/runtime/src/git/commits.ts";
+import { mergeMountedBranch } from "../../../packages/runtime/src/git/merge-branch.ts";
 import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
 import { requestGrant } from "./routes.ts";
 import { StateStore, scopeKey } from "./state.ts";
@@ -94,19 +96,57 @@ export function registerQueryRoutes(app: FastifyInstance, store: StateStore) {
   });
   app.get("/v1/workspaces/:id/repositories/:index/commits", async (request) => {
     const { id, index } = request.params as { id: string; index: string };
-    const query = request.query as { offset?: string; refresh?: string; compareBranch?: string };
+    const query = request.query as {
+      offset?: string;
+      refresh?: string;
+      compareBranch?: string;
+      branch?: string;
+      remoteUrl?: string;
+    };
     if (!/^\d+$/.test(index) || !/^\d+$/.test(query.offset || "0")) throw new Error("分页参数无效");
+    const refresh = query.refresh === "true";
+    const offset = Number(query.offset || 0);
+    let folderPath = "";
+    try {
+      const { folders } = localWorkspace(store, requestGrant(request), id);
+      if (folders[Number(index)]?.exists) folderPath = folders[Number(index)].path;
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode !== 404) throw error;
+    }
+    if (folderPath)
+      return git(() =>
+        readWorkspaceCommits(
+          { folder_path: folderPath, commit_compare_branch: query.compareBranch },
+          offset,
+          refresh,
+        ),
+      );
+    const remoteUrl = String(query.remoteUrl || "");
+    if (!/^(https?:\/\/|ssh:\/\/|git:\/\/|git@[^:]+:)/.test(remoteUrl))
+      throw Object.assign(new Error("虚拟仓库没有可拉取的远程地址"), { statusCode: 404 });
+    return git(() =>
+      readRemoteBranchCommits(
+        path.join(store.directory, "commit-cache"),
+        remoteUrl,
+        String(query.branch || ""),
+        query.compareBranch,
+        offset,
+        refresh,
+      ),
+    );
+  });
+  app.post("/v1/workspaces/:id/repositories/:index/merge", async (request) => {
+    const { id, index } = request.params as { id: string; index: string };
+    const body = request.body as { target?: string; branch?: string };
+    if (!/^\d+$/.test(index)) throw new Error("仓库序号无效");
     const { folders } = localWorkspace(store, requestGrant(request), id);
     const folder = folders[Number(index)];
     if (!folder?.exists) throw Object.assign(new Error("挂载仓库不存在"), { statusCode: 404 });
     return git(() =>
-      readWorkspaceCommits(
-        { folder_path: folder.path, commit_compare_branch: query.compareBranch },
-        Number(query.offset || 0),
-        query.refresh === "true",
-      ),
+      mergeMountedBranch(folder.path, String(body.branch || ""), String(body.target || "")),
     );
   });
+  /** 用助手所在电脑的用户目录和这个 Workspace 的本机副本过滤会话。 */
   function sessions(request: Parameters<typeof requestGrant>[0]) {
     const { id } = request.params as { id: string };
     const local = localWorkspace(store, requestGrant(request), id);

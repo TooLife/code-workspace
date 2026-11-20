@@ -1163,11 +1163,6 @@ legend {
   font-size: 10px;
   font-weight: 400;
 }
-.path-picker-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
 .path-static {
   display: flex;
   align-items: center;
@@ -1185,71 +1180,6 @@ legend {
 .path-static-empty {
   color: var(--muted);
   font-size: 12px;
-}
-.path-picker {
-  display: flex;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: #fbfcfd;
-  transition: 0.18s ease;
-}
-.path-picker:focus-within {
-  border-color: #8bb0fa;
-  background: white;
-  box-shadow: 0 0 0 3px #edf3ff;
-}
-.settings-fields .path-picker input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.path-picker button {
-  min-height: 40px;
-  border: 0;
-  border-left: 1px solid var(--line);
-  border-radius: 0;
-  box-shadow: none;
-  background: white;
-  white-space: nowrap;
-}
-.path-picker .path-select {
-  color: var(--blue);
-  font-size: 11px;
-}
-.path-picker .path-remove {
-  min-width: 36px;
-  padding: 0;
-  color: #919aaa;
-  font-size: 18px;
-}
-.path-picker button:hover {
-  background: #f4f7fc;
-}
-.path-picker-error {
-  color: var(--red) !important;
-}
-.path-picker-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.add-path {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 34px;
-  margin-top: 2px;
-  padding: 0 10px;
-  color: #647087;
-  border-style: dashed;
-  background: transparent;
-  font-size: 11px;
 }
 .tool-fields {
   display: grid;

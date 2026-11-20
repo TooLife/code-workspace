@@ -1,3 +1,7 @@
+/**
+ * OpenCode 的会话在它自己的 SQLite 里。只读 session 和最新一条 message，
+ * 用目录是否落在 Workspace 里过滤，不改它的库。
+ */
 import fs from "node:fs";
 import { sessionMatches } from "../matching.ts";
 import { SqliteReader } from "../sqlite-reader.ts";
@@ -36,6 +40,7 @@ export function listOpenCodeSessions(home: string, scope: SessionScope): AgentSe
   }
 }
 
+/** 最新一条消息决定状态：工具调用未结束仍算处理中，主动中止和报错分开。 */
 export function openCodeStatus(database: SqliteReader, id: string): AgentSessionStatus {
   try {
     const row = database

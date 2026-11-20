@@ -65,8 +65,8 @@ scripts/check-structure.mjs  模块边界、运行时循环依赖和入口大小
 | 账号与访问 | F-001～F-005        | `accounts/`、`app/Shell.tsx` | `accounts/`；设置隔离由 `settings/` 配合                       |
 | 仓库管理   | F-006～F-011        | `repositories/`              | `repositories/`                                                |
 | Workspace  | F-012～F-022        | `workspaces/`                | `workspaces/`；`runtime/workspaces/`                           |
-| 工具启动   | F-023～F-028        | `tools/`                     | `tools/`；`runtime/tools/`                                     |
-| Agent 会话 | F-029～F-031        | `agent-sessions/`            | `agent-sessions/`，各工具解析在 `providers/`                   |
+| 工具启动   | F-023～F-028        | `tools/`                     | `runtime/tools/`；本机启动由助手承接                           |
+| Agent 会话 | F-029～F-031        | `agent-sessions/`            | `runtime/agent-sessions/`，各工具解析在 `providers/`           |
 | 需求管理   | F-032～F-037        | `requirements/`              | `requirements/`                                                |
 | 版本排期   | F-038～F-043        | `releases/`                  | `releases/`                                                    |
 | 版本审查   | F-044～F-047        | `reviews/`                   | `reviews/`；`core/` 中的审查规则                               |

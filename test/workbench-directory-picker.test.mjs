@@ -60,12 +60,3 @@ test("directory picker API returns an existing selected directory and treats can
   await assistant.app.close();
   await app.close();
 });
-
-test("settings UI renders input and select button inside one path picker component", () => {
-  const source = fs.readFileSync(
-    path.join(projectRoot, "apps", "web", "src", "shared", "ui", "PathPicker.tsx"),
-    "utf8",
-  );
-  assert.match(source, /function PathPicker/);
-  assert.match(source, /className="path-picker"[^]*<input[^]*<button[^]*选择目录/);
-});

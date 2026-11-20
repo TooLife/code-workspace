@@ -8,7 +8,7 @@ import Database from "better-sqlite3";
 import {
   listAgentSessions,
   agentStoragePaths,
-} from "../apps/app-server/src/modules/agent-sessions/service.ts";
+} from "../packages/runtime/src/agent-sessions/service.ts";
 import { buildServer } from "./helpers/server.mjs";
 import { attachAssistant } from "./helpers/assistant.mjs";
 

@@ -1,3 +1,7 @@
+/**
+ * Claude Code 把每个项目目录编码成 slug，会话是该目录下的 jsonl。
+ * 标题取文件开头的第一条用户消息，状态重放文件尾部。
+ */
 import fs from "node:fs";
 import path from "node:path";
 import { claudeSlug } from "../matching.ts";

@@ -9,7 +9,7 @@ import {
   agentSessionTarget,
   listAgentSessions,
   agentStoragePaths,
-} from "../apps/app-server/src/modules/agent-sessions/service.ts";
+} from "../packages/runtime/src/agent-sessions/service.ts";
 
 test("agent sessions attach by workspace directory and ignore the canonical repository", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-home-"));

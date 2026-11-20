@@ -1,9 +1,15 @@
+/**
+ * 读本机 Agent 日志时的共用工具。标题只看文件开头，状态只看文件尾部，
+ * 避免把整份历史会话读进内存。
+ */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/** 标题和 cwd 通常在文件开头，只读这一段。 */
 export const PREFIX_BYTES = 65536;
 
+/** 状态只看最新一轮，读文件尾部即可。 */
 export const TAIL_BYTES = 262144;
 
 export function clipTitle(value: string): string {
@@ -109,6 +115,7 @@ export function walkFiles(
   return files;
 }
 
+/** 各工具在当前用户主目录下的默认数据位置，测试可传入别的 home。 */
 export function agentStoragePaths(
   home: string,
   platform: NodeJS.Platform = process.platform,

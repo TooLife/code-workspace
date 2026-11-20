@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-/** Read-only adapter: the assistant never migrates or writes another application's database. */
+/**
+ * 只读打开 Cursor 或 OpenCode 的 SQLite。助手不迁移、不写入其它应用的数据库，
+ * 打不开或结构对不上时由调用方当成没有会话。
+ */
 export class SqliteReader {
   private database: DatabaseSync;
 

@@ -43,7 +43,7 @@ npm run dev:web
 - `<parent>/.workbench/backups/` 保存数据库备份。
 - 设置中的外部 Workspace 路径可以引用 `.code-workspace` 文件或目录；导入不会复制、移动或改写原文件。
 
-文件索引刷新挂载快照，不覆盖需求绑定或人工验收数据。Workspace 创建使用 `packages/runtime/src/workspaces/create.ts`，编辑逻辑位于 `apps/app-server/src/modules/workspaces/edit.ts`；Git 操作通过 `packages/runtime/src/git/commands.ts` 直接传递参数执行。完整模块映射见 [项目结构与代码规范](project-structure.md)。
+文件索引刷新挂载快照，不覆盖需求绑定或人工验收数据。Workspace 创建使用 `packages/runtime/src/workspaces/create.ts`，编辑逻辑位于 `packages/runtime/src/workspaces/edit.ts`；Git 操作通过 `packages/runtime/src/git/commands.ts` 直接传递参数执行。完整模块映射见 [项目结构与代码规范](project-structure.md)。
 
 ## Agent 会话状态
 

@@ -5,15 +5,6 @@ import type { WorkbenchDatabase } from "../../infrastructure/database.ts";
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 type ToolName = keyof WorkbenchSettings["tools"];
 type StoredTools = { platform: string; edited: ToolName[]; commands: WorkbenchSettings["tools"] };
-const TOOL_NAMES: ToolName[] = [
-  "vscode",
-  "cursor",
-  "idea",
-  "claude",
-  "codex",
-  "cursorCli",
-  "opencode",
-];
 
 export function hashPassword(password: string): string {
   const salt = randomBytes(16);
@@ -132,17 +123,6 @@ export function readUserSetting<T>(
   return row ? (JSON.parse(row.value_json) as T) : undefined;
 }
 
-export function writeUserSetting(
-  db: WorkbenchDatabase,
-  userId: string,
-  key: string,
-  value: unknown,
-): void {
-  db.prepare(
-    "INSERT INTO user_settings(user_id, key, value_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-  ).run(userId, key, JSON.stringify(value), new Date().toISOString());
-}
-
 export function userParent(db: WorkbenchDatabase, userId: string): string {
   return readUserSetting<string>(db, userId, "parentFolder") || "";
 }
@@ -154,10 +134,6 @@ export function viewerParent(
 ): string {
   if (!userId) return serverParent;
   return userParent(db, userId);
-}
-
-export function userSources(db: WorkbenchDatabase, userId: string): string[] {
-  return readUserSetting<string[]>(db, userId, "workspaceSources") || [];
 }
 
 const EMPTY_TOOLS: WorkbenchSettings["tools"] = {
@@ -173,28 +149,6 @@ const EMPTY_TOOLS: WorkbenchSettings["tools"] = {
 export function userTools(db: WorkbenchDatabase, userId: string): WorkbenchSettings["tools"] {
   const stored = readUserSetting<StoredTools>(db, userId, "tools");
   return { ...EMPTY_TOOLS, ...(stored?.commands || {}) };
-}
-
-export function saveUserTools(
-  db: WorkbenchDatabase,
-  userId: string,
-  patch: Partial<WorkbenchSettings["tools"]>,
-): WorkbenchSettings["tools"] {
-  const current = userTools(db, userId);
-  const stored = readUserSetting<StoredTools>(db, userId, "tools");
-  const edited = new Set(stored?.edited || []);
-  const commands = { ...current };
-  for (const name of TOOL_NAMES) {
-    if (patch[name] === undefined) continue;
-    commands[name] = patch[name] || "";
-    edited.add(name);
-  }
-  writeUserSetting(db, userId, "tools", {
-    platform: process.platform,
-    edited: [...edited],
-    commands,
-  });
-  return commands;
 }
 
 export function creatorName(db: WorkbenchDatabase, userId: unknown): string | null {

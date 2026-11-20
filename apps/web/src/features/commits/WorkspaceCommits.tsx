@@ -23,11 +23,13 @@ export function WorkspaceCommits({
   mountIndex,
   mountKey,
   compareBranch,
+  remote = false,
 }: {
   workspaceId: string;
   mountIndex: number;
   mountKey: string;
   compareBranch: string;
+  remote?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -72,7 +74,8 @@ export function WorkspaceCommits({
             first?.baseUpdatedAt ? `对比分支同步于 ${formatTime(first.baseUpdatedAt)}` : undefined
           }
         >
-          相对 <code>{first?.baseRef || "origin/" + compareBranch}</code>
+          {remote ? "远端分支相对 " : "相对 "}
+          <code>{first?.baseRef || "origin/" + compareBranch}</code>
         </span>
         <button
           type="button"

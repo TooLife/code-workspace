@@ -1,3 +1,8 @@
+/**
+ * Cursor 有两份来源，后面会按会话 id 合并：
+ * 转录文件在 ~/.cursor/projects，只有标题和更新时间；
+ * state.vscdb 里的 composer 带原生状态，优先采用。
+ */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +11,7 @@ import { SqliteReader } from "../sqlite-reader.ts";
 import { activeStatus } from "../status.ts";
 import { agentStoragePaths, clipTitle, firstText, isoTime, parseFirstRecord } from "../storage.ts";
 import { type AgentSessionRecord, type AgentSessionStatus, type SessionScope } from "../types.ts";
+/** 按项目目录的 slug 找转录。转录没有生命周期字段，状态留给 composer 记录补上。 */
 export function listCursorTranscripts(home: string, directories: string[]): AgentSessionRecord[] {
   const sessions: AgentSessionRecord[] = [];
   for (const directory of directories) {
@@ -31,6 +37,7 @@ export function listCursorTranscripts(home: string, directories: string[]): Agen
   return sessions;
 }
 
+/** 只读 Cursor 自己的 state.vscdb，按工作区目录对上当前 Workspace 后再取 composer。 */
 export function listCursorComposers(home: string, scope: SessionScope): AgentSessionRecord[] {
   const root = agentStoragePaths(home).cursorUser;
   const storage = path.join(root, "workspaceStorage");
@@ -127,6 +134,7 @@ export function cursorStatus(
   }
 }
 
+/** workspace.json 里的 file URI 对上副本或挂载目录时，这个 storage id 才属于当前 Workspace。 */
 export function cursorWorkspaceIds(storage: string, scope: SessionScope): string[] {
   if (!fs.existsSync(storage)) return [];
   const ids: string[] = [];

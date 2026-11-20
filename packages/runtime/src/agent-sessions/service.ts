@@ -1,3 +1,7 @@
+/**
+ * Agent 会话的对外入口。各 provider 只负责读本机日志，这里负责汇总、去重，
+ * 以及把会话 id 转成各工具能恢复的链接。
+ */
 import path from "node:path";
 import { openPlatformUri } from "../platform/uri.ts";
 import { candidateDirectories, dedupeSessions, SESSION_LIMIT } from "./matching.ts";
@@ -6,10 +10,13 @@ import { listCodexSessions } from "./providers/codex.ts";
 import { listCursorComposers, listCursorTranscripts } from "./providers/cursor.ts";
 import { listOpenCodeSessions } from "./providers/opencode.ts";
 import { type AgentSessionRecord, type SessionScope } from "./types.ts";
+/** 打开链接前校验 id，避免把路径或查询串拼进自定义协议。 */
 export const SESSION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
+/** Claude 恢复链接只接受它自己的会话 UUID，文件名里的其它 id 不能打开。 */
 export const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** 各工具的恢复协议。OpenCode 没有会话 id 协议，只能按工作目录打开项目。 */
 export function agentSessionTarget(session: AgentSessionRecord): string | undefined {
   if (!SESSION_ID.test(session.id)) return undefined;
   if (session.tool === "cursor")
@@ -30,6 +37,10 @@ export function openAgentSession(target: string): Promise<void> {
   return openPlatformUri(target);
 }
 
+/**
+ * 读取浏览器所在电脑上的 Cursor、Claude、Codex、OpenCode 会话。
+ * 只保留 cwd 落在当前 Workspace 副本或挂载目录里的记录。
+ */
 export function listAgentSessions(home: string, scope: SessionScope): AgentSessionRecord[] {
   const directories = candidateDirectories(scope);
   const sessions = [

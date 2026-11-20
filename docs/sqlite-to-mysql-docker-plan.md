@@ -11,7 +11,7 @@
 
 `AGENTS.md` 写明「不引入桌面客户端或独立本地助手」。而容器化之后，
 `packages/runtime/src/tools/`（启动 IDE/CLI）、`packages/runtime/src/platform/directory-picker.ts`
-（本机目录选择）、`apps/app-server/src/modules/agent-sessions/providers/`（读取 Cursor / Claude /
+（本机目录选择）、`packages/runtime/src/agent-sessions/providers/`（读取 Cursor / Claude /
 Codex 本机会话与 `os.homedir()` 下的日志）、`apps/app-server/src/infrastructure/credential-store.ts`
 （macOS 钥匙串）都无法在容器内工作：
 
@@ -99,12 +99,12 @@ Codex 本机会话与 `os.homedir()` 下的日志）、`apps/app-server/src/infr
 | `packages/runtime/src/platform/directory-picker.ts`                                      | 需宿主机窗口系统                                                                | 宿主机执行器                   |
 | `packages/runtime/src/git/commands.ts`、`workspaces/create.ts`                           | 仓库在宿主机路径，worktree 必须落在宿主机                                       | 宿主机执行器                   |
 | `packages/runtime/src/workspaces/indexing.ts`、`repos.yaml`                              | 扫描宿主机 `.code-workspace`                                                    | 宿主机执行器                   |
-| `modules/agent-sessions/providers/*`、`queries.ts:24` 的 `os.homedir()`                  | 读宿主机 `$HOME` 下的 Cursor `state.vscdb`、Claude/Codex JSONL、opencode SQLite | 宿主机执行器                   |
+| `packages/runtime/src/agent-sessions/providers/*` 的 `os.homedir()`                      | 读宿主机 `$HOME` 下的 Cursor `state.vscdb`、Claude/Codex JSONL、opencode SQLite | 宿主机执行器                   |
 | `infrastructure/credential-store.ts`                                                     | macOS 钥匙串 / Windows 凭据管理器                                               | 改为 Docker secret 或环境变量  |
 | `infrastructure/context.ts` 的 `chokidar.watch(parent)`                                  | 监听宿主机目录                                                                  | 宿主机执行器推送，或服务端轮询 |
 | `modules/accounts/access-policy.ts` 的 `os.networkInterfaces()`                          | 容器网卡 ≠ 宿主机网卡，Host/Origin 白名单失效                                   | 改为可配置白名单               |
 
-注意 `agent-sessions/providers/cursor.ts` 与 `opencode.ts` 用 `better-sqlite3` 以只读方式打开
+注意 `packages/runtime/src/agent-sessions/providers/cursor.ts` 与 `opencode.ts` 用 `better-sqlite3` 以只读方式打开
 **宿主机的** SQLite 文件（`state.vscdb`、opencode 数据库）。这些是外部工具的数据库，
 不是本项目数据库，迁移到 MySQL 时**不应**改动它们，应随执行器留在宿主机。
 
@@ -275,7 +275,7 @@ interface Db {
 | 打开 IDE / CLI           | 执行器          | `runtime/src/tools/launch.ts`              |
 | 工具路径探测             | 执行器          | `runtime/src/tools/commands.ts`            |
 | 目录选择                 | 执行器          | `runtime/src/platform/directory-picker.ts` |
-| Agent 会话读取           | 执行器          | `modules/agent-sessions/providers/*`       |
+| Agent 会话读取           | 执行器          | `runtime/src/agent-sessions/providers/*`   |
 | 目录变化事件             | 执行器 → 服务端 | `context.ts` 的 `chokidar`                 |
 
 `packages/runtime` 的代码可直接被执行器复用（它本来就不依赖数据库与 UI），

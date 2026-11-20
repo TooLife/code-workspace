@@ -1,5 +1,11 @@
+/**
+ * 从各工具最新一轮日志判断状态。已完成只表示这一轮回复结束。
+ * 没有结束标记、且文件超过活动窗口未更新时记为未知，不用时间猜测已完成。
+ */
 import { readTailRecords } from "./storage.ts";
 import { type AgentSessionStatus } from "./types.ts";
+
+/** 未结束活动仍算处理中的窗口。超过这个时间不再把旧日志当成进行中。 */
 export const ACTIVITY_WINDOW_MS = 5 * 60 * 1000;
 
 export function activeStatus(updatedMs: number): AgentSessionStatus {
@@ -8,6 +14,10 @@ export function activeStatus(updatedMs: number): AgentSessionStatus {
   return age >= -1000 && age <= ACTIVITY_WINDOW_MS ? "processing" : "unknown";
 }
 
+/**
+ * 按文件尾部的事件重放最新一轮。Claude 看用户打断和回复结束原因；
+ * Codex 看 turn 的开始、完成和中断，并忽略上一轮迟到的结束事件。
+ */
 export function transcriptStatus(
   file: string,
   tool: "claude" | "codex",

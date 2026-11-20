@@ -78,18 +78,6 @@ export async function startAutostart() {
   else throw new Error("自启动仅支持 Windows 和 macOS");
 }
 
-/** Disable future launches without terminating the process handling the request. */
-export async function disableAutostart() {
-  if (process.platform === "darwin") {
-    const domain = `gui/${process.getuid!()}/com.cwm.assistant`;
-    await execute("launchctl", ["disable", domain]);
-    fs.rmSync(path.join(os.homedir(), "Library", "LaunchAgents", "com.cwm.assistant.plist"), {
-      force: true,
-    });
-  } else if (process.platform === "win32") {
-    await execute("schtasks.exe", ["/Delete", "/TN", "CWM Assistant", "/F"]);
-  } else throw new Error("自启动仅支持 Windows 和 macOS");
-}
 export async function configureAutostart(enable: boolean, directory: string, entry: string) {
   if (process.platform === "darwin") {
     const file = path.join(os.homedir(), "Library", "LaunchAgents", "com.cwm.assistant.plist");

@@ -216,16 +216,19 @@ export async function assistantTransport(url: string, init?: RequestInit): Promi
   if (url.startsWith("/ai/")) return localApi(url, init);
   if (/^\/reviews\/[^/]+\/ai-trace$/.test(url)) return localApi(url, init);
   if (/^\/workspaces\/[^/]+\/agent-sessions(?:\/open)?$/.test(url)) return localApi(url, init);
+  if (/^\/workspaces\/[^/]+\/repositories\/\d+\/merge$/.test(url) && method === "POST")
+    return localApi(url, init);
   const commits = url.match(/^\/workspaces\/([^/]+)\/repositories\/(\d+)\/commits/);
   if (commits) {
-    const workspace = await centralApi<{ repositories: Array<{ commitCompareBranch?: string }> }>(
-      "/workspaces/" + commits[1],
-    );
-    const branch = workspace.repositories[Number(commits[2])]?.commitCompareBranch || "production";
-    return localApi(
-      url + (url.includes("?") ? "&" : "?") + "compareBranch=" + encodeURIComponent(branch),
-      init,
-    );
+    const workspace = await centralApi<{
+      repositories: Array<{ commitCompareBranch?: string; branch?: string; remoteUrl?: string }>;
+    }>("/workspaces/" + commits[1]);
+    const repo = workspace.repositories[Number(commits[2])];
+    const extra = new URLSearchParams();
+    extra.set("compareBranch", repo?.commitCompareBranch || "production");
+    if (repo?.branch) extra.set("branch", repo.branch);
+    if (repo?.remoteUrl) extra.set("remoteUrl", repo.remoteUrl);
+    return localApi(url + (url.includes("?") ? "&" : "?") + extra.toString(), init);
   }
   if (
     (url === "/repositories" && method === "POST") ||
