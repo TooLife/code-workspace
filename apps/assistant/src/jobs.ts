@@ -5,6 +5,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { signMessage } from "../../../packages/runtime/src/assistant/tokens.ts";
 import { runGit } from "../../../packages/runtime/src/git/commands.ts";
+import {
+  fetchOriginBranchCommit,
+  fromBranchName,
+} from "../../../packages/runtime/src/git/commits.ts";
 import { gitExecution } from "../../../packages/runtime/src/git/context.ts";
 import type { WorkspaceInput } from "../../../packages/runtime/src/workspaces/create.ts";
 import { editLocalWorkspace } from "../../../packages/runtime/src/workspaces/edit.ts";
@@ -198,26 +202,37 @@ export class LocalJobs {
           // Source registration is an explicit separate authorization, not a center-supplied path.
           let fromRef = repo.fromRef;
           if (fromRef) {
-            const candidates = [fromRef];
-            if (!fromRef.startsWith("origin/") && !fromRef.startsWith("refs/"))
-              candidates.push("origin/" + fromRef);
-            let resolved = "";
-            for (const candidate of candidates) {
+            const remoteName = fromBranchName(fromRef);
+            const hasOrigin = (await runGit(source, ["remote"])).split("\n").includes("origin");
+            if (hasOrigin && remoteName) {
               try {
-                await runGit(source, [
-                  "rev-parse",
-                  "--verify",
-                  "--end-of-options",
-                  candidate + "^{commit}",
-                ]);
-                resolved = candidate;
-                break;
+                await fetchOriginBranchCommit(source, remoteName);
               } catch {
-                /* Try the remote-tracking form. */
+                throw new Error(repo.alias + " 无法同步远端 From Branch：" + fromRef);
               }
+              fromRef = "origin/" + remoteName;
+            } else {
+              const candidates = [fromRef];
+              if (!fromRef.startsWith("origin/") && !fromRef.startsWith("refs/"))
+                candidates.push("origin/" + fromRef);
+              let resolved = "";
+              for (const candidate of candidates) {
+                try {
+                  await runGit(source, [
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    candidate + "^{commit}",
+                  ]);
+                  resolved = candidate;
+                  break;
+                } catch {
+                  /* Try the remote-tracking form. */
+                }
+              }
+              if (!resolved) throw new Error(repo.alias + " 的 From Branch 不存在：" + fromRef);
+              fromRef = resolved;
             }
-            if (!resolved) throw new Error(repo.alias + " 的 From Branch 不存在：" + fromRef);
-            fromRef = resolved;
           }
           prepared.push({
             alias: repo.alias,

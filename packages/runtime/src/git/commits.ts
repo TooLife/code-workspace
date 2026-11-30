@@ -45,6 +45,49 @@ export function normalizeCommitCompareBranch(value: unknown): string | undefined
   return branch;
 }
 
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+/** Branch name for `refs/heads/<name>`, after dropping an origin or refs prefix. Commit ids are not branches. */
+export function fromBranchName(value: string): string | undefined {
+  const branch = value
+    .trim()
+    .replace(/^refs\/remotes\/origin\//, "")
+    .replace(/^refs\/heads\//, "")
+    .replace(/^origin\//, "");
+  if (!branch || COMMIT_ID.test(branch)) return undefined;
+  return normalizeCommitCompareBranch(branch);
+}
+
+/**
+ * Update `refs/remotes/origin/<branch>` from the remote branch tip and return that commit.
+ * No depth limit: a new branch must see the full remote tip, not a shallow cutoff.
+ */
+export async function fetchOriginBranchCommit(
+  cwd: string,
+  branch: string,
+  timeoutMs = 120_000,
+): Promise<string> {
+  const name = fromBranchName(branch);
+  if (!name) throw new Error("From 分支无效");
+  const remoteRef = "refs/remotes/origin/" + name;
+  await runGit(
+    cwd,
+    [
+      "-c",
+      "gc.auto=0",
+      "fetch",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "origin",
+      "+refs/heads/" + name + ":" + remoteRef,
+    ],
+    { timeoutMs },
+  );
+  return runGit(cwd, ["rev-parse", "--verify", "--end-of-options", remoteRef + "^{commit}"], {
+    timeoutMs: 10_000,
+  });
+}
+
 async function git(cwd: string, args: string[]) {
   return runGit(cwd, args, { timeoutMs: 10_000 });
 }
@@ -56,7 +99,6 @@ async function latestComparison(
 ): Promise<ComparisonSnapshot> {
   if (!(await git(cwd, ["remote"])).split("\n").includes("origin"))
     return { unavailable: "仓库未配置 origin，无法读取最新 " + branch };
-  const remoteRef = "refs/remotes/origin/" + branch;
   // Linked worktrees share remote refs; coalesce their concurrent refreshes.
   const common = fs.realpathSync(
     path.resolve(cwd, await git(cwd, ["rev-parse", "--git-common-dir"])),
@@ -72,20 +114,7 @@ async function latestComparison(
   };
   entry.result = (async (): Promise<ComparisonSnapshot> => {
     try {
-      await runGit(
-        cwd,
-        [
-          "-c",
-          "gc.auto=0",
-          "fetch",
-          "--no-tags",
-          "--no-write-fetch-head",
-          "origin",
-          "+refs/heads/" + branch + ":" + remoteRef,
-        ],
-        { timeoutMs: 20_000 },
-      );
-      const commit = await git(cwd, ["rev-parse", "--verify", remoteRef + "^{commit}"]);
+      const commit = await fetchOriginBranchCommit(cwd, branch, 20_000);
       return { commit, updatedAt: new Date().toISOString() };
     } catch {
       return { unavailable: "无法同步远端 " + branch + "，请检查网络、仓库权限和远端分支后重试" };

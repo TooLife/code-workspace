@@ -240,6 +240,49 @@ test(
   },
 );
 
+test("creates a new branch from the latest remote From on a single-branch clone", async (t) => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-from-remote-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const origin = path.join(parent, "origin");
+  fs.mkdirSync(origin);
+  git(origin, "init", "-b", "main");
+  git(origin, "config", "user.email", "test@example.com");
+  git(origin, "config", "user.name", "Test");
+  fs.writeFileSync(path.join(origin, "README"), "base\n");
+  git(origin, "add", ".");
+  git(origin, "commit", "-m", "base");
+  git(origin, "branch", "production");
+  const bare = path.join(parent, "remote.git");
+  git(parent, "clone", "--bare", origin, bare);
+  const clone = path.join(parent, "clone");
+  git(parent, "clone", "--single-branch", "--branch", "main", bare, clone);
+  git(clone, "branch", "production", "main");
+  const stale = git(clone, "rev-parse", "production");
+  git(origin, "checkout", "production");
+  fs.writeFileSync(path.join(origin, "README"), "remote\n");
+  git(origin, "add", ".");
+  git(origin, "commit", "-m", "advance production");
+  git(origin, "push", bare, "production");
+  const latest = git(bare, "rev-parse", "refs/heads/production");
+  assert.notEqual(latest, stale);
+  const result = await createWorkspace({
+    parent,
+    slug: "from-remote",
+    repositories: [
+      {
+        alias: "demo",
+        sourcePath: clone,
+        branch: "feature/new",
+        fromBranch: "production",
+        mode: "worktree",
+      },
+    ],
+  });
+  const head = git(path.join(result.path, "demo"), "rev-parse", "HEAD");
+  assert.equal(head, latest);
+  assert.notEqual(head, stale);
+});
+
 test("creates a tracking worktree from a remote-only branch", async (t) => {
   const { parent, source, create } = fixture(t);
   const clone = path.join(parent, "remote-source");

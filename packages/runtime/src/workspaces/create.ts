@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { runGit, tryGit } from "../git/commands.ts";
+import { fetchOriginBranchCommit, fromBranchName } from "../git/commits.ts";
 
 export interface WorkspaceInput {
   parent: string;
@@ -48,6 +49,15 @@ async function hasRef(source: string, ref: string): Promise<boolean> {
   return (await tryGit(source, ["show-ref", "--verify", "--quiet", ref])) !== undefined;
 }
 async function resolveBase(source: string, preferred: string): Promise<string> {
+  const remoteFrom =
+    (await runGit(source, ["remote"])).split("\n").includes("origin") && fromBranchName(preferred);
+  if (remoteFrom) {
+    try {
+      return await fetchOriginBranchCommit(source, preferred);
+    } catch {
+      throw new Error("无法同步远端 From 分支：" + preferred);
+    }
+  }
   const candidates = [preferred];
   if (!preferred.startsWith("origin/") && !preferred.startsWith("refs/"))
     candidates.push(`origin/${preferred}`, `refs/heads/${preferred}`);

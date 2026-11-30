@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { runGit as git } from "../git/commands.ts";
+import { fetchOriginBranchCommit, fromBranchName } from "../git/commits.ts";
 import { createWorkspace } from "./create.ts";
 type Selection = {
   repositoryId: string;
@@ -28,6 +29,17 @@ type Repository = {
 
 async function resolveFromRef(source: string, alias: string, value: string): Promise<string> {
   const ref = value.trim();
+  const remoteName = fromBranchName(ref);
+  if (remoteName && (await git(source, ["remote"])).split("\n").includes("origin")) {
+    try {
+      await fetchOriginBranchCommit(source, remoteName);
+    } catch {
+      throw new Error(
+        alias + " 无法同步远端 From Branch「" + ref + "」，请检查网络、仓库权限和远端分支后重试",
+      );
+    }
+    return "origin/" + remoteName;
+  }
   const candidates = [ref];
   if (!ref.startsWith("origin/") && !ref.startsWith("refs/")) candidates.push("origin/" + ref);
   for (const candidate of candidates) {
@@ -186,7 +198,13 @@ export async function editLocalWorkspace(options: {
           throw new Error(item.repo.alias + " 出现未提交改动，已停止切换");
         log("切换分支：" + mount.mount_alias + " → " + item.branch);
         if (item.branchAction === "create") {
-          await git(mount.folder_path, ["checkout", "-b", item.branch, item.fromRef!]);
+          await git(mount.folder_path, [
+            "checkout",
+            "--no-track",
+            "-b",
+            item.branch,
+            item.fromRef!,
+          ]);
         } else {
           try {
             await git(mount.folder_path, ["show-ref", "--verify", "refs/heads/" + item.branch]);
