@@ -214,6 +214,17 @@ const MIGRATIONS: Array<string | ((db: Database.Database) => void)> = [
    ALTER TABLE repositories ADD COLUMN ai_summary_head TEXT;
    ALTER TABLE repositories ADD COLUMN ai_summary_updated_at TEXT;
    ALTER TABLE repositories ADD COLUMN ai_summary_error TEXT;`,
+  // 未关联需求的 Workspace 单独归档，不跟着版本或需求走。
+  `ALTER TABLE workspaces ADD COLUMN archived_at TEXT;
+    DROP VIEW IF EXISTS archived_workspaces;
+    CREATE VIEW archived_workspaces AS
+      SELECT w.id, ar.archived_at AS archived_at
+      FROM workspaces w
+      JOIN archived_requirements ar ON ar.id = w.requirement_id
+      UNION ALL
+      SELECT w.id, w.archived_at AS archived_at
+      FROM workspaces w
+      WHERE w.requirement_id IS NULL AND w.archived_at IS NOT NULL;`,
 ];
 
 function dropRequirementWorkspaceUnique(db: Database.Database) {

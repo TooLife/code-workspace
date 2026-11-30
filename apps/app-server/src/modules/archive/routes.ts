@@ -14,6 +14,28 @@ export function archiveState(
       ?.archived_at || null
   );
 }
+function workspaceBusy(db: WorkbenchDatabase, id: string) {
+  const refers = (value: unknown): boolean => {
+    if (value === id) return true;
+    return Boolean(value && typeof value === "object" && Object.values(value).some(refers));
+  };
+  return (
+    db.prepare("SELECT input_json FROM jobs WHERE state IN ('pending', 'running')").all() as Row[]
+  ).some((job) => {
+    try {
+      return refers(JSON.parse(job.input_json));
+    } catch {
+      return true;
+    }
+  });
+}
+function ownWorkspaceArchive(db: WorkbenchDatabase, id: unknown) {
+  if (typeof id !== "string") return false;
+  const row = db
+    .prepare("SELECT requirement_id, archived_at FROM workspaces WHERE id = ?")
+    .get(id) as Row | undefined;
+  return Boolean(row && !row.requirement_id && row.archived_at);
+}
 function impact(db: WorkbenchDatabase, id: string) {
   const version = db
     .prepare("SELECT id, name, archived_at AS archivedAt FROM versions WHERE id = ?")
@@ -86,6 +108,7 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
     const pathname = request.url.split("?")[0];
     if (
       /^\/api\/versions\/[^/]+\/(archive|restore)$/.test(pathname) ||
+      /^\/api\/workspaces\/[^/]+\/(archive|restore)$/.test(pathname) ||
       /^\/api\/requirements\/[^/]+\/restore$/.test(pathname) ||
       pathname === "/api/launches"
     )
@@ -94,13 +117,18 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
     const match = pathname.match(/^\/api\/(versions|requirements|workspaces)\/([^/]+)/);
     const blocked = (kind: "versions" | "requirements" | "workspaces", value: unknown) =>
       typeof value === "string" && Boolean(archiveState(db, kind, value));
+    const archivedError = (workspaceId?: unknown) =>
+      ownWorkspaceArchive(
+        db,
+        workspaceId ?? (match?.[1] === "workspaces" ? decodeURIComponent(match[2]) : undefined),
+      )
+        ? "内容已归档，请先在归档中心恢复该 Workspace"
+        : "内容已归档，请先在归档中心恢复相关版本";
     if (
       match &&
       blocked(match[1] as "versions" | "requirements" | "workspaces", decodeURIComponent(match[2]))
     )
-      return reply
-        .code(409)
-        .send({ error: "内容已归档，请先在归档中心恢复相关版本", code: "ARCHIVED_READ_ONLY" });
+      return reply.code(409).send({ error: archivedError(), code: "ARCHIVED_READ_ONLY" });
     const body = (request.body || {}) as Row;
     if (
       blocked("versions", body.versionId) ||
@@ -109,9 +137,12 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
       (Array.isArray(body.requirementIds) &&
         body.requirementIds.some((id) => blocked("requirements", id)))
     )
-      return reply
-        .code(409)
-        .send({ error: "不能修改或关联已归档内容，请先恢复版本", code: "ARCHIVED_READ_ONLY" });
+      return reply.code(409).send({
+        error: ownWorkspaceArchive(db, body.workspaceId)
+          ? "内容已归档，请先在归档中心恢复该 Workspace"
+          : "不能修改或关联已归档内容，请先恢复版本",
+        code: "ARCHIVED_READ_ONLY",
+      });
     if (pathname === "/api/requirements/import" && Array.isArray(body.rows)) {
       for (const row of body.rows) {
         const existing = db
@@ -145,6 +176,34 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
         const archivedAt =
           action === "archive" ? preview.version.archivedAt || new Date().toISOString() : null;
         db.prepare("UPDATE versions SET archived_at = ? WHERE id = ?").run(archivedAt, id);
+        return { status: 200, id, archivedAt };
+      })();
+      return reply.code(result.status).send(result);
+    });
+  for (const action of ["archive", "restore"] as const)
+    app.post(`/api/workspaces/:id/${action}`, async (request, reply) => {
+      const { db } = contexts.forWrite();
+      const id = (request.params as { id: string }).id;
+      const result = db.transaction(() => {
+        const workspace = db
+          .prepare(
+            "SELECT id, requirement_id AS requirementId, archived_at AS archivedAt FROM workspaces WHERE id = ?",
+          )
+          .get(id) as Row | undefined;
+        if (!workspace) return { status: 404, error: "Workspace 不存在" };
+        if (workspace.requirementId)
+          return {
+            status: 409,
+            error: "已关联需求的 Workspace 随需求归档，请恢复对应版本或需求",
+          };
+        if (workspaceBusy(db, id))
+          return {
+            status: 409,
+            error: "Workspace 有正在执行的任务，请等待任务结束后再归档或恢复",
+          };
+        const archivedAt =
+          action === "archive" ? workspace.archivedAt || new Date().toISOString() : null;
+        db.prepare("UPDATE workspaces SET archived_at = ? WHERE id = ?").run(archivedAt, id);
         return { status: 200, id, archivedAt };
       })();
       return reply.code(result.status).send(result);
@@ -192,6 +251,13 @@ export function registerArchives(app: FastifyInstance, contexts: WorkbenchContex
           .all(r.id),
       };
     });
-    return { versions, requirements };
+    const workspaces = db
+      .prepare(
+        `SELECT id, slug, description, kind, archived_at AS archivedAt FROM workspaces
+      WHERE requirement_id IS NULL AND archived_at IS NOT NULL
+      ORDER BY archived_at DESC, slug`,
+      )
+      .all();
+    return { versions, requirements, workspaces };
   });
 }

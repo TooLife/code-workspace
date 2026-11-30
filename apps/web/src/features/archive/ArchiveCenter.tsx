@@ -8,6 +8,7 @@ import { ErrorState } from "../../shared/ui/ErrorState.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
 import { ReleaseDateField } from "../releases/ReleasePlanning";
 import { ArchiveVersionDialog } from "./ArchiveVersionDialog.tsx";
+import { ArchiveWorkspaceDialog } from "./ArchiveWorkspaceDialog.tsx";
 import { RestoreRequirementButton } from "./RestoreRequirementButton.tsx";
 export type ArchiveRequirement = {
   id: string;
@@ -27,8 +28,15 @@ export function ArchiveCenter() {
   const { data, error, isLoading } = useApiQuery<{
     versions: Array<Version & { workspaceCount: number }>;
     requirements: ArchiveRequirement[];
+    workspaces?: Array<{
+      id: string;
+      slug: string;
+      description: string;
+      kind: "local" | "virtual";
+      archivedAt: string;
+    }>;
   }>(["archives"], "/archives");
-  const [view, setView] = useState<"versions" | "requirements">("versions");
+  const [view, setView] = useState<"versions" | "requirements" | "workspaces">("versions");
   const [search, setSearch] = useState("");
   const [versionId, setVersionId] = useState("");
   const [repositoryId, setRepositoryId] = useState("");
@@ -36,6 +44,7 @@ export function ArchiveCenter() {
   const [until, setUntil] = useState("");
   const allRequirements = data?.requirements || [];
   const allVersions = data?.versions || [];
+  const allWorkspaces = data?.workspaces || [];
   const repos = [
     ...new Map(
       allRequirements.flatMap((r) => r.repositories.map((repo) => [repo.id, repo] as const)),
@@ -90,7 +99,11 @@ export function ArchiveCenter() {
         <input
           aria-label="搜索归档"
           placeholder={
-            view === "requirements" ? "搜索需求编号、标题、Workspace 或仓库" : "搜索版本号或说明"
+            view === "requirements"
+              ? "搜索需求编号、标题、Workspace 或仓库"
+              : view === "workspaces"
+                ? "搜索 Workspace 名称或说明"
+                : "搜索版本号或说明"
           }
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -146,6 +159,13 @@ export function ArchiveCenter() {
           >
             需求 <small>{allRequirements.length}</small>
           </button>
+          <button
+            type="button"
+            aria-pressed={view === "workspaces"}
+            onClick={() => setView("workspaces")}
+          >
+            Workspace <small>{allWorkspaces.length}</small>
+          </button>
         </div>
       </div>
       {from && until && from > until && <p className="error-box">起始日期不能晚于截止日期。</p>}
@@ -153,6 +173,42 @@ export function ArchiveCenter() {
         <ErrorState error={error} />
       ) : isLoading ? (
         <div className="skeleton detail" />
+      ) : view === "workspaces" ? (
+        <div className="archive-version-list archive-workspace-list">
+          {allWorkspaces
+            .filter(
+              (workspace) =>
+                !needle ||
+                [workspace.slug, workspace.description].join(" ").toLowerCase().includes(needle),
+            )
+            .map((workspace) => (
+              <article key={workspace.id}>
+                <div className="archive-version-summary">
+                  <Link to={"/workspaces/" + workspace.id}>
+                    <span className="archive-label">已归档</span>
+                    <h2>{workspace.slug}</h2>
+                    <p className={workspace.description ? undefined : "is-empty"}>
+                      {workspace.description || "未添加说明"}
+                    </p>
+                    <div>
+                      <span>
+                        {workspace.kind === "virtual" ? "虚拟 Workspace" : "本地 Workspace"}
+                      </span>
+                      <span>未关联需求</span>
+                    </div>
+                    <small>归档于 {formatTime(workspace.archivedAt)}</small>
+                  </Link>
+                  <ArchiveWorkspaceDialog workspace={workspace} />
+                </div>
+              </article>
+            ))}
+          {!allWorkspaces.length && (
+            <Empty
+              title="暂无单独归档的 Workspace"
+              detail="未关联需求的虚拟或本地 Workspace 可以单独归档，并在这里恢复。"
+            />
+          )}
+        </div>
       ) : view === "versions" ? (
         <div className="archive-version-list">
           {versions.map((v) => {

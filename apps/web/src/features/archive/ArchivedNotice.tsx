@@ -4,9 +4,11 @@ import { Icon } from "../../shared/ui/Icon.tsx";
 export function ArchivedNotice({
   archivedAt,
   cancelledAt,
+  restoreLabel = "前往归档中心恢复需求",
 }: {
   archivedAt?: string | null;
   cancelledAt?: string | null;
+  restoreLabel?: string;
 }) {
   if (!archivedAt) return null;
   return (
@@ -16,7 +18,7 @@ export function ArchivedNotice({
         {formatTime(cancelledAt || archivedAt)}
       </span>
       <Link to="/versions/archives">
-        前往归档中心恢复需求 <Icon name="arrow" />
+        {restoreLabel} <Icon name="arrow" />
       </Link>
     </div>
   );

@@ -9,6 +9,7 @@ import { Icon } from "../../shared/ui/Icon.tsx";
 import { SoftPath } from "../../shared/ui/SoftPath.tsx";
 import { AgentSessionList } from "../agent-sessions/AgentSessionList.tsx";
 import { ArchivedNotice } from "../archive/ArchivedNotice.tsx";
+import { ArchiveWorkspaceDialog } from "../archive/ArchiveWorkspaceDialog.tsx";
 import { WorkspaceCommits } from "../commits/WorkspaceCommits";
 import { BindWorkspaceDialog } from "../requirements/BindWorkspaceDialog.tsx";
 import { LaunchControls } from "../tools/LaunchControls.tsx";
@@ -40,7 +41,10 @@ export function WorkspaceDetail() {
     : data.repositories.filter((repo) => !repo.pathExists).length;
   return (
     <section className="page enter workspace-detail-page">
-      <ArchivedNotice archivedAt={data.archivedAt} />
+      <ArchivedNotice
+        archivedAt={data.archivedAt}
+        restoreLabel={data.requirement ? "前往归档中心恢复需求" : "前往归档中心恢复 Workspace"}
+      />
       <div className="workspace-breadcrumb">
         <Link to="/workspaces">工作台</Link>
         <span>/</span>
@@ -68,6 +72,11 @@ export function WorkspaceDetail() {
           </div>
         </div>
         <div className="workspace-actions">
+          {!data.requirement && (
+            <ArchiveWorkspaceDialog
+              workspace={{ id: data.id, slug: data.slug, archivedAt: data.archivedAt }}
+            />
+          )}
           {!remoteOnly && <DeleteWorkspaceDialog workspace={view} />}
           {view.needsSync && !data.archivedAt && <MaterializeWorkspace workspace={view} />}
           {virtual ? (

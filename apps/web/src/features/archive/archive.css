@@ -162,6 +162,9 @@
   background: #fff;
   min-width: 0;
 }
+.archive-workspace-list > article {
+  grid-template-columns: minmax(0, 1fr);
+}
 .archive-version-summary {
   min-width: 0;
 }
