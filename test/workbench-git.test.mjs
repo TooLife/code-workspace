@@ -57,6 +57,16 @@ test("Git timeout terminates the child and rejects instead of retrying", async (
   assert.equal(child.signal, "SIGKILL");
 });
 
+test("Git timeout names the subcommand when config flags precede it", async (t) => {
+  processFixture(t);
+  await assert.rejects(
+    runGit("/project", ["-c", "core.hooksPath=/dev/null", "clone", "--no-checkout"], {
+      timeoutMs: 5,
+    }),
+    /Git 操作超时：clone/,
+  );
+});
+
 test("Git output is bounded", async (t) => {
   const child = processFixture(t, (child) => child.stdout.write("x".repeat(1024 * 1024 + 1)));
   await assert.rejects(runGit("/project", ["log"]), /输出超过限制/);

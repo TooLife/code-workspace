@@ -230,7 +230,8 @@ export function registerBranchReviewRoute(
     const runId = (request.params as { runId: string }).runId;
     if (!RUN_ID.test(runId)) return reply.code(400).send({ error: "审查任务无效" });
     const file = path.join(store.directory, "reviews", runId, "ai-trace.jsonl");
-    if (!fs.existsSync(file)) return reply.code(404).send({ error: "尚无处理明细" });
+    // Integrity review never writes this file; the dialog opens before the AI job starts.
+    if (!fs.existsSync(file)) return { steps: [] };
     const steps = fs
       .readFileSync(file, "utf8")
       .split("\n")

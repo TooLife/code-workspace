@@ -3,18 +3,103 @@ import path from "node:path";
 import { GitCommandError, runGit } from "../git/commands.ts";
 import { branchScope, frozenRefs, scopeStatus } from "./branch-scope.ts";
 import { readableReport } from "./report-format.ts";
-async function git(cwd: string, args: string[]) {
+async function git(cwd: string, args: string[], timeoutMs = 120_000) {
   try {
-    return await runGit(cwd, [
-      "-c",
-      "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
-      ...args,
-    ]);
+    return await runGit(
+      cwd,
+      ["-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"), ...args],
+      { timeoutMs },
+    );
   } catch (error) {
     if (error instanceof GitCommandError)
       throw Object.assign(error, { code: error.exitCode, output: error.stdout });
     throw error;
   }
+}
+/** Cold partial clones of a large remote can exceed the default two minutes. */
+const SNAPSHOT_TIMEOUT_MS = 600_000;
+
+async function insideWorkTree(cwd: string) {
+  try {
+    return (await git(cwd, ["rev-parse", "--is-inside-work-tree"])) === "true";
+  } catch {
+    return false;
+  }
+}
+
+async function isGitRepo(cwd: string) {
+  try {
+    await git(cwd, ["rev-parse", "--git-dir"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function filterRejected(error: unknown) {
+  return error instanceof Error && /filter/i.test(error.message);
+}
+
+function sourceDirectory(root: string, repositoryId: string) {
+  return path.join(root, "..", "sources", repositoryId.replace(/[^a-zA-Z0-9_-]/g, "_"));
+}
+
+async function cloneSource(cache: string, local: string, remote: string) {
+  const parent = path.dirname(cache);
+  fs.mkdirSync(parent, { recursive: true });
+  if (local) {
+    // Bare cache stores every remote branch as a head, so the run clone maps them to origin/*.
+    await git(parent, ["clone", "--bare", "--local", "--", local, cache]);
+    return;
+  }
+  try {
+    await git(
+      parent,
+      ["clone", "--bare", "--filter=blob:none", "--", remote, cache],
+      SNAPSHOT_TIMEOUT_MS,
+    );
+  } catch (error) {
+    fs.rmSync(cache, { recursive: true, force: true });
+    if (!filterRejected(error)) throw error;
+    await git(parent, ["clone", "--bare", "--no-local", "--", remote, cache], SNAPSHOT_TIMEOUT_MS);
+  }
+}
+
+async function materializeSnapshot(
+  root: string,
+  directory: string,
+  repo: ReviewInput["mounts"][number],
+) {
+  let remote = repo.remote_url?.trim() || "";
+  const local =
+    repo.canonical_path && (await insideWorkTree(repo.canonical_path)) ? repo.canonical_path : "";
+  if (!remote) {
+    if (!local) throw new Error("请配置远程仓库地址或有效本地来源");
+    remote = await git(local, ["config", "--get", "remote.origin.url"]);
+  }
+  const localRemote = path.isAbsolute(remote) && fs.existsSync(remote);
+  if (
+    (!localRemote && !/^(https:\/\/|ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(remote)) ||
+    remote.includes("::") ||
+    /[\s\x00-\x1f]/.test(remote) ||
+    /https?:\/\/[^/]*@/.test(remote)
+  )
+    throw new Error("远端地址无效");
+  const cache = sourceDirectory(root, repo.repository_id);
+  if (!(await isGitRepo(cache))) {
+    fs.rmSync(cache, { recursive: true, force: true });
+    await cloneSource(cache, local, remote);
+  }
+  const origin = await git(cache, ["config", "--get", "remote.origin.url"]).catch(() => "");
+  if (origin !== remote) await git(cache, ["remote", "set-url", "origin", remote]);
+  // Heads in the bare cache, no depth: a single-branch local clone must still see every remote branch.
+  await git(
+    cache,
+    ["fetch", "--no-tags", "--prune", "origin", "+refs/heads/*:refs/heads/*"],
+    SNAPSHOT_TIMEOUT_MS,
+  );
+  fs.rmSync(directory, { recursive: true, force: true });
+  await git(path.dirname(directory), ["clone", "--local", "--no-checkout", "--", cache, directory]);
 }
 export interface ReviewInput {
   version: { id: string; name: string; archived_at: string | null };
@@ -97,22 +182,7 @@ export async function auditLocalVersion(
     results.push(result);
     try {
       log("获取远端仓库：" + repo.alias);
-      let remote = repo.remote_url?.trim() || "";
-      let localOrigin = false;
-      if (!remote) {
-        if (!repo.canonical_path || !fs.existsSync(repo.canonical_path))
-          throw new Error("请配置远程仓库地址或有效本地来源");
-        remote = await git(repo.canonical_path, ["config", "--get", "remote.origin.url"]);
-        localOrigin = path.isAbsolute(remote) && fs.existsSync(remote);
-      }
-      if (
-        (!localOrigin && !/^(https:\/\/|ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(remote)) ||
-        remote.includes("::") ||
-        /[\s\x00-\x1f]/.test(remote) ||
-        /https?:\/\/[^/]*@/.test(remote)
-      )
-        throw new Error("远端地址无效");
-      await git(root, ["clone", "--no-checkout", "--no-local", "--", remote, directory]);
+      await materializeSnapshot(root, directory, repo);
       result.remoteRefs = await frozenRefs(git, directory);
       // Distinct prefix: this probes the repository, it does not mark it as part of the review.
       log("已获取远端快照：" + repo.alias);

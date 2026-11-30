@@ -128,7 +128,10 @@ export function AgentTraceDialog({
           </Dialog.Description>
           {trace.isLoading && <p className="ir-note">正在读取处理过程…</p>}
           {trace.error && <p role="alert">{(trace.error as Error).message}</p>}
-          {trace.data && (
+          {trace.data && trace.data.steps.length === 0 && (
+            <p className="ir-note">{live ? "正在记录处理过程…" : "尚无处理明细"}</p>
+          )}
+          {trace.data && trace.data.steps.length > 0 && (
             <TraceBody
               steps={trace.data.steps}
               openTool={openTool}

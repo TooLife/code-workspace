@@ -21,6 +21,19 @@ export function longPathArgs(platform: NodeJS.Platform = process.platform): stri
   return platform === "win32" ? ["-c", "core.longpaths=true"] : [];
 }
 
+/** The git subcommand, skipping the leading -c/-C pairs the callers prepend. */
+function commandName(args: string[]) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "-c" || arg === "-C") {
+      index += 1;
+      continue;
+    }
+    if (!arg.startsWith("-")) return arg;
+  }
+  return "git";
+}
+
 /** Execute Git directly: never interpolate arguments into a shell command. */
 export function runGit(
   cwd: string,
@@ -50,7 +63,10 @@ export function runGit(
       child.stderr.destroy();
       reject(failure);
     };
-    const timer = setTimeout(() => stop(`Git 操作超时：${args[0]}`), options.timeoutMs ?? 120_000);
+    const timer = setTimeout(
+      () => stop(`Git 操作超时：${commandName(args)}`),
+      options.timeoutMs ?? 120_000,
+    );
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
