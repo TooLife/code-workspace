@@ -1,0 +1,204 @@
+/* Segmented navigation in the existing light workbench palette. */
+.topbar nav {
+  align-self: center;
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  padding: 4px;
+  height: 48px;
+  border: 1px solid var(--color-neutral-light-34);
+  border-radius: 14px;
+  background: var(--color-nav);
+}
+.topbar nav a {
+  min-width: 96px;
+  padding: 0 15px;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--color-nav-text);
+  font-weight: 500;
+  transition:
+    background 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+.topbar nav a::after {
+  display: none;
+}
+.topbar nav a:hover {
+  color: var(--ink);
+  background: var(--color-neutral-light-35);
+}
+.topbar nav a.active {
+  color: var(--ink);
+  background: var(--surface-solid);
+  border-color: var(--color-neutral-light-36);
+  box-shadow:
+    0 1px 3px var(--color-blue-38),
+    0 3px 8px var(--color-blue-39);
+  font-weight: 600;
+}
+.topbar nav a:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.topbar nav small {
+  background: var(--color-neutral-light-37);
+  color: var(--color-blue-40);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+}
+.topbar nav a.active small {
+  background: var(--color-line);
+  color: var(--color-blue-41);
+}
+@media (max-width: 1100px) {
+  .topbar {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 20px;
+    padding: 0 20px;
+  }
+  .topbar .local-pill {
+    display: none;
+  }
+  .topbar nav {
+    justify-self: end;
+    max-width: 100%;
+  }
+  .topbar nav a {
+    min-width: 0;
+    padding: 0 12px;
+  }
+}
+@media (max-width: 760px) {
+  .topbar {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 14px 15px 12px;
+  }
+  .topbar nav {
+    width: 100%;
+    justify-self: stretch;
+    overflow-x: auto;
+    height: 46px;
+  }
+  .topbar nav a {
+    flex: 1 0 auto;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 420px) {
+  .topbar nav a {
+    padding: 0 7px;
+    gap: 4px;
+  }
+  .topbar nav a .icon {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topbar nav a {
+    transition: none;
+  }
+}
+
+.topbar {
+  border-bottom: 0;
+}
+
+.workspace-list-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 18px;
+}
+.workspace-list-heading > button {
+  height: 42px;
+  min-height: 42px;
+  flex: none;
+}
+.page.enter > .job-panel {
+  margin: 0 0 18px;
+}
+.workspace-creating-card {
+  cursor: default;
+}
+.workspace-creating-card:hover {
+  transform: none;
+  border-color: var(--line);
+  box-shadow: 0 1px 1px var(--color-blue-alpha-3);
+}
+.workspace-creating-card .job-progress {
+  margin-top: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--color-neutral-light-38);
+  border-radius: 9px;
+  background: var(--color-neutral-light-39);
+  color: var(--color-blue-42);
+}
+.workspace-creating-card .job-progress:hover {
+  border-color: var(--color-blue-43);
+  background: var(--color-neutral-light-40);
+}
+.workspace-creating-card .job-progress small {
+  color: var(--color-blue-44);
+}
+.workspace-creating-card .job-logs {
+  margin-top: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--color-text);
+}
+.workspace-kind-badge.creating {
+  color: var(--color-blue-45);
+  background: var(--color-neutral-light-41);
+  border-color: var(--color-neutral-light-42);
+}
+.requirement-workspace-panel > .workspace-creating-card {
+  height: auto;
+  min-height: 0;
+  margin: 0 0 16px;
+  padding: 0 0 16px;
+  border: 0;
+  border-bottom: 1px solid var(--color-line);
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.workspace-heading-label {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+}
+.workspace-heading-label .section-label {
+  margin: 0;
+}
+.workspace-heading-label small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.workspace-list-heading .search {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  height: 42px;
+  border-radius: 11px;
+  box-shadow: none;
+  font-size: 13px;
+}
+.workspace-list-heading .search input {
+  width: 0;
+}
+@media (max-width: 720px) {
+  .workspace-list-heading {
+    flex-wrap: wrap;
+  }
+  .workspace-list-heading .search {
+    flex-basis: 100%;
+  }
+}

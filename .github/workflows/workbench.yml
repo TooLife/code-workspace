@@ -18,12 +18,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          # Node 24 LTS: the supported target for the assistant, and what the Docker image runs.
+          # Node 24 LTS runs the client and the page build. The API image is Python.
           node-version: "24"
           cache: npm
       - run: npm ci
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run --directory backend pytest
+      - run: uv run --directory backend ruff check .
       - run: npm run format:check
       - run: npm run structure:check
+      - run: npm run lint:tokens
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
@@ -60,13 +64,11 @@ jobs:
             type=raw,value=latest
             type=sha,prefix=commit-,format=short
 
-      # Both linux/amd64 and linux/arm64. No compiler is needed for either: better-sqlite3
-      # ships every platform prebuild inside its npm tarball, and @napi-rs/keyring resolves
-      # through optionalDependencies.
+      # Both linux/amd64 and linux/arm64. The image is the Python API and does not run local Git.
       - uses: docker/build-push-action@v6
         with:
           context: .
-          file: Dockerfile
+          file: deploy/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

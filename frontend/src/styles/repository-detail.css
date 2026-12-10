@@ -1,0 +1,377 @@
+.repository-focused .detail-hero {
+  min-height: 0;
+  align-items: flex-start;
+}
+
+.repository-focused .detail-hero .repository-labels {
+  margin-top: 12px;
+}
+
+.repository-hero-remote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.repository-hero-remote code,
+.repository-hero-subpath {
+  margin: 0;
+  font-size: 12px;
+}
+
+.repository-detail-main {
+  display: grid;
+  gap: 16px;
+  margin-top: 18px;
+}
+
+.repository-profile-panel {
+  padding: 22px 24px 20px;
+}
+
+.repository-profile-heading {
+  align-items: center;
+  gap: 12px;
+}
+
+.repository-profile-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.repository-profile-actions button {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.repository-profile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 14px 0 12px;
+}
+
+.repository-profile-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.repository-profile-meta code {
+  display: inline;
+  margin: 0;
+  font-size: 12px;
+}
+
+.repository-profile-summary {
+  margin: 0 0 16px;
+  color: var(--color-blue-146);
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.repository-profile-band {
+  margin-top: 14px;
+}
+
+.repository-profile-band h4 {
+  margin: 0;
+  color: var(--color-blue-9);
+  font:
+    500 12px "DM Mono",
+    monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.repository-profile-band-title {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.repository-hint-button {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-neutral-light-139);
+  border-radius: 999px;
+  background: var(--color-neutral-light-70);
+  color: var(--color-blue-9);
+  font:
+    600 12px/1 "DM Mono",
+    monospace;
+  box-shadow: none;
+}
+
+.repository-hint-button:hover {
+  background: var(--color-neutral-light-140);
+  color: var(--blue);
+}
+
+.repository-hint-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 5;
+  width: min(360px, calc(100vw - 48px));
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: 0 10px 28px var(--color-blue-alpha-13);
+}
+
+.repository-hint-popover p {
+  margin: 0 0 6px;
+  color: var(--color-blue-22);
+  font-size: 12px;
+  line-height: 1.55;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.repository-text-link {
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.repository-text-link:hover {
+  background: transparent;
+  color: var(--color-blue-196);
+}
+
+.repository-profile-empty,
+.repository-profile-updated {
+  margin: 8px 0 0;
+}
+
+.repository-profile-updated .repository-text-link {
+  font-size: 12px;
+}
+
+.repository-profile-edit {
+  display: grid;
+  gap: 12px;
+  margin: 4px 0 8px;
+}
+
+.repository-profile-edit label {
+  display: grid;
+  gap: 6px;
+  color: var(--color-blue-22);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.repository-profile-edit input,
+.repository-profile-edit select,
+.repository-profile-edit textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--color-neutral-light-127);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.repository-profile-edit input,
+.repository-profile-edit select {
+  height: 38px;
+  padding: 8px 11px;
+}
+
+.repository-profile-edit textarea {
+  padding: 10px 11px;
+  resize: vertical;
+  font: 13px/1.6 inherit;
+}
+
+.repository-tag-input {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--color-neutral-light-127);
+}
+
+.repository-tag-input input {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 120px;
+  height: 24px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+}
+
+.repository-tag-input input:focus-visible {
+  outline: none;
+}
+
+.repository-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  background: var(--color-neutral-light-40);
+  color: var(--color-blue-210);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.repository-tag button {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-blue-211);
+  font-size: 14px;
+  line-height: 1;
+  box-shadow: none;
+}
+
+.repository-tag button:hover {
+  background: var(--color-neutral-light-141);
+  color: var(--color-blue-210);
+}
+
+.repository-profile-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+}
+
+.repository-dialog-labels,
+.repository-full-summary {
+  margin: 14px 0;
+}
+
+.repository-full-summary p {
+  margin: 0 0 14px;
+  color: var(--color-blue-146);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.repository-full-summary section {
+  margin-top: 14px;
+}
+
+.repository-full-summary h4 {
+  margin: 0 0 8px;
+  color: var(--color-blue-9);
+  font:
+    500 12px "DM Mono",
+    monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.repository-requirements-panel {
+  padding-bottom: 10px;
+}
+
+.repository-requirement-list {
+  max-height: min(42vh, 420px);
+  overflow: auto;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+
+.repository-requirement-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: inherit;
+}
+
+.repository-requirement-row:hover {
+  background: var(--color-neutral-light-90);
+}
+
+.repository-requirement-row b {
+  color: var(--blue);
+  font:
+    500 12px "DM Mono",
+    monospace;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.repository-requirement-row strong {
+  overflow: hidden;
+  color: var(--color-blue-146);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.repository-requirement-row svg {
+  width: 14px;
+  height: 14px;
+  color: var(--color-blue-171);
+}
+
+@media (max-width: 720px) {
+  .repository-focused .detail-hero {
+    padding: 22px 18px;
+  }
+
+  .repository-profile-panel {
+    padding: 18px 16px 16px;
+  }
+
+  .repository-requirement-list {
+    max-height: 50vh;
+  }
+}

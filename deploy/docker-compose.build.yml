@@ -1,0 +1,12 @@
+name: code-workspace-manager
+
+# Local build override:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml up -d --build
+
+services:
+  api:
+    image: code-workspace-manager/api:local
+    pull_policy: build
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile

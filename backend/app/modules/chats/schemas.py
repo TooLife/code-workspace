@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+ChatRole = Literal["user", "assistant"]
+ChatMessageStatus = Literal["completed", "streaming", "error"]
+ActionCardStatus = Literal[
+    "pending", "executing", "succeeded", "partial_failed", "failed", "cancelled"
+]
+ActionIntent = Literal[
+    "create_requirement",
+    "create_workspace",
+    "schedule_requirement",
+    "create_repository",
+    "delete_requirement",
+    "delete_workspace",
+    "save_repo_summary",
+    "save_push_plan",
+]
+
+
+class ChatMention(BaseModel):
+    type: Literal["requirement", "repository", "workspace", "release"]
+    id: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=200)
+
+
+class ChatStep(BaseModel):
+    id: str = Field(min_length=1, max_length=120)
+    kind: Literal["thinking", "tool", "mcp"]
+    title: str = Field(min_length=1, max_length=200)
+    subtitle: str = Field(default="", max_length=200)
+    tool_name: str = Field(default="", max_length=200)
+    server_name: str = Field(default="", max_length=200)
+    duration_ms: int = Field(default=0, ge=0)
+    status: Literal["running", "completed", "error"] = "completed"
+    summary: str = ""
+    detail: str = ""
+
+
+class CreateActionCardInput(BaseModel):
+    intent: ActionIntent
+    title: str = Field(min_length=1, max_length=200)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    preview: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChatActionCardResponse(BaseModel):
+    id: uuid.UUID
+    session_id: uuid.UUID
+    message_id: uuid.UUID
+    intent: str
+    title: str
+    status: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    preview: dict[str, Any] = Field(default_factory=dict)
+    result: dict[str, Any] = Field(default_factory=dict)
+    error_message: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+
+class UpdateActionCardRequest(BaseModel):
+    status: ActionCardStatus | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    payload: dict[str, Any] | None = None
+    preview: dict[str, Any] | None = None
+    result: dict[str, Any] | None = None
+    error_message: str | None = None
+
+
+class CreateChatMessageRequest(BaseModel):
+    role: ChatRole
+    content_md: str = ""
+    mentions: list[ChatMention] = Field(default_factory=list)
+    steps: list[ChatStep] = Field(default_factory=list)
+    status: ChatMessageStatus = "completed"
+    error_message: str = ""
+    action_cards: list[CreateActionCardInput] = Field(default_factory=list)
+
+
+class UpdateChatMessageRequest(BaseModel):
+    content_md: str | None = None
+    steps: list[ChatStep] | None = None
+    status: ChatMessageStatus | None = None
+    error_message: str | None = None
+    action_cards: list[CreateActionCardInput] | None = None
+
+
+class ChatMessageResponse(BaseModel):
+    id: uuid.UUID
+    session_id: uuid.UUID
+    seq: int
+    role: str
+    content_md: str
+    mentions: list[dict[str, Any]] = Field(default_factory=list)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    status: str
+    error_message: str
+    action_cards: list[ChatActionCardResponse] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateChatSessionRequest(BaseModel):
+    title: str = Field(default="新对话", min_length=1, max_length=200)
+
+
+class UpdateChatSessionRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    pinned: bool | None = None
+
+
+class ChatSessionSummaryResponse(BaseModel):
+    id: uuid.UUID
+    title: str
+    pinned: bool
+    last_message_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatSessionDetailResponse(ChatSessionSummaryResponse):
+    messages: list[ChatMessageResponse] = Field(default_factory=list)
+
+
+class PaginatedChatSessionsResponse(BaseModel):
+    items: list[ChatSessionSummaryResponse]
+    total: int
+    page: int
+    page_size: int

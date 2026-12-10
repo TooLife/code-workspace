@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.infra.db.base import Base, TimestampMixin
+
+
+class ChatSessionModel(TimestampMixin, Base):
+    __tablename__ = "chat_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(String(200), default="新对话")
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    messages: Mapped[list[ChatMessageModel]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="ChatMessageModel.seq",
+    )
+    action_cards: Mapped[list[ChatActionCardModel]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="ChatActionCardModel.created_at",
+    )
+
+
+class ChatMessageModel(TimestampMixin, Base):
+    __tablename__ = "chat_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True
+    )
+    seq: Mapped[int] = mapped_column(Integer)
+    role: Mapped[str] = mapped_column(String(16))
+    content_md: Mapped[str] = mapped_column(Text, default="")
+    mentions_json: Mapped[str] = mapped_column(Text, default="[]")
+    steps_json: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(24), default="completed")
+    error_message: Mapped[str] = mapped_column(Text, default="")
+
+    session: Mapped[ChatSessionModel] = relationship(back_populates="messages")
+    action_cards: Mapped[list[ChatActionCardModel]] = relationship(
+        back_populates="message",
+        cascade="all, delete-orphan",
+        order_by="ChatActionCardModel.created_at",
+    )
+
+
+class ChatActionCardModel(TimestampMixin, Base):
+    __tablename__ = "chat_action_cards"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True
+    )
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("chat_messages.id", ondelete="CASCADE"), index=True
+    )
+    intent: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    preview_json: Mapped[str] = mapped_column(Text, default="{}")
+    result_json: Mapped[str] = mapped_column(Text, default="{}")
+    error_message: Mapped[str] = mapped_column(Text, default="")
+
+    session: Mapped[ChatSessionModel] = relationship(back_populates="action_cards")
+    message: Mapped[ChatMessageModel] = relationship(back_populates="action_cards")

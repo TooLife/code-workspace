@@ -1,0 +1,637 @@
+import {
+  ArrowUp,
+  AtSign,
+  FileText,
+  GitBranch,
+  LayoutGrid,
+  Sparkles,
+  Square,
+  Tag,
+  X,
+} from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { useAgentSkills, type AgentSkillSummary, type ChatMention } from "../../api/chat.ts";
+import { useReleases, useRepositories, useRequirements, useWorkspaces } from "../../api/hooks.ts";
+import { effectiveWorkspaceKind, useLocalMounts } from "../../api/local.ts";
+
+export const COMPOSER_MIN_HEIGHT = 48;
+export const COMPOSER_MAX_HEIGHT = 240;
+
+type MentionCandidate = ChatMention & { meta: string };
+
+const TYPE_LABEL: Record<ChatMention["type"], string> = {
+  requirement: "需求",
+  repository: "仓库",
+  workspace: "工作台",
+  release: "版本",
+};
+
+const TARGET_HINT: Record<AgentSkillSummary["targetEntity"], string> = {
+  release: "选择 @版本",
+  repository: "选择 @仓库",
+  workspace: "选择 @工作台",
+  requirement: "选择 @需求",
+  none: "",
+};
+
+function MentionIcon({ type }: { type: ChatMention["type"] }) {
+  if (type === "requirement") return <FileText size={13} />;
+  if (type === "repository") return <GitBranch size={13} />;
+  if (type === "workspace") return <LayoutGrid size={13} />;
+  return <Tag size={13} />;
+}
+
+export function ChatComposer({
+  value,
+  mentions,
+  selectedSkill,
+  streaming,
+  disabled,
+  contextTrigger,
+  contextPopover,
+  onDismissContext,
+  onChange,
+  onMentionsChange,
+  onSkillChange,
+  onSend,
+  onStop,
+}: {
+  value: string;
+  mentions: ChatMention[];
+  selectedSkill?: AgentSkillSummary | null;
+  streaming: boolean;
+  disabled: boolean;
+  contextTrigger?: ReactNode;
+  contextPopover?: ReactNode;
+  onDismissContext?: () => void;
+  onChange: (next: string) => void;
+  onMentionsChange: (next: ChatMention[]) => void;
+  onSkillChange?: (next: AgentSkillSummary | null) => void;
+  onSend: () => void;
+  onStop: () => void;
+}) {
+  const requirements = useRequirements(100);
+  const repositories = useRepositories(100);
+  const workspaces = useWorkspaces(100);
+  const mounts = useLocalMounts();
+  const releases = useReleases(100);
+  const skillsQuery = useAgentSkills();
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const menuPopoverRef = useRef<HTMLDivElement | null>(null);
+  const contextPopoverRef = useRef<HTMLDivElement | null>(null);
+  const contextTriggerRef = useRef<HTMLDivElement | null>(null);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionStart, setMentionStart] = useState(-1);
+  const [skillQuery, setSkillQuery] = useState<string | null>(null);
+  const [skillStart, setSkillStart] = useState(-1);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [scrollable, setScrollable] = useState(false);
+
+  useEffect(() => {
+    if (!onDismissContext) return;
+    const handleOutside = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (contextPopoverRef.current?.contains(target)) return;
+      if (contextTriggerRef.current?.contains(target)) return;
+      onDismissContext();
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [onDismissContext]);
+
+  const hasContextPopover = Boolean(contextPopover);
+  useEffect(() => {
+    if (!hasContextPopover) return;
+    setMentionQuery(null);
+    setMentionStart(-1);
+    setSkillQuery(null);
+    setSkillStart(-1);
+  }, [hasContextPopover]);
+
+  useEffect(() => {
+    if (mentionQuery === null && skillQuery === null) return;
+    const closeMenus = () => {
+      setMentionQuery(null);
+      setMentionStart(-1);
+      setSkillQuery(null);
+      setSkillStart(-1);
+    };
+    const handleOutside = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (menuPopoverRef.current?.contains(target)) return;
+      if (textareaRef.current?.contains(target)) return;
+      if (target.closest(".chat-composer-at, .chat-skill-target-btn")) return;
+      closeMenus();
+    };
+    const handleKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") closeMenus();
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [mentionQuery, skillQuery]);
+
+  const syncTextareaHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const prevScrollTop = el.scrollTop;
+    el.style.height = "0px";
+    const measured = el.scrollHeight;
+    const nextHeight = Math.min(Math.max(measured, COMPOSER_MIN_HEIGHT), COMPOSER_MAX_HEIGHT);
+    const shouldScroll = measured > COMPOSER_MAX_HEIGHT;
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = shouldScroll ? "auto" : "hidden";
+    if (shouldScroll) {
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = Math.min(prevScrollTop, maxScrollTop);
+    } else {
+      el.scrollTop = 0;
+    }
+    setScrollable(shouldScroll);
+  }, []);
+
+  useLayoutEffect(() => {
+    syncTextareaHeight();
+  }, [value, syncTextareaHeight]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth !== lastWidth) {
+        lastWidth = el.clientWidth;
+        syncTextareaHeight();
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [syncTextareaHeight]);
+
+  const candidates = useMemo<MentionCandidate[]>(() => {
+    const list: MentionCandidate[] = [];
+    for (const req of requirements.data?.items ?? []) {
+      if (req.cancelled_at) continue;
+      list.push({
+        type: "requirement",
+        id: req.id,
+        label: `${req.key} ${req.title}`,
+        meta: req.key,
+      });
+    }
+    for (const repo of repositories.data?.items ?? []) {
+      list.push({
+        type: "repository",
+        id: repo.id,
+        label: repo.alias,
+        meta: repo.commit_compare_branch || "production",
+      });
+    }
+    for (const ws of workspaces.data?.items ?? []) {
+      if (ws.archived_at) continue;
+      list.push({
+        type: "workspace",
+        id: ws.id,
+        label: ws.slug,
+        meta: effectiveWorkspaceKind(ws, mounts.data?.items) === "virtual" ? "虚拟" : "本地",
+      });
+    }
+    for (const rel of releases.data?.items ?? []) {
+      if (rel.archived_at) continue;
+      list.push({
+        type: "release",
+        id: rel.id,
+        label: rel.name,
+        meta: rel.release_date || "待定",
+      });
+    }
+    return list;
+  }, [requirements.data, repositories.data, workspaces.data, mounts.data, releases.data]);
+
+  const filteredMentions = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const needle = mentionQuery.trim().toLowerCase();
+    const preferredType =
+      selectedSkill && selectedSkill.targetEntity !== "none" ? selectedSkill.targetEntity : null;
+    const matched = candidates.filter((item) =>
+      needle
+        ? `${item.label} ${item.meta} ${TYPE_LABEL[item.type]}`.toLowerCase().includes(needle)
+        : true,
+    );
+    if (preferredType) {
+      matched.sort((a, b) => Number(b.type === preferredType) - Number(a.type === preferredType));
+    }
+    return matched.slice(0, 10);
+  }, [candidates, mentionQuery, selectedSkill]);
+
+  const skills = skillsQuery.data?.items ?? [];
+  const filteredSkills = useMemo(() => {
+    if (skillQuery === null) return [];
+    const needle = skillQuery.trim().toLowerCase();
+    return skills
+      .filter((item) =>
+        needle
+          ? `${item.id} ${item.name} ${item.description} ${(item.triggers || []).join(" ")}`
+              .toLowerCase()
+              .includes(needle)
+          : true,
+      )
+      .slice(0, 10);
+  }, [skills, skillQuery]);
+
+  function detectTriggers(text: string, cursor: number) {
+    const before = text.slice(0, cursor);
+    const mentionMatch = /(^|\s)@([^\s@]*)$/.exec(before);
+    if (mentionMatch) {
+      setSkillQuery(null);
+      setSkillStart(-1);
+      setMentionStart(cursor - mentionMatch[2].length - 1);
+      setMentionQuery(mentionMatch[2]);
+      setActiveIndex(0);
+      return;
+    }
+    const skillMatch = /(^|\s)\/([a-zA-Z0-9-]*)$/.exec(before);
+    if (skillMatch && skills.length > 0) {
+      setMentionQuery(null);
+      setMentionStart(-1);
+      setSkillStart(cursor - skillMatch[2].length - 1);
+      setSkillQuery(skillMatch[2]);
+      setActiveIndex(0);
+      return;
+    }
+    setMentionQuery(null);
+    setMentionStart(-1);
+    setSkillQuery(null);
+    setSkillStart(-1);
+  }
+
+  function pickMention(candidate: MentionCandidate) {
+    const cursor = textareaRef.current?.selectionStart ?? value.length;
+    const prefix = mentionStart >= 0 ? value.slice(0, mentionStart) : value;
+    const suffix = mentionStart >= 0 ? value.slice(cursor) : "";
+    const inserted = `@${candidate.label} `;
+    const nextText = prefix + inserted + suffix;
+    onChange(nextText);
+    if (!mentions.some((item) => item.type === candidate.type && item.id === candidate.id)) {
+      onMentionsChange([
+        ...mentions,
+        { type: candidate.type, id: candidate.id, label: candidate.label },
+      ]);
+    }
+    setMentionQuery(null);
+    setMentionStart(-1);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const pos = prefix.length + inserted.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
+  function pickSkill(skill: AgentSkillSummary) {
+    const cursor = textareaRef.current?.selectionStart ?? value.length;
+    const prefix = skillStart >= 0 ? value.slice(0, skillStart) : value;
+    const suffix = skillStart >= 0 ? value.slice(cursor) : "";
+    const nextText = (prefix + suffix).replace(/^\s+/, "");
+    onChange(nextText);
+    onSkillChange?.(skill);
+    setSkillQuery(null);
+    setSkillStart(-1);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const pos = nextText.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (skillQuery !== null && filteredSkills.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx + 1) % filteredSkills.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx - 1 + filteredSkills.length) % filteredSkills.length);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        pickSkill(filteredSkills[activeIndex] || filteredSkills[0]);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSkillQuery(null);
+        setSkillStart(-1);
+        return;
+      }
+    }
+    if (mentionQuery !== null && filteredMentions.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx + 1) % filteredMentions.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx - 1 + filteredMentions.length) % filteredMentions.length);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        pickMention(filteredMentions[activeIndex] || filteredMentions[0]);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMentionQuery(null);
+        setMentionStart(-1);
+        return;
+      }
+    }
+    if (event.key === "Backspace" && !value && selectedSkill) {
+      event.preventDefault();
+      onSkillChange?.(null);
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      if (!streaming && !disabled && (value.trim() || selectedSkill)) onSend();
+    }
+  }
+
+  function triggerAtMenu() {
+    const el = textareaRef.current;
+    const cursor = el?.selectionStart ?? value.length;
+    const spacer = cursor > 0 && !/\s/.test(value[cursor - 1] || "") ? " " : "";
+    const next = value.slice(0, cursor) + spacer + "@" + value.slice(cursor);
+    const nextPos = cursor + spacer.length + 1;
+    onChange(next);
+    setSkillQuery(null);
+    setSkillStart(-1);
+    setMentionStart(nextPos - 1);
+    setMentionQuery("");
+    setActiveIndex(0);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(nextPos, nextPos);
+    });
+  }
+
+  function triggerSlashMenu() {
+    const el = textareaRef.current;
+    const cursor = el?.selectionStart ?? value.length;
+    const spacer = cursor > 0 && !/\s/.test(value[cursor - 1] || "") ? " " : "";
+    const next = value.slice(0, cursor) + spacer + "/" + value.slice(cursor);
+    const nextPos = cursor + spacer.length + 1;
+    onChange(next);
+    setMentionQuery(null);
+    setMentionStart(-1);
+    setSkillStart(nextPos - 1);
+    setSkillQuery("");
+    setActiveIndex(0);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(nextPos, nextPos);
+    });
+  }
+
+  const needsTargetHint =
+    selectedSkill &&
+    selectedSkill.targetEntity !== "none" &&
+    !mentions.some((item) => item.type === selectedSkill.targetEntity);
+  const canSend = !disabled && Boolean(value.trim() || selectedSkill);
+
+  return (
+    <div className="chat-composer-wrap">
+      {skillQuery !== null ? (
+        <div
+          ref={menuPopoverRef}
+          className="chat-mention-popover chat-skill-popover"
+          role="listbox"
+          aria-label="选择应用内 Skill"
+        >
+          {filteredSkills.length ? (
+            filteredSkills.map((skill, idx) => (
+              <button
+                key={skill.id}
+                type="button"
+                role="option"
+                aria-selected={idx === activeIndex}
+                className={"chat-skill-option" + (idx === activeIndex ? " active" : "")}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  pickSkill(skill);
+                }}
+              >
+                <div className="chat-skill-option-main">
+                  <Sparkles size={13} className="chat-skill-option-icon" />
+                  <code className="chat-skill-cmd">/{skill.id}</code>
+                  <span className="chat-skill-name">{skill.name}</span>
+                  {skill.targetEntity !== "none" ? (
+                    <small className="chat-skill-badge">@{TYPE_LABEL[skill.targetEntity]}</small>
+                  ) : null}
+                  {skill.longRunning ? (
+                    <small className="chat-skill-badge">后台长任务</small>
+                  ) : null}
+                </div>
+                <p className="chat-skill-desc">{skill.description}</p>
+              </button>
+            ))
+          ) : (
+            <p className="chat-mention-empty">没有匹配的应用内 Skill</p>
+          )}
+        </div>
+      ) : null}
+
+      {mentionQuery !== null ? (
+        <div
+          ref={menuPopoverRef}
+          className="chat-mention-popover"
+          role="listbox"
+          aria-label="引用实体"
+        >
+          {filteredMentions.length ? (
+            filteredMentions.map((item, idx) => (
+              <button
+                key={`${item.type}-${item.id}`}
+                type="button"
+                role="option"
+                aria-selected={idx === activeIndex}
+                className={"chat-mention-option" + (idx === activeIndex ? " active" : "")}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  pickMention(item);
+                }}
+              >
+                <MentionIcon type={item.type} />
+                <span className="chat-mention-label">{item.label}</span>
+                <small className="chat-mention-tag">{TYPE_LABEL[item.type]}</small>
+              </button>
+            ))
+          ) : (
+            <p className="chat-mention-empty">没有匹配的需求、仓库、工作台或版本</p>
+          )}
+        </div>
+      ) : null}
+
+      {contextPopover ? (
+        <div className="chat-ctx-popover" ref={contextPopoverRef}>
+          {contextPopover}
+        </div>
+      ) : null}
+
+      <div
+        className={
+          "chat-composer" +
+          (value || selectedSkill ? " has-value" : "") +
+          (scrollable ? " is-scrollable" : "")
+        }
+        id="chat-composer"
+      >
+        {selectedSkill || mentions.length > 0 ? (
+          <div className="chat-composer-mentions">
+            {selectedSkill ? (
+              <span className="chat-skill-pill">
+                <Sparkles size={12} />
+                <code>/{selectedSkill.id}</code>
+                <span>{selectedSkill.name}</span>
+                <button
+                  type="button"
+                  aria-label={"移除 Skill " + selectedSkill.name}
+                  onClick={() => onSkillChange?.(null)}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ) : null}
+            {needsTargetHint && selectedSkill ? (
+              <button type="button" className="chat-skill-target-btn" onClick={triggerAtMenu}>
+                + {TARGET_HINT[selectedSkill.targetEntity]}
+              </button>
+            ) : null}
+            {mentions.map((item) => (
+              <span className="chat-mention-pill" key={`${item.type}-${item.id}`}>
+                <MentionIcon type={item.type} />
+                <span>{item.label}</span>
+                <button
+                  type="button"
+                  aria-label={"移除引用 " + item.label}
+                  onClick={() =>
+                    onMentionsChange(
+                      mentions.filter(
+                        (entry) => !(entry.type === item.type && entry.id === item.id),
+                      ),
+                    )
+                  }
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+
+        <textarea
+          ref={textareaRef}
+          aria-label="对话输入框"
+          rows={1}
+          value={value}
+          disabled={disabled && !streaming}
+          placeholder={
+            selectedSkill
+              ? `已选 /${selectedSkill.id}，${needsTargetHint ? `输入 @ ${TARGET_HINT[selectedSkill.targetEntity]} 或直接补充说明…` : "补充要求或按 Enter 直接执行…"}`
+              : "描述你想做的事，输入 / 调用 Skills，或输入 @ 引用需求、仓库、Workspace、版本"
+          }
+          onChange={(event) => {
+            const next = event.target.value;
+            onChange(next);
+            detectTriggers(next, event.target.selectionStart ?? next.length);
+          }}
+          onSelect={(event) => {
+            if (mentionQuery !== null || skillQuery !== null) {
+              const target = event.currentTarget;
+              detectTriggers(target.value, target.selectionStart ?? target.value.length);
+            }
+          }}
+          onKeyDown={handleKeyDown}
+        />
+
+        <div className="chat-composer-bar">
+          <div className="chat-composer-tools">
+            {skills.length > 0 ? (
+              <button
+                type="button"
+                className="chat-composer-at chat-composer-slash"
+                title="调用应用内 Skills（如版本审查、仓库摘要、推送计划）"
+                onClick={triggerSlashMenu}
+              >
+                <Sparkles size={13} />
+                <span>Skills</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="chat-composer-at"
+              title="引用需求、仓库、Workspace 或版本"
+              onClick={triggerAtMenu}
+            >
+              <AtSign size={14} />
+              <span>引用实体</span>
+            </button>
+            <small className="chat-composer-hint">Enter 发送 · Shift+Enter 换行</small>
+          </div>
+          <div className="chat-composer-right">
+            {contextTrigger ? (
+              <div className="chat-ctx-trigger-wrap" ref={contextTriggerRef}>
+                {contextTrigger}
+              </div>
+            ) : null}
+            {streaming ? (
+              <button
+                type="button"
+                className="chat-send-btn is-stop"
+                aria-label="停止生成"
+                title="停止生成"
+                onClick={onStop}
+              >
+                <Square size={13} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="chat-send-btn"
+                aria-label="发送消息"
+                title="发送消息"
+                disabled={!canSend}
+                onClick={onSend}
+              >
+                <ArrowUp size={15} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

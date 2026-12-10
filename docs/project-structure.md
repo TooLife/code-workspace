@@ -1,138 +1,137 @@
 # 项目结构与代码规范
 
-本项目按功能清单中的 61 项能力组织代码，共 15 个功能模块。功能 ID 沿用原清单，
-已移除的 F-049「模型 API」不再占用模块目录。
+本项目按功能清单组织代码，顶层代码目录仅保留 `backend/`（服务端机器）与 `frontend/`（用户本机），部署编排统一收口在 `deploy/`，文档保留在 `docs/`。
 
 产品正式支持 macOS 和 Windows，统一通过浏览器使用。“本机”始终指当前浏览器所在电脑，“服务端机器”指运行 API、数据库和后台任务的电脑。模块划分不改变这一设备边界，本机能力必须在两个系统分别完成真实执行验收。
 
 ## 目录职责
 
 ```text
-apps/
-  web/src/
-    main.tsx                 React 启动、登录状态和 QueryClient
-    App.tsx                  页面路由
-    app/                     应用外壳、导航样式
-    features/<module>/       功能页面、弹窗、模块内数据类型和样式
-    shared/
-      api/                   HTTP 客户端及登录会话处理
-      hooks/                 通用查询与工作台根目录 Hook
-      lib/                   路径、浏览器平台判断
-      ui/                    图标、搜索框、路径选择、错误及 Toast
-      styles/                基础样式、共享布局和兼容样式
-      types.ts               页面之间共享的数据类型
-    styles.css               样式导入顺序
-  app-server/src/
-    main.ts                  命令行、监听和进程关闭
-    server.ts                服务装配、访问校验和模块注册
-    server-options.ts        服务构建参数
-    modules/<module>/        模块路由、查询、校验和业务服务
-    infrastructure/          数据库、迁移、配置、凭证和工作台上下文
-    shared/                  JSON 和时间辅助函数
-  assistant/src/
-    main.ts                  npm CLI 入口
-    cli.ts、autostart.ts      生命周期和用户级自启动
-    server.ts、routes.ts      loopback 协议、鉴权和本机能力
-    jobs.ts、state.ts         串行写任务、原子状态及恢复
-    *-routes.ts、*-route.ts   导入、移除、审查、查询等业务入口
-packages/
-  contracts/src/             跨层数据契约
-  core/src/                  不依赖 UI、数据库的业务规则
-  runtime/src/
-    assistant/               授权签名与验证
-    agent-sessions/           本机会话发现、解析和 SQLite 适配
-    reviews/                 本机版本审查与报告生成
-    git/                     Git 子进程调用与提交查询
-    platform/                跨系统路径、目录选择与 URI 打开
-    repositories/            旧仓库目录格式读写
-    settings/                工作台启动设置格式
-    tools/                   工具发现、进程启动和平台适配
-    workspaces/              Workspace 创建、索引和路径识别
-    index.ts                 对外导出入口
-test/
-  helpers/server.mjs         使用临时设置文件的测试服务
-  *.test.mjs                 按功能命名的回归测试
-scripts/check-structure.mjs  模块边界、运行时循环依赖和入口大小检查
+backend/
+  app/
+    main.py                        FastAPI 装配
+    api/                           HTTP 路由
+    modules/<module>/              模型、schema 与持久化服务
+    infra/db/                      引擎、会话与迁移模型
+  alembic/                         数据库迁移脚本
+  tests/                           FastAPI 持久化测试（内存 SQLite）
+  pyproject.toml / uv.lock         Python 依赖与工具链配置
+
+deploy/
+  Dockerfile                       Python FastAPI 服务端镜像构建文件
+  docker-compose.yml               生产/日常部署（api + postgres）
+  docker-compose.build.yml         本地构建覆盖配置
+  docker-compose.dev.yml           本地开发用 PostgreSQL 编排（make infra-up）
+
+frontend/
+  src/
+    App.tsx                        SPA 路由装配
+    pages/                         工作台、对话、需求、版本、仓库、设置页面
+    components/                    跨页面复用 UI 组件
+    api/                           无登录 HTTP / SSE 客户端与 Query Hooks
+    layouts/                       应用外壳与可折叠侧边导航
+    lib/                           浏览器侧纯业务工具（如推送计划渲染）
+    design-system/                 设计令牌与主题，页面不得另写色值
+    styles/                        全局样式入口
+  client/
+    main.ts                        本机客户端入口，默认 127.0.0.1:4317
+    server.ts                      页面托管、/local、/api 反代装配
+    proxy.ts                       /api 反向代理到后端 FastAPI
+    local-routes.ts                目录选择、Git、工具启动、Agent 会话、本机审查接口
+    agent-routes.ts                AI 对话 SSE、/skill 直调与确认动作执行接口
+    agent-tools.ts                 Agent 查询/提议工具定义
+    state.ts                       本机路径、挂载记录与 AI 密钥状态文件
+    skills/                        应用内 Skills 包（声明式 SKILL.md + 确定性 TS 护栏）
+      types.ts / frontmatter.ts    Skill Manifest 契约与 YAML Frontmatter 强校验
+      registry.ts / runner.ts      内置与本机覆盖发现、渐进式索引与后台长任务 Job 执行器
+      skill-routes.ts              /local/skills 与 /local/skill-runs/:jobId 接口
+      shared-tools/                review-tools.ts、repo-fs-tools.ts、target-resolver.ts
+      builtin/                     staging-review / branch-review / repo-summary / push-plan
+    runtime/                       底层本机运行时（无 UI / Skills / 路由依赖）
+      contracts.ts                 本机运行时数据类型契约
+      agent-sessions/              本机会话发现、解析和 SQLite 适配
+      ai/                          薄 AI 内核（llm-client、agent-loop、chat-agent、context-usage、trace）
+      git/                         Git 子进程调用、提交查询与分支合并
+      platform/                    跨系统路径、目录选择与 URI 打开
+      repositories/                仓库克隆与目录格式读写
+      reviews/                     本机版本快照、提交详情与脚本变更识别
+      settings/                    工作台启动设置格式
+      tools/                       工具发现、进程启动和平台适配
+      workspaces/                  Workspace 创建、编辑、删除、索引和路径识别
+      index.ts                     Runtime 统一导出入口
+  tests/
+    web/                           Vitest + Testing Library 页面与组件测试
+    client/                        Node 本机客户端接口、Agent 与状态测试
+    runtime/                       Node 底层 Git / 会话 / 审查 / 跨平台运行时测试
+  scripts/
+    lint-tokens.mjs                色值双源与边界门禁
+    check-structure.mjs            模块边界、运行时循环依赖和入口大小检查
+  tsconfig.json                    浏览器侧 TS 配置（DOM）
+  tsconfig.client.json             本机客户端 TS 配置（Node）
 ```
 
 ## 功能清单与代码对应
 
-以下前端目录相对于 `apps/web/src/features/`，后端目录相对于
-`apps/app-server/src/modules/`。
+当前启动路径的页面在 `frontend/src/pages/`，持久化在 `backend/app/modules/`，本机执行在 `frontend/client/`。没有登录、邀请码和 `cwm-assistant` 助手协议。
 
-| 文档模块   | 功能 ID             | 前端                         | 后端 / 运行时                                                  |
-| ---------- | ------------------- | ---------------------------- | -------------------------------------------------------------- |
-| 账号与访问 | F-001～F-005        | `accounts/`、`app/Shell.tsx` | `accounts/`；设置隔离由 `settings/` 配合                       |
-| 仓库管理   | F-006～F-011        | `repositories/`              | `repositories/`                                                |
-| Workspace  | F-012～F-022        | `workspaces/`                | `workspaces/`；`runtime/workspaces/`                           |
-| 工具启动   | F-023～F-028        | `tools/`                     | `runtime/tools/`；本机启动由助手承接                           |
-| Agent 会话 | F-029～F-031        | `agent-sessions/`            | `runtime/agent-sessions/`，各工具解析在 `providers/`           |
-| 需求管理   | F-032～F-037        | `requirements/`              | `requirements/`                                                |
-| 版本排期   | F-038～F-043        | `releases/`                  | `releases/`                                                    |
-| 版本审查   | F-044～F-047        | `reviews/`                   | `reviews/`；`core/` 中的审查规则                               |
-| 提交记录   | F-048               | `commits/`                   | `commits/`                                                     |
-| 系统凭证   | F-050               | 由通知设置页使用             | `infrastructure/credential-store.ts`                           |
-| 通知       | F-051～F-052        | `notifications/`             | `notifications/`                                               |
-| 归档       | F-053～F-054        | `archive/`                   | `archive/`                                                     |
-| 设置与运行 | F-055～F-058、F-061 | `settings/`                  | `settings/`、`infrastructure/`、启动入口及 `runtime/platform/` |
-| 后台任务   | F-059～F-060        | `jobs/`                      | `jobs/`                                                        |
-| 工程验证   | F-062               | —                            | `test/`、`scripts/`、`.github/workflows/workbench.yml`         |
+| 文档模块   | 功能 ID             | 当前代码                                                                                                             |
+| ---------- | ------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| 账号与访问 | F-001～F-005        | 已去掉，不建用户表                                                                                                   |
+| 仓库管理   | F-006～F-011        | `frontend/src/pages/repositories/`、`backend/app/modules/repositories/`、`frontend/client/`                          |
+| Workspace  | F-012～F-022        | `frontend/src/pages/workbench/`、`backend/app/modules/workspaces/`、`frontend/client/runtime/workspaces/`            |
+| 工具启动   | F-023～F-028        | `frontend/client/local-routes.ts` 与 `frontend/client/runtime/tools/`                                                |
+| Agent 会话 | F-029～F-031        | `frontend/client/local-routes.ts` 与 `frontend/client/runtime/agent-sessions/`                                       |
+| 需求管理   | F-032～F-037        | `frontend/src/pages/requirements/` 与 `backend/app/modules/requirements/`                                            |
+| 版本排期   | F-038～F-043        | `frontend/src/pages/versions/` 与 `backend/app/modules/releases/`                                                    |
+| 版本审查   | F-044～F-047        | `frontend/client/skills/builtin/staging-review/`、`frontend/client/runtime/reviews/`、`backend/app/modules/reviews/` |
+| 提交记录   | F-048               | `frontend/client/runtime/git/`                                                                                       |
+| 通知       | F-050～F-052        | `backend/app/modules/notifications/`；密钥只在响应里显示是否已设置                                                   |
+| 归档       | F-053～F-054        | `backend/app/modules/archive/`、`frontend/src/pages/versions/`                                                       |
+| 设置与运行 | F-055～F-058、F-061 | `frontend/client/state.ts` 与 `frontend/client/runtime/platform/`                                                    |
+| AI 对话    | Agent 协作          | `frontend/src/pages/chat/`、`frontend/client/agent-routes.ts`、`frontend/client/agent-tools.ts`                      |
+| 工程验证   | F-062               | `frontend/tests/`、`backend/tests/`、`frontend/scripts/`、`.github/workflows/workbench.yml`                          |
 
-系统凭证、工程验证属于基础设施，不创建没有实际用途的前端页面或空目录。
-需求与 Workspace 关联流程放在 `requirements/`，可组合 Workspace 和仓库模块的组件。
-`shared/ui/notifications.tsx` 负责应用内 Toast，业务通知模块负责群机器人配置和报告发送。
+不创建没有实际用途的页面或空目录。需求与 Workspace 的关联放在需求模块。
 
 ## 依赖与拆分规则
 
 ```text
-页面路由 → 功能页面 → 功能组件 / shared → HTTP 客户端
-服务装配 → 模块路由 → 查询、校验和服务 → infrastructure / packages
-packages → 数据契约与运行时依赖
+浏览器页面（frontend/src）：路由 → pages → components / lib → api →（HTTP/SSE）→ 本机客户端
+本机客户端（frontend/client）：server.ts → local-routes / agent-routes / proxy → runtime
+后端服务（backend/app）：main.py → api → modules → infra/db
 ```
 
-- `App.tsx` 只声明路由，`server.ts` 只装配服务；两者限制在 180 行以内。
-- 前端公共代码不得反向依赖 `features/`，`packages/` 不得依赖 `apps/`。
+- `frontend/src/App.tsx` 只声明路由，`frontend/client/server.ts` 只装配服务；两者限制在 180 行以内。
+- **静态边界硬门禁**（由 `frontend/scripts/check-structure.mjs` 强制检查）：
+  - `frontend/src/` 禁止导入 `frontend/client/`（浏览器代码不得耦合 Node 运行时）；
+  - `frontend/client/` 禁止导入 `frontend/src/`（本机服务不得反向依赖 React UI）；
+  - `frontend/client/runtime/` 禁止导入上层路由与装配文件（`local-routes.ts`、`agent-routes.ts`、`server.ts` 等）。
 - 不允许运行时循环导入；类型使用 `import type`，避免产生多余运行时依赖。
 - 页面、弹窗与独立业务操作按职责拆成文件。跨功能组合使用明确导入。
-- 后端 `routes.ts` 注册接口；复杂模块可继续拆分 `crud-routes.ts`、
-  `import-routes.ts`、`workspaces-routes.ts` 等职责明确的文件。
-- 工作台会热切换，路由处理时从 `contexts.current()` 或 `contexts.forWrite()` 取上下文，
-  不在模块加载时缓存数据库或工作台根目录。
+- 后端路由放在 `backend/app/api/`，领域逻辑放在 `backend/app/modules/`。请求通过依赖取得数据库会话，不在模块加载时缓存连接或本机工作目录。
 - 新增能力先确定所属功能模块，再创建文件；不把业务逻辑重新塞回入口或公共工具文件。
-- `features/assistant/` 提供统一连接、引导、设备恢复与传输路由。各业务页面不能自行回退到中心执行本机操作。
-- `modules/assistant/` 持有共享定义、设备绑定、签名授权和执行摘要；中心服务必须连接持久数据存储，不读取浏览器电脑的绝对路径。
-- 助手复用 `packages/runtime/`，不导入中心服务业务路由。共享定义先写库，本机创建再执行，稳定 ID 不由目录派生。
-- 创建、编辑、导入和移除共享同一助手写队列；重启后的删除只核对结果，不自动继续破坏性操作。
+- 页面只请求客户端。客户端执行本机 Git 与工具，并把 `/api` 转到 FastAPI。FastAPI 拒绝目录选择、克隆和启动工具（返回 `409 LOCAL_EXECUTION_REQUIRED`）。
+- 持久化不保存用户、会话或 AI 密钥。AI 密钥只留在客户端状态目录。
+- 没有全局 `cwm-assistant` 包，也没有 `46322` 配对协议。
 - API 或自动化测试通过不等于 Windows、macOS 浏览器全流程已验收。
 
 ## 格式与检查
 
-采用项目锁定版本的 Prettier，配置见 `.prettierrc.json`。统一 2 空格缩进、LF 换行、
-分号和双引号，目标行宽为 100。JSX、对象、控制流和 CSS 展开排版；禁止手工压成整段单行。
-长 URL、正则和不可拆的字符串可能超过行宽，不能为了行宽改变字符串的含义。
+采用项目锁定版本的 Prettier，配置见 `.prettierrc.json`。统一 2 空格缩进、LF 换行、分号和双引号，目标行宽为 100。JSX、对象、控制流和 CSS 展开排版；禁止手工压成整段单行。长 URL、正则和不可拆的字符串可能超过行宽，不能为了行宽改变字符串的含义。
 
-`.editorconfig` 统一编辑器基础格式。TypeScript 开启严格模式、未使用变量与参数检查。
-CI 在 macOS、Windows、Linux 上运行格式、结构、类型、构建和测试检查。Linux 检查属于补充工程验证，不代表正式产品支持范围。
+`.editorconfig` 统一编辑器基础格式。TypeScript 分别在 `frontend/tsconfig.json`（浏览器 DOM）和 `frontend/tsconfig.client.json`（Node 客户端）下开启严格模式、未使用变量与参数检查。
+CI 在 macOS、Windows、Linux 上运行格式、结构、令牌、类型、构建和测试检查。Linux 检查属于补充工程验证，不代表正式产品支持范围。
 
 ```bash
 npm run format          # 格式化源码、测试、配置和文档
 npm run format:check    # 只检查格式
-npm run structure:check # 检查边界、循环依赖和入口大小
-npm run typecheck       # 类型及未使用代码检查
-npm run build           # 构建服务端与网页
-npm test                # 自动化回归
+npm run structure:check # 检查模块边界、循环依赖和入口大小
+npm run lint:tokens     # 检查色值双源与跨层引用
+npm run typecheck       # 分别检查浏览器与本机客户端类型
+npm run build           # 构建前端静态产物
+npm test                # 运行 web / client / runtime 全量测试
 npm run check           # 按以上顺序执行全部检查（不改写格式）
 ```
 
-样式由 `styles.css` 按原层叠顺序导入。修改功能样式时在对应模块文件中操作；
-调整导入顺序需验证页面样式。`shared/styles/compatibility.css` 保留旧选择器的兼容规则，
-新增页面样式应放入功能模块。
-
-服务端测试统一通过 `test/helpers/server.mjs` 创建实例，默认使用临时工作台中的
-`settings.json`，不读取开发者真实工作台的启动指针。临时目录和服务由测试负责清理。
+后端测试在 `backend/tests/`，使用内存 SQLite，不读取开发者的 PostgreSQL 或本机客户端状态。临时目录由测试负责清理。
 源码结构断言允许格式空白变化，不应依赖组件挤在一行的写法。
-
-## 历史设计文档
-
-`docs/superpowers/` 保存当时的设计和实现记录，其中旧路径按历史语境保留。
-当前目录、开发约定与模块归属以本文为准。

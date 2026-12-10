@@ -57,17 +57,17 @@ echo "$GITHUB_TOKEN" | docker login ghcr.io -u <你的GitHub用户名> --passwor
 
 拆成两个，避免「部署」误触「本地构建」：
 
-| 文件                       | 用途                                          |
-| -------------------------- | --------------------------------------------- |
-| `docker-compose.yml`       | 部署：`image` + `pull_policy: always`，不构建 |
-| `docker-compose.build.yml` | 本地开发覆盖：改成 `:local` 标签并加 `build`  |
+| 文件                              | 用途                                          |
+| --------------------------------- | --------------------------------------------- |
+| `deploy/docker-compose.yml`       | 部署：`image` + `pull_policy: always`，不构建 |
+| `deploy/docker-compose.build.yml` | 本地开发覆盖：改成 `:local` 标签并加 `build`  |
 
 ```bash
 # 日常部署（走镜像）
-docker compose up -d
+docker compose -f deploy/docker-compose.yml up -d
 
 # 本地改代码后构建
-docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml up -d --build
 ```
 
 同时加了 `stop_grace_period: 60s`。服务在 `SIGTERM` 时会先 `queue.seal()` 再
@@ -141,8 +141,7 @@ docker compose cp app-server:/data/workbench/.workbench/backups ./backups
 
    导入前先 `docker compose stop app-server`，避免覆盖正在打开的数据库。
 
-3. **助手要重新配对。** 中心换了数据库，`/api/assistant/identity` 的密钥对是新生成的，
-   原有 device binding 失效。助手上 `cwm-assistant pair` 生成新配对码后重新绑定。
+3. **不再配对助手。** 本机操作由 `npm start` 启动的客户端执行，没有配对码。
 
 4. **助手连接地址不变**，仍是 `http://127.0.0.1:46321`，
    且不需要 `host.docker.internal`（中心从不主动拨号助手）。

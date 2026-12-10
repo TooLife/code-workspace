@@ -6,29 +6,23 @@
     "node": ">=22.12.0"
   },
   "workspaces": [
-    "apps/*",
-    "packages/*"
+    "frontend"
   ],
   "scripts": {
-    "dev:web": "npm --workspace @code-workspace/web run dev",
-    "dev:server": "npm --workspace @code-workspace/app-server run dev",
-    "build": "npm run build --workspaces --if-present",
-    "typecheck": "tsc --noEmit",
-    "workbench": "npm --workspace @code-workspace/app-server run dev -- --open",
-    "test": "node --import tsx --test test/*.test.mjs",
-    "start": "npm --workspace @code-workspace/app-server run start -- --open",
+    "dev:web": "npm --workspace @code-workspace/frontend run dev",
+    "dev:client": "npm --workspace @code-workspace/frontend run dev:client",
+    "build": "npm --workspace @code-workspace/frontend run build",
+    "typecheck": "npm --workspace @code-workspace/frontend run typecheck",
+    "test": "npm --workspace @code-workspace/frontend run test",
+    "start": "npm --workspace @code-workspace/frontend run dev:client",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "structure:check": "node scripts/check-structure.mjs",
-    "check": "npm run format:check && npm run structure:check && npm run typecheck && npm run build && npm test"
+    "lint:tokens": "npm --workspace @code-workspace/frontend run lint:tokens",
+    "structure:check": "npm --workspace @code-workspace/frontend run lint:structure",
+    "check": "npm run format:check && npm run structure:check && npm run lint:tokens && npm run typecheck && npm run build && npm test"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.12",
-    "@types/node": "^24.5.2",
-    "prettier": "3.9.10",
-    "tsup": "^8.5.0",
-    "tsx": "^4.20.5",
-    "typescript": "^5.9.2"
+    "prettier": "3.9.10"
   },
   "private": true
 }

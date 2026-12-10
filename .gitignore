@@ -19,3 +19,11 @@ shared-data/
 
 # Editor/session scratch.
 .claude/
+.idea/
+
+# Local API config and Python toolchain.
+config.yaml
+backend/.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/

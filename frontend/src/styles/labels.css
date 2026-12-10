@@ -1,0 +1,44 @@
+.repository-labels {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 10px;
+}
+.repository-labels > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.repository-compare-label {
+  color: var(--color-blue-209);
+  background: var(--color-neutral-light-119);
+}
+.repository-labels .repository-compare-label code {
+  display: inline;
+  margin: 0;
+  max-width: 180px;
+  font-size: 12px;
+}
+.repository-review-label.enabled {
+  color: var(--color-green-17);
+  background: var(--color-neutral-light-137);
+}
+.repository-review-label.disabled {
+  color: var(--color-neutral-ink-24);
+  background: var(--color-neutral-light-138);
+}
+.repository-summary-labels {
+  margin-top: 0;
+  max-height: 160px;
+  overflow: auto;
+}
+.repository-entity-label {
+  color: var(--color-blue-209);
+  background: var(--color-neutral-light-119);
+}

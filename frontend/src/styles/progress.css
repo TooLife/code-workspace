@@ -1,0 +1,63 @@
+.settings-field-wide {
+  grid-column: 1 / -1;
+}
+.settings-fields .credential-clear {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.settings-fields .credential-clear input {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  margin: 0;
+}
+
+.notification-feature {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+.notification-feature h3 {
+  margin: 0;
+}
+.notification-feature label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.integrity-report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.8 monospace;
+  max-height: 520px;
+  overflow: auto;
+  padding: 16px;
+  background: var(--color-neutral-light-39);
+  border-radius: 8px;
+}
+.integrity-path {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--color-blue-34);
+}
+
+button.repository-delete {
+  color: var(--color-red-17);
+  border-color: var(--color-neutral-light-116);
+  background: var(--color-surface);
+}
+button.repository-delete:hover {
+  background: var(--color-neutral-light-117);
+  border-color: var(--color-amber-11);
+}
+
+/* Compact workspace overview cards. */
+.workspace-grid .workspace-card {
+  min-height: 0;
+  padding: 18px;
+  gap: 8px;
+}

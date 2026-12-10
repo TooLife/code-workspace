@@ -1,0 +1,17 @@
+server:
+  app_env: "${APP_ENV:-development}"
+  host: "0.0.0.0"
+  port: 8000
+  cors_origins:
+    - "http://127.0.0.1:5173"
+    - "http://127.0.0.1:4317"
+
+storage:
+  postgres_dsn: "${POSTGRES_DSN:-postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/cwm}"
+
+security:
+  secret_key: "${CWM_SECRET_KEY:-}"
+
+client:
+  api_origin: "${CWM_API_ORIGIN:-http://127.0.0.1:8000}"
+  port: 4317

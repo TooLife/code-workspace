@@ -1,0 +1,397 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiClientError, apiFetch } from "./client.ts";
+import type { Page } from "./types.ts";
+
+export type ChatMention = {
+  type: "requirement" | "repository" | "workspace" | "release";
+  id: string;
+  label: string;
+};
+
+export type ChatStep = {
+  id: string;
+  kind: "thinking" | "tool" | "mcp";
+  title: string;
+  subtitle: string;
+  tool_name?: string;
+  server_name?: string;
+  duration_ms: number;
+  status: "running" | "completed" | "error";
+  summary: string;
+  detail: string;
+};
+
+export type ChatActionCard = {
+  id: string;
+  session_id: string;
+  message_id: string;
+  intent:
+    | "create_requirement"
+    | "create_workspace"
+    | "schedule_requirement"
+    | "create_repository"
+    | "delete_requirement"
+    | "delete_workspace"
+    | "save_repo_summary"
+    | "save_push_plan";
+  title: string;
+  status: "pending" | "executing" | "succeeded" | "partial_failed" | "failed" | "cancelled";
+  payload: Record<string, unknown>;
+  preview: Record<string, unknown>;
+  result: Record<string, unknown>;
+  error_message: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChatMessage = {
+  id: string;
+  session_id: string;
+  seq: number;
+  role: "user" | "assistant";
+  content_md: string;
+  mentions: ChatMention[];
+  steps: ChatStep[];
+  status: "completed" | "streaming" | "error";
+  error_message: string;
+  action_cards: ChatActionCard[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChatSessionSummary = {
+  id: string;
+  title: string;
+  pinned: boolean;
+  last_message_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChatSessionDetail = ChatSessionSummary & {
+  messages: ChatMessage[];
+};
+
+export type ChatTurnUsage = {
+  last_prompt_tokens?: number;
+  total_prompt_tokens?: number;
+  total_completion_tokens?: number;
+  rounds: number;
+  recorded_at?: string;
+};
+
+export type AgentContextToolMeta = {
+  name: string;
+  label: string;
+  category?: string;
+  server_name?: string;
+  kind: "tool" | "mcp";
+  tokens: number;
+  chars: number;
+};
+
+export type AgentSkillSummary = {
+  id: string;
+  name: string;
+  description: string;
+  mode: "isolated" | "inline";
+  longRunning: boolean;
+  targetEntity: "release" | "repository" | "workspace" | "requirement" | "none";
+  tools: string[];
+  triggers: string[];
+  source: "builtin" | "user";
+  promptTokens: number;
+};
+
+export type AgentContextSkillMeta = {
+  id: string;
+  name: string;
+  description: string;
+  mode: "isolated" | "inline";
+  long_running: boolean;
+  target_entity: string;
+  source: "builtin" | "user";
+  tokens: number;
+  active: boolean;
+};
+
+export type AgentContextMeta = {
+  model: string;
+  context_limit: number;
+  context_limit_source: "known_model" | "default";
+  history_window_messages: number;
+  system_prompt: {
+    tokens: number;
+    chars: number;
+    preview: string;
+  };
+  rules: {
+    tokens: number;
+    chars: number;
+    count: number;
+    preview: string;
+  };
+  skills?: {
+    tokens: number;
+    index_tokens: number;
+    active_tokens: number;
+    count: number;
+    items: AgentContextSkillMeta[];
+  };
+  tools: {
+    tokens: number;
+    count: number;
+    items: AgentContextToolMeta[];
+  };
+  mcp_tools: {
+    tokens: number;
+    count: number;
+    items: AgentContextToolMeta[];
+  };
+  last_turn_usage: ChatTurnUsage | null;
+};
+
+export function useAgentSkills() {
+  return useQuery({
+    queryKey: ["agent-skills"],
+    queryFn: () => apiFetch<{ items: AgentSkillSummary[] }>("/local/skills"),
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+export function useAgentContextMeta(sessionId = "") {
+  return useQuery({
+    queryKey: ["agent-context-meta", sessionId],
+    queryFn: () =>
+      apiFetch<AgentContextMeta>(
+        "/local/agent/context-meta" +
+          (sessionId ? "?sessionId=" + encodeURIComponent(sessionId) : ""),
+      ),
+    staleTime: 15_000,
+    retry: false,
+  });
+}
+
+export function useChatSessions(query = "") {
+  const trimmed = query.trim();
+  return useQuery({
+    queryKey: ["chat-sessions", trimmed],
+    queryFn: () =>
+      apiFetch<Page<ChatSessionSummary>>(
+        "/api/chats?page_size=50" + (trimmed ? "&q=" + encodeURIComponent(trimmed) : ""),
+      ),
+    staleTime: 10_000,
+  });
+}
+
+export function useChatSession(sessionId: string) {
+  return useQuery({
+    queryKey: ["chat-session", sessionId],
+    queryFn: () => apiFetch<ChatSessionDetail>("/api/chats/" + encodeURIComponent(sessionId)),
+    enabled: Boolean(sessionId),
+    staleTime: 5_000,
+  });
+}
+
+export function useCreateChatSession() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (title: string = "新对话") =>
+      apiFetch<ChatSessionSummary>("/api/chats", {
+        method: "POST",
+        body: JSON.stringify({ title }),
+      }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["chat-sessions"] }),
+  });
+}
+
+export function useRenameChatSession() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, title, pinned }: { id: string; title?: string; pinned?: boolean }) =>
+      apiFetch<ChatSessionSummary>("/api/chats/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: JSON.stringify({ title, pinned }),
+      }),
+    onSuccess: (_data, vars) => {
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.invalidateQueries({ queryKey: ["chat-session", vars.id] });
+    },
+  });
+}
+
+export function useDeleteChatSession() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<void>("/api/chats/" + encodeURIComponent(id), { method: "DELETE" }),
+    onSuccess: (_data, id) => {
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.removeQueries({ queryKey: ["chat-session", id] });
+    },
+  });
+}
+
+export function useExecuteActionCard() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      cardId,
+      payload,
+      retryMaterialize,
+      retryClone,
+      retryDeleteDefinition,
+    }: {
+      cardId: string;
+      payload?: Record<string, unknown>;
+      retryMaterialize?: boolean;
+      retryClone?: boolean;
+      retryDeleteDefinition?: boolean;
+    }) =>
+      apiFetch<ChatActionCard>("/local/agent/actions/" + encodeURIComponent(cardId) + "/execute", {
+        method: "POST",
+        body: JSON.stringify({ payload, retryMaterialize, retryClone, retryDeleteDefinition }),
+      }),
+    onSuccess: (card) => {
+      void client.invalidateQueries({ queryKey: ["chat-session", card.session_id] });
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.invalidateQueries({ queryKey: ["requirements"] });
+      void client.invalidateQueries({ queryKey: ["workspaces"] });
+      void client.invalidateQueries({ queryKey: ["releases"] });
+      void client.invalidateQueries({ queryKey: ["repositories"] });
+      void client.invalidateQueries({ queryKey: ["archive-requirements"] });
+      void client.invalidateQueries({ queryKey: ["archive-workspaces"] });
+      void client.invalidateQueries({ queryKey: ["local-mounts"] });
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["discovered-workspaces"] });
+    },
+  });
+}
+
+export function useCancelActionCard() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (cardId: string) =>
+      apiFetch<ChatActionCard>("/local/agent/actions/" + encodeURIComponent(cardId) + "/cancel", {
+        method: "POST",
+      }),
+    onSuccess: (card) => {
+      void client.invalidateQueries({ queryKey: ["chat-session", card.session_id] });
+    },
+  });
+}
+
+export type StreamTurnHandlers = {
+  onTitleUpdated?: (title: string) => void;
+  onStepStart?: (step: ChatStep) => void;
+  onStepUpdate?: (step: ChatStep) => void;
+  onStepDone?: (step: ChatStep) => void;
+  onTextDelta?: (delta: string) => void;
+  onActionCard?: (proposal: {
+    intent: ChatActionCard["intent"];
+    title: string;
+    payload: Record<string, unknown>;
+    preview: Record<string, unknown>;
+  }) => void;
+  onUsage?: (usage: ChatTurnUsage) => void;
+  onSkillJob?: (job: { jobId: string; skillId: string; longRunning: boolean }) => void;
+  onPersisted?: (message: ChatMessage, title?: string) => void;
+  onError?: (message: string) => void;
+};
+
+export async function streamAgentTurn(
+  sessionId: string,
+  body: { content: string; mentions: ChatMention[]; skill?: { id: string } | null },
+  handlers: StreamTurnHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(
+    "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/turns",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+  if (!response.ok) {
+    let payload: { message?: string; code?: string } = {};
+    try {
+      payload = (await response.json()) as { message?: string; code?: string };
+    } catch {
+      // ignore non-json
+    }
+    throw new ApiClientError(payload.message || "发送对话失败", response.status, payload.code);
+  }
+  if (!response.body) throw new ApiClientError("未收到流式响应体", 500);
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  function dispatchBlock(rawBlock: string) {
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of rawBlock.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (eventName === "title_updated" && typeof parsed.title === "string") {
+      handlers.onTitleUpdated?.(parsed.title);
+    } else if (eventName === "step_start" && parsed.step) {
+      handlers.onStepStart?.(parsed.step as ChatStep);
+    } else if (eventName === "step_update" && parsed.step) {
+      handlers.onStepUpdate?.(parsed.step as ChatStep);
+    } else if (eventName === "step_done" && parsed.step) {
+      handlers.onStepDone?.(parsed.step as ChatStep);
+    } else if (eventName === "text_delta" && typeof parsed.delta === "string") {
+      handlers.onTextDelta?.(parsed.delta);
+    } else if (eventName === "action_card" && parsed.proposal) {
+      handlers.onActionCard?.(
+        parsed.proposal as {
+          intent: ChatActionCard["intent"];
+          title: string;
+          payload: Record<string, unknown>;
+          preview: Record<string, unknown>;
+        },
+      );
+    } else if (eventName === "usage" && parsed.usage) {
+      handlers.onUsage?.(parsed.usage as ChatTurnUsage);
+    } else if (eventName === "skill_job" && typeof parsed.jobId === "string") {
+      handlers.onSkillJob?.({
+        jobId: parsed.jobId,
+        skillId: String(parsed.skillId || ""),
+        longRunning: Boolean(parsed.longRunning),
+      });
+    } else if (eventName === "persisted" && parsed.message) {
+      handlers.onPersisted?.(
+        parsed.message as ChatMessage,
+        typeof parsed.title === "string" ? parsed.title : undefined,
+      );
+    } else if (eventName === "error" && typeof parsed.message === "string") {
+      handlers.onError?.(parsed.message);
+    }
+  }
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sep = buffer.indexOf("\n\n");
+    while (sep >= 0) {
+      dispatchBlock(buffer.slice(0, sep));
+      buffer = buffer.slice(sep + 2);
+      sep = buffer.indexOf("\n\n");
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) dispatchBlock(buffer.trim());
+}
