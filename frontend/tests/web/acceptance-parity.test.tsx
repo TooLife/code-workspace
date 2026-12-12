@@ -18,7 +18,7 @@ function json(body: unknown, status = 200) {
   };
 }
 
-test("设置页版本编号弹窗不嵌套在主表单内，且通知保存失败展示错误提示", async () => {
+test("设置页支持版本号开关、编辑开始版本号、全量预览，且通知保存失败展示错误提示", async () => {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -28,14 +28,96 @@ test("设置页版本编号弹窗不嵌套在主表单内，且通知保存失�
       if (target === "/local/settings") {
         return json({ root: "/tmp/work", git: "git", gitReady: true, tools: {}, ai: {} });
       }
+      if (target === "/api/settings/version-numbering" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body || "{}")) as {
+          enabled?: boolean;
+          start_version?: string;
+        };
+        return json({
+          enabled: body.enabled !== false,
+          baseline: "V1.9.12",
+          start_version: body.start_version || "V1.9.26",
+          latest: "V1.9.25",
+          published_count: 1,
+          items: [
+            {
+              id: "rel-old",
+              release_date: "2026-12-11",
+              current_name: "V1.9.25",
+              next_name: body.enabled === false ? "2026-12-11" : "V1.9.25",
+              status: "archived",
+              frozen: true,
+              changed: false,
+            },
+            {
+              id: "rel-new",
+              release_date: "2026-12-22",
+              current_name: body.enabled === false ? "2026-12-22" : body.start_version || "V1.9.26",
+              next_name: body.enabled === false ? "2026-12-22" : body.start_version || "V1.9.26",
+              status: "planned",
+              frozen: false,
+              changed: false,
+            },
+          ],
+        });
+      }
       if (target === "/api/settings/version-numbering") {
-        return json({ baseline: "V1.9.12", latest: "V1.9.12", published_count: 0 });
+        return json({
+          enabled: true,
+          baseline: "V1.9.12",
+          start_version: "V1.9.26",
+          latest: "V1.9.25",
+          published_count: 1,
+          items: [
+            {
+              id: "rel-old",
+              release_date: "2026-12-11",
+              current_name: "V1.9.25",
+              next_name: "V1.9.25",
+              status: "archived",
+              frozen: true,
+              changed: false,
+            },
+            {
+              id: "rel-new",
+              release_date: "2026-12-22",
+              current_name: "V1.9.26",
+              next_name: "V1.9.26",
+              status: "planned",
+              frozen: false,
+              changed: false,
+            },
+          ],
+        });
       }
       if (target.startsWith("/api/settings/version-numbering/preview")) {
-        return json({ summary: "新基准 V1.9.15", token: "tok", changes: [] });
-      }
-      if (target === "/api/settings/version-numbering" && init?.method === "PUT") {
-        return json({ baseline: "V1.9.15", latest: "V1.9.15", published_count: 0 });
+        return json({
+          enabled: true,
+          start_version: "V2.0.0",
+          summary: "开启版本号，未发布版本从 V2.0.0 起顺延。V1.9.26 → V2.0.0",
+          token: "1:V2.0.0",
+          merged: false,
+          items: [
+            {
+              id: "rel-old",
+              release_date: "2026-12-11",
+              current_name: "V1.9.25",
+              next_name: "V1.9.25",
+              status: "archived",
+              frozen: true,
+              changed: false,
+            },
+            {
+              id: "rel-new",
+              release_date: "2026-12-22",
+              current_name: "V1.9.26",
+              next_name: "V2.0.0",
+              status: "planned",
+              frozen: false,
+              changed: true,
+            },
+          ],
+        });
       }
       if (target === "/api/settings/push-plan") {
         return json({ project_name: "", version_type: "" });
@@ -58,14 +140,17 @@ test("设置页版本编号弹窗不嵌套在主表单内，且通知保存失�
     </QueryClientProvider>,
   );
 
-  fireEvent.click(await screen.findByRole("button", { name: "版本编号设置" }));
-  const dialog = await screen.findByRole("dialog", { name: "版本编号设置" });
-  expect(dialog.parentElement?.closest("form")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "预览" }));
-  expect(await screen.findByText("新基准 V1.9.15")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "确认保存" }));
+  const toggle = await screen.findByRole("switch", { name: "开启版本号功能" });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText("2026-12-11")).toBeTruthy();
+  expect(screen.getByText("2026-12-22")).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("开始版本号"), { target: { value: "V2.0.0" } });
+  expect(await screen.findByText("V2.0.0")).toBeTruthy();
+  expect(screen.getByText("将变更 1 项")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "保存版本号设置" }));
   await waitFor(() => {
-    expect(screen.queryByRole("dialog", { name: "版本编号设置" })).toBeNull();
+    expect(calls.some((call) => call === "PUT /api/settings/version-numbering")).toBe(true);
   });
 
   fireEvent.change(screen.getAllByLabelText("Webhook")[0], {

@@ -12,14 +12,23 @@ ActionCardStatus = Literal[
     "pending", "executing", "succeeded", "partial_failed", "failed", "cancelled"
 ]
 ActionIntent = Literal[
+    "task_plan",
     "create_requirement",
     "create_workspace",
     "schedule_requirement",
     "create_repository",
     "delete_requirement",
     "delete_workspace",
+    "update_requirement",
+    "update_workspace",
+    "update_release",
+    "update_repository",
     "save_repo_summary",
     "save_push_plan",
+    "open_workspace_tool",
+    "archive_release",
+    "send_notification",
+    "manage_repository_group",
 ]
 
 

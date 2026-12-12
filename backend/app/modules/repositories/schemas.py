@@ -12,6 +12,12 @@ class LinkedRequirementResponse(BaseModel):
     title: str
 
 
+class RepositoryGroupBrief(BaseModel):
+    id: uuid.UUID
+    name: str
+    is_primary: bool = True
+
+
 class RepositoryResponse(BaseModel):
     id: uuid.UUID
     alias: str
@@ -24,6 +30,7 @@ class RepositoryResponse(BaseModel):
     ai_summary_head: str = ""
     ai_summary_error: str = ""
     ai_summary_updated_at: datetime | None = None
+    groups: list[RepositoryGroupBrief] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -33,6 +40,55 @@ class PaginatedRepositoriesResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class RepositoryGroupMemberInput(BaseModel):
+    repository_id: uuid.UUID
+    is_primary: bool = True
+    sort_order: int = 0
+
+
+class RepositoryGroupMemberResponse(BaseModel):
+    repository_id: uuid.UUID
+    alias: str
+    remote_url: str | None
+    subpath: str = ""
+    commit_compare_branch: str
+    review_enabled: bool
+    ai_summary_enabled: bool = False
+    is_primary: bool = True
+    sort_order: int = 0
+
+
+class RepositoryGroupResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    description: str
+    sort_order: int
+    primary_count: int
+    total_count: int
+    members: list[RepositoryGroupMemberResponse] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+
+class RepositoryGroupListResponse(BaseModel):
+    items: list[RepositoryGroupResponse]
+    total: int
+
+
+class CreateRepositoryGroupRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    sort_order: int = 0
+    members: list[RepositoryGroupMemberInput] = Field(default_factory=list)
+
+
+class UpdateRepositoryGroupRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    sort_order: int | None = None
+    members: list[RepositoryGroupMemberInput] | None = None
 
 
 class CreateRepositoryRequest(BaseModel):
@@ -45,6 +101,12 @@ class CreateRepositoryRequest(BaseModel):
 
 
 class UpdateRepositoryRequest(BaseModel):
+    alias: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
+    )
     remote_url: str | None = Field(default=None, max_length=500)
     subpath: str | None = Field(default=None, max_length=200)
     commit_compare_branch: str | None = Field(default=None, min_length=1, max_length=200)

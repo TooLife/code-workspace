@@ -213,6 +213,118 @@ test("待排期确认后提示已关联的版本", async () => {
   vi.unstubAllGlobals();
 });
 
+test("版本主页展示挂载仓库标签与 Agent 快捷入口，并支持搜索过滤", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const path = String(url).split("?")[0];
+      if (path === "/api/releases") {
+        return json({
+          items: [
+            {
+              id: "rel-a",
+              name: "2026-12-22",
+              notes_md: "",
+              release_date: "2026-12-22",
+              archived_at: null,
+              requirement_ids: ["req-a"],
+            },
+            {
+              id: "rel-b",
+              name: "2026-12-31",
+              notes_md: "年底发版",
+              release_date: "2026-12-31",
+              archived_at: null,
+              requirement_ids: ["req-b"],
+            },
+          ],
+          total: 2,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (path === "/api/releases/numbering") {
+        return json({
+          enabled: false,
+          baseline: "V1.9.0",
+          start_version: "V1.9.1",
+          latest: "V1.9.0",
+          published_count: 0,
+          items: [],
+        });
+      }
+      if (path === "/api/requirements") {
+        return json({
+          items: [
+            { id: "req-a", key: "D-016", title: "分商圈选品", content_md: "", cancelled_at: null },
+            {
+              id: "req-b",
+              key: "#34453",
+              title: "渠道果标导入",
+              content_md: "",
+              cancelled_at: null,
+            },
+          ],
+          total: 2,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (path === "/api/workspaces") {
+        return json({
+          items: [
+            {
+              id: "ws-b",
+              slug: "requirement-34453",
+              requirement_id: "req-b",
+              repositories: [{ repository_id: "repo-1", branch: "main", mode: "worktree" }],
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (path === "/api/repositories") {
+        return json({
+          items: [
+            {
+              id: "repo-1",
+              alias: "supply-goods-ms",
+              remote_url: null,
+              commit_compare_branch: "production",
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <VersionsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "2026-12-22" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "2026-12-31" })).toBeTruthy();
+  expect(screen.getByText("supply-goods-ms")).toBeTruthy();
+  expect(screen.getAllByText("/staging-review")).toHaveLength(2);
+  expect(screen.getAllByText("/push-plan")).toHaveLength(2);
+
+  fireEvent.change(screen.getByLabelText("搜索版本"), { target: { value: "supply-goods-ms" } });
+  expect(screen.getByRole("heading", { name: "2026-12-31" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "2026-12-22" })).toBeNull();
+  vi.unstubAllGlobals();
+});
+
 function json(body: unknown) {
   return {
     ok: true,

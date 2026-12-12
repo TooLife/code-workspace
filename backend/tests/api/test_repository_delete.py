@@ -18,20 +18,6 @@ async def test_delete_repository_keeps_referenced_rows(client) -> None:
         "/api/repositories",
         json={"alias": "billing", "remote_url": "https://example.test/billing.git"},
     )
-    requirement = await client.post(
-        "/api/requirements",
-        json={
-            "key": "DEL-1",
-            "title": "映射",
-            "repositories": [{"repository_id": kept.json()["id"], "branch": "main"}],
-        },
-    )
-    blocked = await client.delete(f"/api/repositories/{kept.json()['id']}")
-    assert blocked.status_code == 409
-    assert blocked.json()["message"] == "仓库仍有需求或 Workspace 关联，请先解除关联"
-    assert (await client.get(f"/api/repositories/{kept.json()['id']}")).status_code == 200
-
-    await client.patch(f"/api/requirements/{requirement.json()['id']}", json={"repositories": []})
     workspace = await client.post(
         "/api/workspaces",
         json={
@@ -49,5 +35,7 @@ async def test_delete_repository_keeps_referenced_rows(client) -> None:
         },
     )
     assert workspace.status_code == 201
-    still_blocked = await client.delete(f"/api/repositories/{kept.json()['id']}")
-    assert still_blocked.status_code == 409
+    blocked = await client.delete(f"/api/repositories/{kept.json()['id']}")
+    assert blocked.status_code == 409
+    assert blocked.json()["message"] == "仓库仍有 Workspace 关联，请先解除关联"
+    assert (await client.get(f"/api/repositories/{kept.json()['id']}")).status_code == 200

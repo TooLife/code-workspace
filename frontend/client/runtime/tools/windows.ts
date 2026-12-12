@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveCursorAgent } from "./cursor-agent.ts";
+import { resolveGrokCli } from "./grok-cli.ts";
 import { quoteWindows, spawnIdeCommand } from "./process.ts";
 
 export function windowsCommandAvailable(command: string): boolean {
@@ -71,7 +72,7 @@ export function windowsAntigravityExecutable(): string {
   return candidates.find((candidate) => fs.existsSync(candidate)) || "";
 }
 
-export function windowsCliShim(ide: "cursor" | "vscode"): string {
+export function windowsCliShim(ide: "cursor" | "vscode" | "grok-build"): string {
   const local = process.env.LOCALAPPDATA || "";
   const programFiles = process.env.ProgramFiles || "";
   const programFilesX86 = process.env["ProgramFiles(x86)"] || "";
@@ -81,11 +82,22 @@ export function windowsCliShim(ide: "cursor" | "vscode"): string {
           path.join(local, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd"),
           path.join(local, "Programs", "Cursor", "resources", "app", "bin", "cursor.cmd"),
         ]
-      : [
-          path.join(local, "Programs", "Microsoft VS Code", "bin", "code.cmd"),
-          path.join(programFiles, "Microsoft VS Code", "bin", "code.cmd"),
-          path.join(programFilesX86, "Microsoft VS Code", "bin", "code.cmd"),
-        ];
+      : ide === "grok-build"
+        ? [
+            path.join(local, "Programs", "grok-build", "resources", "app", "bin", "grok-build.cmd"),
+            path.join(local, "Programs", "Grok Build", "resources", "app", "bin", "grok-build.cmd"),
+            path.join(programFiles, "Grok Build", "resources", "app", "bin", "grok-build.cmd"),
+            path.join(local, "Programs", "cursor", "resources", "app", "bin", "grok-build.cmd"),
+            path.join(local, "Programs", "Cursor", "resources", "app", "bin", "grok-build.cmd"),
+            path.join(local, "Programs", "grok-build", "Grok Build.exe"),
+            path.join(local, "Programs", "Grok Build", "Grok Build.exe"),
+            path.join(programFiles, "Grok Build", "Grok Build.exe"),
+          ]
+        : [
+            path.join(local, "Programs", "Microsoft VS Code", "bin", "code.cmd"),
+            path.join(programFiles, "Microsoft VS Code", "bin", "code.cmd"),
+            path.join(programFilesX86, "Microsoft VS Code", "bin", "code.cmd"),
+          ];
   return candidates.find((candidate) => fs.existsSync(candidate)) || "";
 }
 
@@ -99,9 +111,11 @@ export function launchWindowsCli(
   const command =
     ide === "cursor-cli"
       ? resolveCursorAgent(configuredCommand)
-      : ide === "codex-cli" && !configuredCommand
-        ? windowsCodexExecutable() || fallback
-        : fallback;
+      : ide === "grok-cli"
+        ? resolveGrokCli(configuredCommand)
+        : ide === "codex-cli" && !configuredCommand
+          ? windowsCodexExecutable() || fallback
+          : fallback;
   if (!windowsCommandAvailable(command))
     return Promise.reject(
       new Error(

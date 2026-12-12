@@ -16,17 +16,17 @@ export function VersionRequirementsDialog({
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const needle = search.trim().toLowerCase();
-  const items = requirements.filter((item) => {
-    const linkedHere = (release.requirement_ids ?? []).includes(item.id);
-    if (item.cancelled_at && !linkedHere && !selected.includes(item.id)) return false;
-    return !needle || `${item.key} ${item.title}`.toLowerCase().includes(needle);
-  });
+  const activeRequirements = requirements.filter((item) => !item.cancelled_at);
+  const activeIds = new Set(activeRequirements.map((item) => item.id));
+  const items = activeRequirements.filter(
+    (item) => !needle || `${item.key} ${item.title}`.toLowerCase().includes(needle),
+  );
   return (
     <>
       <button
         type="button"
         onClick={() => {
-          setSelected(release.requirement_ids ?? []);
+          setSelected((release.requirement_ids ?? []).filter((id) => activeIds.has(id)));
           setSearch("");
           replace.reset();
           setOpen(true);

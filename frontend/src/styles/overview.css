@@ -140,8 +140,11 @@
 }
 .repository-review-toggle {
   display: flex !important;
+  flex-direction: row !important;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
+  cursor: pointer;
 }
 .repository-review-toggle input[type="checkbox"] {
   width: 16px;

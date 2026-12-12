@@ -6,6 +6,7 @@ import {
   batchName,
   isoDay,
   monthDays,
+  releaseDisplayName,
   releaseShifts,
   type ReleaseShift,
   shiftMonth,
@@ -24,22 +25,30 @@ export function ReleaseDateField({
   onChange: (value: string) => void;
   label?: string;
   compact?: boolean;
-  plan?: { moveFrom?: string };
+  plan?: { moveFrom?: string; allowExistingActive?: boolean };
 }) {
   const releases = useReleases(100, true);
   const numbering = useVersionNumbering(plan != null);
   const rows = releases.data?.items ?? [];
+  const numberingEnabled = numbering.data?.enabled !== false;
   const scheduled = useMemo(() => {
     const map = new Map<string, string>();
     for (const row of rows) {
-      if (row.release_date) map.set(row.release_date, batchName(row.name));
+      if (row.release_date) map.set(row.release_date, releaseDisplayName(row, numberingEnabled));
     }
     return map;
-  }, [rows]);
+  }, [numberingEnabled, rows]);
   const archivedDates = useMemo(() => {
     const set = new Set<string>();
     for (const row of rows) {
       if (row.archived_at && row.release_date) set.add(row.release_date);
+    }
+    return set;
+  }, [rows]);
+  const activeDates = useMemo(() => {
+    const set = new Set<string>();
+    for (const row of rows) {
+      if (!row.archived_at && row.release_date) set.add(row.release_date);
     }
     return set;
   }, [rows]);
@@ -49,12 +58,13 @@ export function ReleaseDateField({
       !value ||
       value < isoDay() ||
       archivedDates.has(value) ||
+      !numberingEnabled ||
       !numbering.data?.latest
     ) {
       return new Map<string, ReleaseShift>();
     }
     return forecastShifts(rows, numbering.data.latest, archivedDates, value, plan.moveFrom);
-  }, [archivedDates, numbering.data, plan, rows, value]);
+  }, [archivedDates, numbering.data, numberingEnabled, plan, rows, value]);
   const [expanded, setExpanded] = useState(false);
   const [month, setMonth] = useState(() => (value || isoDay()).slice(0, 7));
   const [hover, setHover] = useState("");
@@ -145,7 +155,10 @@ export function ReleaseDateField({
             {monthDays(month).map((day, index) => {
               if (!day) return <span key={"empty-" + index} />;
               const shift = forecast.get(day);
-              const locked = Boolean(plan) && (day < isoDay() || archivedDates.has(day));
+              const locked =
+                Boolean(plan) &&
+                (archivedDates.has(day) ||
+                  (day < isoDay() && !(plan?.allowExistingActive && activeDates.has(day))));
               const caption =
                 shift?.kind === "removed"
                   ? ""

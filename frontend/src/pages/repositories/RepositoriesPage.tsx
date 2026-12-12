@@ -1,36 +1,130 @@
 import {
   useCreateRepository,
+  useCreateRepositoryGroup,
   useDeleteRepository,
+  useDeleteRepositoryGroup,
   useRepositories,
+  useRepositoryGroups,
   useRepositoryRequirements,
   useUpdateRepository,
+  useUpdateRepositoryGroup,
 } from "../../api/hooks.ts";
 import { useCloneRepository, type GeneratedRepositorySummary } from "../../api/local.ts";
-import type { Repository } from "../../api/types.ts";
+import type { Repository, RepositoryGroup } from "../../api/types.ts";
 import { ApiClientError } from "../../api/client.ts";
-import { GitBranch, Sparkles } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import {
+  FolderKanban,
+  GitBranch,
+  Layers,
+  Pencil,
+  Plus,
+  Sparkles,
+  Star,
+  Trash2,
+} from "lucide-react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Empty, formatStamp, Icon, Search, SoftPath, ToastMessage } from "../../components/Ui.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
+import { RepositoryGroupDialog } from "./RepositoryGroupDialog.tsx";
+
+type GroupFilter = "all" | "ungrouped" | string;
 
 export function RepositoriesPage() {
   const repositories = useRepositories(100);
+  const groups = useRepositoryGroups();
   const create = useCreateRepository();
+  const createGroup = useCreateRepositoryGroup();
+  const updateGroup = useUpdateRepositoryGroup();
+  const deleteGroup = useDeleteRepositoryGroup();
   const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<RepositoryGroup | null>(null);
+  const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string>("");
+  const [activeFilter, setActiveFilter] = useState<GroupFilter>("all");
   const [search, setSearch] = useState("");
+
   const items = repositories.data?.items ?? [];
-  const keyword = search.trim().toLowerCase();
-  const visible = items.filter((repo) =>
-    keyword
-      ? `${repo.alias} ${repo.remote_url || ""} ${repo.subpath || ""} ${repo.commit_compare_branch || ""}`
-          .toLowerCase()
-          .includes(keyword)
-      : true,
+  const groupItems = groups.data?.items ?? [];
+  const repoById = useMemo(() => new Map(items.map((repo) => [repo.id, repo])), [items]);
+
+  const activeGroup = useMemo(
+    () =>
+      activeFilter !== "all" && activeFilter !== "ungrouped"
+        ? (groupItems.find((item) => item.id === activeFilter) ?? null)
+        : null,
+    [activeFilter, groupItems],
   );
+
+  const groupedRepoIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const group of groupItems) {
+      for (const member of group.members) {
+        ids.add(member.repository_id);
+      }
+    }
+    for (const repo of items) {
+      if ((repo.groups?.length ?? 0) > 0) ids.add(repo.id);
+    }
+    return ids;
+  }, [groupItems, items]);
+
+  const ungroupedCount = useMemo(
+    () => items.filter((repo) => !groupedRepoIds.has(repo.id)).length,
+    [items, groupedRepoIds],
+  );
+
+  const keyword = search.trim().toLowerCase();
+
+  const visibleEntries = useMemo(() => {
+    if (activeGroup) {
+      return activeGroup.members
+        .map((member) => {
+          const fullRepo = repoById.get(member.repository_id);
+          const repo: Repository = fullRepo ?? {
+            id: member.repository_id,
+            alias: member.alias,
+            remote_url: member.remote_url,
+            subpath: member.subpath,
+            commit_compare_branch: member.commit_compare_branch,
+            review_enabled: member.review_enabled,
+            ai_summary_enabled: member.ai_summary_enabled,
+          };
+          return { repo, isPrimary: member.is_primary };
+        })
+        .filter(({ repo }) =>
+          keyword
+            ? `${repo.alias} ${repo.remote_url || ""} ${repo.subpath || ""} ${repo.commit_compare_branch || ""}`
+                .toLowerCase()
+                .includes(keyword)
+            : true,
+        );
+    }
+    const base =
+      activeFilter === "ungrouped" ? items.filter((repo) => !groupedRepoIds.has(repo.id)) : items;
+    return base
+      .filter((repo) => {
+        if (!keyword) return true;
+        const groupText = (repo.groups ?? []).map((g) => g.name).join(" ");
+        return `${repo.alias} ${repo.remote_url || ""} ${repo.subpath || ""} ${repo.commit_compare_branch || ""} ${groupText}`
+          .toLowerCase()
+          .includes(keyword);
+      })
+      .map((repo) => ({ repo, isPrimary: undefined as boolean | undefined }));
+  }, [activeGroup, activeFilter, items, groupedRepoIds, keyword, repoById]);
+
+  const groupError =
+    createGroup.error instanceof ApiClientError
+      ? createGroup.error.message
+      : updateGroup.error instanceof ApiClientError
+        ? updateGroup.error.message
+        : deleteGroup.error instanceof ApiClientError
+          ? deleteGroup.error.message
+          : "";
+
   return (
     <WorkbenchFrame>
       <section className="page enter repository-list-page">
@@ -38,61 +132,285 @@ export function RepositoriesPage() {
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">仓库</h1>
             <span className="agent-count-pill">{items.length}</span>
+            {groupItems.length > 0 ? (
+              <span className="repo-header-meta">{groupItems.length} 个业务分组模板</span>
+            ) : null}
           </div>
           <div className="agent-page-actions">
             <Search
               ariaLabel="搜索仓库"
               value={search}
-              placeholder={`搜索 ${items.length} 个仓库别名、地址或子目录`}
+              placeholder={`搜索 ${items.length} 个仓库别名、地址或分组`}
               onChange={setSearch}
             />
+            <button type="button" onClick={() => setCreatingGroup(true)}>
+              <Plus size={14} />
+              新建分组
+            </button>
             <button type="button" className="primary" onClick={() => setCreating(true)}>
               新增仓库
             </button>
           </div>
         </header>
         {repositories.isError ? <p role="alert">仓库加载失败</p> : null}
-        <div className="repo-list-panel">
-          {visible.length ? (
-            visible.map((repo) => {
-              const hasProfile = Boolean(readSummary(repo.ai_summary_json)?.summary);
-              return (
-                <Link className="repo-list-row" to={"/repositories/" + repo.id} key={repo.id}>
-                  <div className="repo-row-main">
-                    <div className="repo-row-head">
-                      <GitBranch size={14} className="repo-row-icon" />
-                      <h2 className="repo-row-alias">{repo.alias}</h2>
-                      {repo.subpath ? (
-                        <code className="repo-row-subpath">{repo.subpath}</code>
-                      ) : null}
+        {groupError && !creatingGroup && !editingGroup ? <p role="alert">{groupError}</p> : null}
+
+        <div className="repo-workbench">
+          <aside className="repo-group-rail" aria-label="仓库业务分组">
+            <div className="repo-rail-section">
+              <button
+                type="button"
+                className={"repo-rail-item" + (activeFilter === "all" ? " active" : "")}
+                onClick={() => {
+                  setActiveFilter("all");
+                  setConfirmDeleteGroupId("");
+                }}
+              >
+                <Layers size={14} />
+                <span>全部仓库</span>
+                <small>{items.length}</small>
+              </button>
+              <button
+                type="button"
+                className={"repo-rail-item" + (activeFilter === "ungrouped" ? " active" : "")}
+                onClick={() => {
+                  setActiveFilter("ungrouped");
+                  setConfirmDeleteGroupId("");
+                }}
+              >
+                <GitBranch size={14} />
+                <span>未分组</span>
+                <small>{ungroupedCount}</small>
+              </button>
+            </div>
+
+            <div className="repo-rail-divider" />
+
+            <div className="repo-rail-section">
+              <div className="repo-rail-heading">
+                <span>业务模块模板</span>
+                <button
+                  type="button"
+                  className="repo-rail-add"
+                  aria-label="新建业务模块分组"
+                  title="新建业务模块分组"
+                  onClick={() => setCreatingGroup(true)}
+                >
+                  <Plus size={13} />
+                </button>
+              </div>
+              {groupItems.length ? (
+                <div className="repo-rail-groups">
+                  {groupItems.map((group) => (
+                    <button
+                      type="button"
+                      key={group.id}
+                      className={"repo-rail-item" + (activeFilter === group.id ? " active" : "")}
+                      onClick={() => {
+                        setActiveFilter(group.id);
+                        setConfirmDeleteGroupId("");
+                      }}
+                    >
+                      <FolderKanban size={14} />
+                      <span title={group.name}>{group.name}</span>
+                      <small>{group.total_count}</small>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="repo-rail-empty">
+                  <p>按业务模块（如 ERP价格模块、ERP基础数据）组合主要仓库，建工作台时一键带出。</p>
+                  <button type="button" onClick={() => setCreatingGroup(true)}>
+                    <Plus size={12} />
+                    创建首个模板
+                  </button>
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <div className="repo-main-pane">
+            {activeGroup ? (
+              <div className="repo-group-banner">
+                <div className="repo-group-banner-info">
+                  <div className="repo-group-banner-head">
+                    <h2>{activeGroup.name}</h2>
+                    <span className="repo-group-stat-pill">
+                      主要 {activeGroup.primary_count} · 共 {activeGroup.total_count} 仓
+                    </span>
+                  </div>
+                  <p>{activeGroup.description || "未添加模块说明"}</p>
+                </div>
+                <div className="repo-group-banner-actions">
+                  <Link
+                    className="button-link primary"
+                    to={`/workspaces?templateGroup=${encodeURIComponent(activeGroup.id)}`}
+                  >
+                    <Sparkles size={13} />
+                    以此模板建 Workspace
+                  </Link>
+                  <button type="button" onClick={() => setEditingGroup(activeGroup)}>
+                    <Pencil size={13} />
+                    编辑分组
+                  </button>
+                  {confirmDeleteGroupId === activeGroup.id ? (
+                    <div className="repo-group-delete-confirm">
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={deleteGroup.isPending}
+                        onClick={() =>
+                          deleteGroup.mutate(activeGroup.id, {
+                            onSuccess: () => {
+                              setConfirmDeleteGroupId("");
+                              setActiveFilter("all");
+                            },
+                          })
+                        }
+                      >
+                        {deleteGroup.isPending ? "删除中…" : "确认删除"}
+                      </button>
+                      <button type="button" onClick={() => setConfirmDeleteGroupId("")}>
+                        取消
+                      </button>
                     </div>
-                    <p className="repo-row-remote" title={repo.remote_url || undefined}>
-                      {repo.remote_url || "尚未配置远程地址"}
-                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      className="repo-group-delete-btn"
+                      aria-label={"删除分组 " + activeGroup.name}
+                      onClick={() => setConfirmDeleteGroupId(activeGroup.id)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="repo-list-panel">
+              {visibleEntries.length ? (
+                <>
+                  <div
+                    className={
+                      "repo-list-header" + (activeGroup ? " is-group-view" : " is-all-view")
+                    }
+                    aria-hidden="true"
+                  >
+                    <span>仓库</span>
+                    <span>{activeGroup ? "模块角色" : "业务分组"}</span>
+                    <span>基线分支</span>
+                    <span>审查状态</span>
+                    <span>画像</span>
+                    <span />
                   </div>
-                  <div className="repo-row-meta">
-                    <RepositoryLabels repository={repo} />
-                    {hasProfile ? (
-                      <span className="repository-review-label enabled">已建画像</span>
-                    ) : null}
-                  </div>
-                  <span className="repo-row-arrow">
-                    <Icon name="arrow" />
-                  </span>
-                </Link>
-              );
-            })
-          ) : (
-            <Empty
-              title={keyword ? "没有匹配的仓库" : "还没有仓库"}
-              detail={
-                keyword
-                  ? "试试按仓库别名、远程地址或子目录搜索。"
-                  : "点击「新增仓库」登记远程地址，不会克隆代码。"
-              }
-            />
-          )}
+                  {visibleEntries.map(({ repo, isPrimary }) => {
+                    const hasProfile = Boolean(readSummary(repo.ai_summary_json)?.summary);
+                    const reviewEnabled = repo.review_enabled !== false;
+                    const repoGroups = repo.groups ?? [];
+                    return (
+                      <Link
+                        className={
+                          "repo-list-row" + (activeGroup ? " is-group-view" : " is-all-view")
+                        }
+                        to={"/repositories/" + repo.id}
+                        key={repo.id}
+                      >
+                        <div className="repo-row-main">
+                          <div className="repo-row-head">
+                            <GitBranch size={14} className="repo-row-icon" />
+                            <h2 className="repo-row-alias">{repo.alias}</h2>
+                            {repo.subpath ? (
+                              <code className="repo-row-subpath">{repo.subpath}</code>
+                            ) : null}
+                          </div>
+                          <p className="repo-row-remote" title={repo.remote_url || undefined}>
+                            {repo.remote_url || "尚未配置远程地址"}
+                          </p>
+                        </div>
+                        <div className="repo-col-groups">
+                          {activeGroup ? (
+                            <span className={"repo-role-badge" + (isPrimary ? " is-primary" : "")}>
+                              {isPrimary ? <Star size={11} /> : null}
+                              {isPrimary ? "主要仓库" : "辅助仓库"}
+                            </span>
+                          ) : repoGroups.length ? (
+                            <div className="repo-group-chip-list">
+                              {repoGroups.slice(0, 2).map((g) => (
+                                <span
+                                  key={g.id}
+                                  className={
+                                    "repo-group-chip" + (g.is_primary ? " is-primary" : "")
+                                  }
+                                  title={g.name + (g.is_primary ? "（主要）" : "（辅助）")}
+                                >
+                                  {g.name}
+                                </span>
+                              ))}
+                              {repoGroups.length > 2 ? (
+                                <span className="repo-group-chip-more">
+                                  +{repoGroups.length - 2}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className="repo-profile-empty">未分组</span>
+                          )}
+                        </div>
+                        <div className="repo-col-branch">
+                          <span className="repo-branch-pill">
+                            <code>{repo.commit_compare_branch || "production"}</code>
+                          </span>
+                        </div>
+                        <div className="repo-col-review">
+                          <span
+                            className={
+                              "repository-review-label" + (reviewEnabled ? " enabled" : "")
+                            }
+                          >
+                            {reviewEnabled ? "参与审查" : "不参与审查"}
+                          </span>
+                        </div>
+                        <div className="repo-col-profile">
+                          {hasProfile ? (
+                            <span className="repo-profile-pill">已建画像</span>
+                          ) : (
+                            <span className="repo-profile-empty">—</span>
+                          )}
+                        </div>
+                        <span className="repo-row-arrow">
+                          <Icon name="arrow" />
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </>
+              ) : (
+                <Empty
+                  title={
+                    keyword
+                      ? "没有匹配的仓库"
+                      : activeGroup
+                        ? `分组「${activeGroup.name}」还没有配置仓库`
+                        : activeFilter === "ungrouped"
+                          ? "全部仓库均已归入业务分组"
+                          : "还没有仓库"
+                  }
+                  detail={
+                    keyword
+                      ? "试试按仓库别名、远程地址或分组名称搜索。"
+                      : activeGroup
+                        ? "点击上方「编辑分组」为该模块添加主要仓库。"
+                        : activeFilter === "ungrouped"
+                          ? "你可以切换到「全部仓库」或具体模块模板查看。"
+                          : "点击「新增仓库」登记远程地址，不会克隆代码。"
+                  }
+                />
+              )}
+            </div>
+          </div>
         </div>
+
         {creating ? (
           <RepositoryForm
             title="新增仓库"
@@ -105,6 +423,37 @@ export function RepositoriesPage() {
                 onSuccess: (repository) =>
                   navigate("/repositories/" + repository.id, { state: { registered: true } }),
               })
+            }
+          />
+        ) : null}
+        {creatingGroup ? (
+          <RepositoryGroupDialog
+            repositories={items}
+            pending={createGroup.isPending}
+            error={createGroup.error instanceof ApiClientError ? createGroup.error.message : ""}
+            onClose={() => setCreatingGroup(false)}
+            onSubmit={(body) =>
+              createGroup.mutate(body, {
+                onSuccess: (created) => {
+                  setCreatingGroup(false);
+                  setActiveFilter(created.id);
+                },
+              })
+            }
+          />
+        ) : null}
+        {editingGroup ? (
+          <RepositoryGroupDialog
+            group={editingGroup}
+            repositories={items}
+            pending={updateGroup.isPending}
+            error={updateGroup.error instanceof ApiClientError ? updateGroup.error.message : ""}
+            onClose={() => setEditingGroup(null)}
+            onSubmit={(body) =>
+              updateGroup.mutate(
+                { id: editingGroup.id, ...body },
+                { onSuccess: () => setEditingGroup(null) },
+              )
             }
           />
         ) : null}
@@ -141,6 +490,19 @@ export function RepositoryDetailPage() {
                 <h1>{item.alias}</h1>
                 {registered ? <ToastMessage>仓库已登记</ToastMessage> : null}
                 <RepositoryLabels repository={item} />
+                {(item.groups ?? []).length ? (
+                  <div className="repo-detail-groups">
+                    {(item.groups ?? []).map((g) => (
+                      <span
+                        key={g.id}
+                        className={"repo-group-chip" + (g.is_primary ? " is-primary" : "")}
+                      >
+                        {g.name}
+                        {g.is_primary ? " · 主要" : " · 辅助"}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
                 <div className="repository-hero-remote">
                   {item.remote_url ? (
                     <SoftPath text={item.remote_url} />
@@ -211,7 +573,7 @@ export function RepositoryDetailPage() {
         {editing && item ? (
           <RepositoryForm
             title="编辑仓库"
-            description="修改仓库来源，不移动本地文件，也不修改已有 Workspace 挂载路径。"
+            description="修改仓库别名或来源；不会移动本地文件，也不影响已有 Workspace 挂载路径。"
             repository={item}
             pending={update.isPending}
             error={update.error instanceof ApiClientError ? update.error.message : ""}
@@ -278,14 +640,14 @@ function RepositoryForm({
               aria-label="仓库别名"
               value={alias}
               required
-              readOnly={Boolean(repository)}
+              pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,119}"
               placeholder="ms-price"
               onChange={(event) => setAlias(event.target.value)}
             />
             <small>
               {repository
-                ? "别名用于现有挂载和需求关联，暂不支持修改。"
-                : "仅支持字母、数字、点、下划线和短横线，保存后不可修改。"}
+                ? "仅支持字母、数字、点、下划线和短横线；修改别名不影响已挂载的 Workspace 目录。"
+                : "仅支持字母、数字、点、下划线和短横线。"}
             </small>
           </label>
           <label>
@@ -309,16 +671,16 @@ function RepositoryForm({
             />
           </label>
           <label>
-            Commit 对比分支
+            基线分支
             <input
-              aria-label="Commit 对比分支"
+              aria-label="基线分支"
               value={compare}
               required
               maxLength={200}
               placeholder="production 或 origin/main"
               onChange={(event) => setCompare(event.target.value)}
             />
-            <small>Workspace 提交记录将拉取此远端分支的最新提交进行对比。</small>
+            <small>新建分支的默认来源，同时作为提交记录与版本审查的对比基线。</small>
           </label>
           <label className="repository-review-toggle">
             <input
@@ -503,7 +865,7 @@ function RepositorySummary({ repository }: { repository: Repository }) {
       </div>
       <div className="repository-profile-meta">
         <span className="repository-compare-label">
-          对比 <code>{repository.commit_compare_branch || "production"}</code>
+          基线 <code>{repository.commit_compare_branch || "production"}</code>
         </span>
         <span className={"repository-review-label " + (reviewEnabled ? "enabled" : "disabled")}>
           {reviewEnabled ? "参与审查" : "不参与审查"}
@@ -827,8 +1189,8 @@ function RepositoryLabels({ repository }: { repository: Repository }) {
   const branch = repository.commit_compare_branch || "production";
   return (
     <div className="repository-labels">
-      <span className="repository-compare-label" title={"Commit 对比分支：" + branch}>
-        Commit 对比 <code>{branch}</code>
+      <span className="repository-compare-label" title={"基线分支：" + branch}>
+        基线分支 <code>{branch}</code>
       </span>
       <span className={"repository-review-label " + (review ? "enabled" : "disabled")}>
         {review ? "参与审查" : "不参与审查"}

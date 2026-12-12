@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.db.base import Base, TimestampMixin
@@ -25,6 +25,8 @@ class ReleaseNumberingModel(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     baseline: Mapped[str] = mapped_column(String(32), default="V1.9.12")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    start_version: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
 
 
 class PushPlanSettingsModel(Base):

@@ -1,4 +1,4 @@
-import type { Agent } from "../contracts.ts";
+import { VALID_IDES, type Agent, type Ide } from "../contracts.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,6 +6,7 @@ import path from "node:path";
 import { type WorkbenchSettings } from "../settings/workbench-settings.ts";
 import { ensureAntigravityProject } from "./antigravity-agent.ts";
 import { resolveCursorAgent } from "./cursor-agent.ts";
+import { resolveGrokCli } from "./grok-cli.ts";
 import { spawnIdeCommand } from "./process.ts";
 import {
   windowsAntigravityExecutable,
@@ -149,11 +150,47 @@ export function macBundleBinary(app: string, binary: string): string {
   );
 }
 
+export type ToolCommandKey = keyof WorkbenchSettings["tools"];
+
+const IDE_TOOL_COMMAND_KEY: Record<Ide, ToolCommandKey | null> = {
+  vscode: "vscode",
+  cursor: "cursor",
+  "cursor-agent": "cursor",
+  "grok-build": "grokBuild",
+  "grok-cli": "grokCli",
+  idea: "idea",
+  codex: "codex",
+  claude: "claude",
+  opencode: "opencode",
+  antigravity: null,
+  "codex-cli": "codex",
+  "cursor-cli": "cursorCli",
+  "opencode-cli": "opencode",
+  "claudecode-cli": "claude",
+};
+
+export function isValidIde(value: unknown): value is Ide {
+  return typeof value === "string" && (VALID_IDES as readonly string[]).includes(value);
+}
+
+/** 将打开目标 Ide 映射到设置里对应的工具配置键，避免把桌面端误映射到 CLI。 */
+export function resolveToolCommandForIde(
+  ide: Ide,
+  tools: Record<string, string> | undefined,
+): string {
+  if (!tools) return "";
+  const key = IDE_TOOL_COMMAND_KEY[ide];
+  if (key) return tools[key] || "";
+  return tools[ide] || "";
+}
+
 export function detectToolCommands(): WorkbenchSettings["tools"] {
   if (process.platform === "win32") {
     return {
       vscode: windowsCliShim("vscode") || commandOnPath("code"),
       cursor: windowsCliShim("cursor") || commandOnPath("cursor"),
+      grokBuild: windowsCliShim("grok-build") || commandOnPath("grok-build"),
+      grokCli: resolveGrokCli("") === "grok" ? commandOnPath("grok") : resolveGrokCli(""),
       idea: windowsIdeaExecutable() || commandOnPath("idea64"),
       claude: commandOnPath("claude"),
       codex: windowsCodexExecutable() || commandOnPath("codex"),
@@ -163,7 +200,13 @@ export function detectToolCommands(): WorkbenchSettings["tools"] {
   }
   return {
     vscode: commandOnPath("code") || macBundleBinary("Visual Studio Code.app", "code"),
-    cursor: commandOnPath("cursor") || macBundleBinary("Cursor.app", "cursor"),
+    cursor: macBundleBinary("Cursor.app", "cursor") || commandOnPath("cursor"),
+    grokBuild:
+      commandOnPath("grok-build") ||
+      macBundleBinary("Grok Build.app", "grok-build") ||
+      macBundleBinary("Cursor.app", "grok-build") ||
+      macApplication("Grok Build.app"),
+    grokCli: resolveGrokCli("") === "grok" ? commandOnPath("grok") : resolveGrokCli(""),
     idea: toolboxIdeaScript() || commandOnPath("idea") || macApplication("IntelliJ IDEA.app"),
     claude: commandOnPath("claude"),
     codex: commandOnPath("codex"),

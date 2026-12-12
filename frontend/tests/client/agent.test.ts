@@ -107,6 +107,15 @@ test("AI 对话流式识别创建需求意图并生成确认卡片，确认后�
       cards.set(cardId, merged);
       return json(200, merged);
     }
+    if (req.method === "GET" && url === "/api/repositories/repo-1") {
+      return json(200, {
+        id: "repo-1",
+        alias: "orders-ms",
+        remote_url: "git@host:team/orders.git",
+        subpath: "",
+        commit_compare_branch: "main",
+      });
+    }
     if (req.method === "GET" && url.startsWith("/api/repositories")) {
       return json(200, {
         items: [
@@ -582,6 +591,15 @@ test("propose_delete_workspace 对有未提交改动的本机副本先二次确�
         page_size: 100,
       });
     }
+    if (req.method === "GET" && url === "/api/repositories/repo-1") {
+      return json(200, {
+        id: "repo-1",
+        alias: "orders-ms",
+        remote_url: "git@host:team/orders.git",
+        subpath: "",
+        commit_compare_branch: "main",
+      });
+    }
     if (req.method === "GET" && url.startsWith("/api/repositories")) {
       return json(200, {
         items: [
@@ -926,7 +944,11 @@ test("list_releases 与 search_requirements 支持按发布日期下推筛选并
     assert.equal(relResult.items[0].name, "V1.9.24");
     assert.equal(relResult.items[0].active_requirement_count, 2);
     assert.equal(relResult.items[0].cancelled_requirement_count, 1);
-    assert.equal(relResult.items[0].requirements.length, 3);
+    assert.equal(relResult.items[0].requirements.length, 2);
+    assert.deepEqual(
+      relResult.items[0].requirements.map((item) => item.key),
+      ["#34416", "DRAFT-1"],
+    );
 
     // 2. search_requirements 按 release_date 下推筛选并默认带出正文和验收项
     const reqResult = (await searchReq.execute({ release_date: "2026-12-10" })).data as {
@@ -1027,11 +1049,13 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
     assert.equal(metaBefore.context_limit, 200000);
     assert.equal(metaBefore.history_window_messages, 16);
     assert.ok(metaBefore.system_prompt.tokens > 20);
-    assert.equal(metaBefore.rules.count, 5);
+    assert.equal(metaBefore.rules.count, 6);
     assert.ok(metaBefore.rules.tokens > 100);
-    assert.equal(metaBefore.skills.count, 4);
+    assert.equal(metaBefore.skills.count, 5);
     assert.ok(metaBefore.skills.index_tokens > 30);
-    assert.equal(metaBefore.tools.count, 12);
+    assert.equal(metaBefore.tools.count, 24);
+    assert.ok(metaBefore.tools.items.some((item) => item.name === "get_workspace_git_status"));
+    assert.ok(metaBefore.tools.items.some((item) => item.name === "propose_send_notification"));
     assert.ok(metaBefore.tools.tokens > 500);
     assert.equal(metaBefore.last_turn_usage, null);
 
@@ -1056,6 +1080,1128 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
     assert.equal(metaAfter.last_turn_usage?.last_prompt_tokens, 3120);
     assert.equal(metaAfter.last_turn_usage?.total_completion_tokens, 145);
     assert.equal(metaAfter.last_turn_usage?.rounds, 1);
+  } finally {
+    await app.close();
+    await backend.close();
+    await llm.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("propose_update_requirement 与 propose_update_repository 支持增量仓库合并、临时号补录、前置拦截与确认执行", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-upd-req-repo-"));
+  const cards = new Map<string, Record<string, unknown>>();
+  const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const acceptanceCalls: string[] = [];
+
+  const backend = await startHttpServer((req, body, res) => {
+    const url = req.url || "";
+    const json = (status: number, data: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === "GET" && url.startsWith("/api/requirements")) {
+      return json(200, {
+        items: [
+          {
+            id: "req-draft",
+            key: "D-001",
+            title: "预包装商品校验",
+            content_md: "原正文",
+            cancelled_at: null,
+            acceptance_items: [{ id: "a-1", content: "已有验收项" }],
+            repositories: [{ repository_id: "repo-1", branch: "feat/old", mode: "worktree" }],
+          },
+          {
+            id: "req-formal",
+            key: "#60001",
+            title: "正式编号需求",
+            content_md: "正文",
+            cancelled_at: null,
+            acceptance_items: [],
+            repositories: [],
+          },
+          {
+            id: "req-cancelled",
+            key: "#60002",
+            title: "已取消需求",
+            content_md: "",
+            cancelled_at: "2026-12-01T00:00:00Z",
+            acceptance_items: [],
+            repositories: [],
+          },
+          {
+            id: "req-arch",
+            key: "#60003",
+            title: "归档需求",
+            content_md: "",
+            cancelled_at: null,
+            acceptance_items: [],
+            repositories: [],
+          },
+        ],
+        total: 4,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/releases")) {
+      return json(200, {
+        items: [
+          {
+            id: "rel-arch",
+            name: "V1.9.10",
+            release_date: "2026-11-01",
+            archived_at: "2026-11-02T00:00:00Z",
+            requirement_ids: ["req-arch"],
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "GET" && url === "/api/repositories/repo-1") {
+      return json(200, {
+        id: "repo-1",
+        alias: "orders-ms",
+        remote_url: "git@host:team/orders.git",
+        subpath: "",
+        commit_compare_branch: "main",
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/repositories")) {
+      return json(200, {
+        items: [
+          {
+            id: "repo-1",
+            alias: "orders-ms",
+            remote_url: "git@host:team/orders.git",
+            subpath: "",
+            commit_compare_branch: "production",
+            review_enabled: true,
+            ai_summary_enabled: false,
+          },
+          {
+            id: "repo-2",
+            alias: "goods-ms",
+            remote_url: "git@host:team/goods.git",
+            subpath: "",
+            commit_compare_branch: "production",
+            review_enabled: true,
+            ai_summary_enabled: false,
+          },
+        ],
+        total: 2,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const row = cards.get(id);
+      return row ? json(200, row) : json(404, { message: "not found" });
+    }
+    if (req.method === "PATCH" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const merged = { ...(cards.get(id) || {}), ...(JSON.parse(body) as Record<string, unknown>) };
+      cards.set(id, merged);
+      return json(200, merged);
+    }
+    if (req.method === "PATCH" && url === "/api/requirements/req-draft") {
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      patchCalls.push({ url, body: parsed });
+      return json(200, {
+        id: "req-draft",
+        key: parsed.key || "D-001",
+        title: parsed.title || "预包装商品校验",
+      });
+    }
+    if (req.method === "POST" && url === "/api/requirements/req-draft/acceptance-items") {
+      const parsed = JSON.parse(body) as { content: string };
+      acceptanceCalls.push(parsed.content);
+      return json(200, { id: "req-draft" });
+    }
+    if (req.method === "PATCH" && url === "/api/repositories/repo-1") {
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      patchCalls.push({ url, body: parsed });
+      return json(200, { id: "repo-1", alias: "orders-ms", ...parsed });
+    }
+    return json(200, { items: [], total: 0, page: 1, page_size: 100 });
+  });
+
+  const tools = createChatAgentTools(backend.origin, () => ({
+    root: home,
+    git: "git",
+    tools: {},
+    repositoryPaths: {},
+    mounts: {},
+  }));
+  const updateReqTool = tools.find((tool) => tool.name === "propose_update_requirement");
+  const updateRepoTool = tools.find((tool) => tool.name === "propose_update_repository");
+  assert.ok(updateReqTool, "propose_update_requirement tool must be registered");
+  assert.ok(updateRepoTool, "propose_update_repository tool must be registered");
+
+  const app = await buildClient({ apiOrigin: backend.origin, home });
+  try {
+    await assert.rejects(
+      () => updateReqTool.execute({ requirement_key_or_id: "#60002", title: "x" }),
+      /已取消/,
+    );
+    await assert.rejects(
+      () => updateReqTool.execute({ requirement_key_or_id: "#60003", title: "x" }),
+      /已归档版本 V1\.9\.10/,
+    );
+    await assert.rejects(
+      () => updateReqTool.execute({ requirement_key_or_id: "#60001", key: "#69999" }),
+      /只有临时编号可以补录/,
+    );
+    await assert.rejects(
+      () => updateReqTool.execute({ requirement_key_or_id: "#60001", title: "正式编号需求" }),
+      /未检测到任何变更/,
+    );
+
+    // 补录正式编号 + 修改标题 + 追加验收项（需求不包含仓库映射）
+    const reqProposal = await updateReqTool.execute({
+      requirement_key_or_id: "D-001",
+      key: "60088",
+      title: "预包装商品全链路校验",
+      add_acceptance_items: ["支持导出明细"],
+    });
+    assert.equal(reqProposal.proposal?.intent, "update_requirement");
+    assert.equal(reqProposal.proposal?.payload.key, "#60088");
+    assert.equal("repositories" in (reqProposal.proposal?.payload ?? {}), false);
+    assert.ok((reqProposal.proposal?.preview.changes as unknown[]).length >= 3);
+
+    cards.set("card-upd-req", {
+      id: "card-upd-req",
+      session_id: "s-1",
+      message_id: "m-1",
+      intent: "update_requirement",
+      title: reqProposal.proposal!.title,
+      status: "pending",
+      payload: reqProposal.proposal!.payload,
+      preview: reqProposal.proposal!.preview,
+      result: {},
+      error_message: "",
+    });
+    const reqExec = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-upd-req/execute",
+      payload: {},
+    });
+    assert.equal(reqExec.statusCode, 200);
+    const reqDone = JSON.parse(reqExec.body) as { status: string; result: { href: string } };
+    assert.equal(reqDone.status, "succeeded");
+    assert.equal(reqDone.result.href, "/requirements/req-draft");
+    assert.equal(patchCalls[0]?.url, "/api/requirements/req-draft");
+    assert.equal(patchCalls[0]?.body.key, "#60088");
+    assert.equal("repositories" in (patchCalls[0]?.body ?? {}), false);
+    assert.deepEqual(acceptanceCalls, ["支持导出明细"]);
+
+    // 更新仓库：校验远程地址、生成 diff 并 PATCH
+    await assert.rejects(
+      () =>
+        updateRepoTool.execute({
+          repository_alias_or_id: "orders-ms",
+          remote_url: "https://user:secret@host/orders.git",
+        }),
+      /密码或令牌/,
+    );
+    await assert.rejects(
+      () =>
+        updateRepoTool.execute({
+          repository_alias_or_id: "orders-ms",
+          commit_compare_branch: "production",
+        }),
+      /未检测到任何变更/,
+    );
+    const repoProposal = await updateRepoTool.execute({
+      repository_alias_or_id: "orders-ms",
+      commit_compare_branch: "main",
+      subpath: "apps/service",
+      review_enabled: false,
+      ai_summary_enabled: true,
+    });
+    assert.equal(repoProposal.proposal?.intent, "update_repository");
+    assert.equal((repoProposal.proposal?.preview.changes as unknown[]).length, 4);
+
+    cards.set("card-upd-repo", {
+      id: "card-upd-repo",
+      session_id: "s-1",
+      message_id: "m-2",
+      intent: "update_repository",
+      title: repoProposal.proposal!.title,
+      status: "pending",
+      payload: repoProposal.proposal!.payload,
+      preview: repoProposal.proposal!.preview,
+      result: {},
+      error_message: "",
+    });
+    const repoExec = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-upd-repo/execute",
+      payload: {},
+    });
+    assert.equal(repoExec.statusCode, 200);
+    const repoDone = JSON.parse(repoExec.body) as { status: string; result: { href: string } };
+    assert.equal(repoDone.status, "succeeded");
+    assert.equal(repoDone.result.href, "/repositories/repo-1");
+    assert.equal(patchCalls[1]?.url, "/api/repositories/repo-1");
+    assert.equal(patchCalls[1]?.body.commit_compare_branch, "main");
+    assert.equal(patchCalls[1]?.body.review_enabled, false);
+    assert.equal(patchCalls[1]?.body.ai_summary_enabled, true);
+  } finally {
+    await app.close();
+    await backend.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("propose_update_workspace 支持本机同步失败降级 partial_failed 与单点重试同步本机", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-upd-ws-root-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-upd-ws-home-"));
+  const wsDir = path.join(root, "cw-demo-edit");
+  const repoDir = path.join(wsDir, "orders-ms");
+  const wsFile = path.join(wsDir, "demo-edit.code-workspace");
+  fs.mkdirSync(repoDir, { recursive: true });
+  execFileSync("git", ["-C", repoDir, "init", "-b", "main"], { stdio: "ignore" });
+  execFileSync("git", ["-C", repoDir, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", repoDir, "config", "user.name", "Tester"]);
+  fs.writeFileSync(path.join(repoDir, "README.md"), "hello\n");
+  execFileSync("git", ["-C", repoDir, "add", "."], { stdio: "ignore" });
+  execFileSync("git", ["-C", repoDir, "commit", "-m", "init"], { stdio: "ignore" });
+  execFileSync("git", ["-C", repoDir, "branch", "feat/v2"], { stdio: "ignore" });
+  // 制造未提交改动，首次 apply 切分支应拦截失败
+  fs.writeFileSync(path.join(repoDir, "README.md"), "dirty\n");
+  fs.writeFileSync(
+    wsFile,
+    JSON.stringify({
+      folders: [{ name: "orders-ms", path: "orders-ms" }],
+      settings: {
+        "codeWorkspace.name": "demo-edit",
+        "codeWorkspace.description": "原说明",
+        "codeWorkspace.repos": [{ alias: "orders-ms", branch: "main", from_mode: "checkout" }],
+      },
+    }),
+  );
+
+  writeState(
+    {
+      root,
+      git: "git",
+      tools: {},
+      repositoryPaths: { "repo-1": repoDir },
+      mounts: {
+        "ws-local": { directory: wsDir, workspaceFile: wsFile },
+      },
+    },
+    home,
+  );
+
+  const cards = new Map<string, Record<string, unknown>>();
+  let wsPatchCount = 0;
+  let currentWorkspace = {
+    id: "ws-local",
+    slug: "demo-edit",
+    description: "原说明",
+    kind: "local",
+    requirement_id: null as string | null,
+    archived_at: null as string | null,
+    repositories: [
+      {
+        repository_id: "repo-1",
+        branch: "main",
+        from_ref: "main",
+        mode: "checkout",
+        subpath: "",
+      },
+    ],
+  };
+
+  const backend = await startHttpServer((req, body, res) => {
+    const url = req.url || "";
+    const json = (status: number, data: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === "GET" && url === "/api/workspaces/ws-local") {
+      return json(200, currentWorkspace);
+    }
+    if (req.method === "GET" && url.startsWith("/api/workspaces")) {
+      return json(200, { items: [currentWorkspace], total: 1, page: 1, page_size: 100 });
+    }
+    if (req.method === "GET" && url === "/api/repositories/repo-1") {
+      return json(200, {
+        id: "repo-1",
+        alias: "orders-ms",
+        remote_url: "git@host:team/orders.git",
+        subpath: "",
+        commit_compare_branch: "main",
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/repositories")) {
+      return json(200, {
+        items: [
+          {
+            id: "repo-1",
+            alias: "orders-ms",
+            remote_url: "git@host:team/orders.git",
+            subpath: "",
+            commit_compare_branch: "main",
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "PATCH" && url === "/api/workspaces/ws-local") {
+      wsPatchCount += 1;
+      const patch = JSON.parse(body) as Partial<typeof currentWorkspace>;
+      currentWorkspace = { ...currentWorkspace, ...patch };
+      return json(200, currentWorkspace);
+    }
+    if (req.method === "GET" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const row = cards.get(id);
+      return row ? json(200, row) : json(404, { message: "not found" });
+    }
+    if (req.method === "PATCH" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const merged = { ...(cards.get(id) || {}), ...(JSON.parse(body) as Record<string, unknown>) };
+      cards.set(id, merged);
+      return json(200, merged);
+    }
+    return json(200, { items: [], total: 0, page: 1, page_size: 100 });
+  });
+
+  const app = await buildClient({ apiOrigin: backend.origin, home });
+  const tools = createChatAgentTools(backend.origin, () => ({
+    root,
+    git: "git",
+    tools: {},
+    repositoryPaths: { "repo-1": repoDir },
+    mounts: { "ws-local": { directory: wsDir, workspaceFile: wsFile } },
+  }));
+  const updateWsTool = tools.find((tool) => tool.name === "propose_update_workspace");
+  assert.ok(updateWsTool, "propose_update_workspace tool must be registered");
+
+  try {
+    const proposed = await updateWsTool.execute({
+      workspace_slug_or_id: "demo-edit",
+      description: "切换至 feat/v2 分支",
+      update_repositories: [{ alias: "orders-ms", branch: "feat/v2", branch_action: "existing" }],
+    });
+    assert.equal(proposed.proposal?.intent, "update_workspace");
+    assert.equal(proposed.proposal?.payload.sync_local, true);
+    assert.equal(proposed.proposal?.preview.mounted_here, true);
+
+    cards.set("card-upd-ws", {
+      id: "card-upd-ws",
+      session_id: "s-1",
+      message_id: "m-1",
+      intent: "update_workspace",
+      title: proposed.proposal!.title,
+      status: "pending",
+      payload: proposed.proposal!.payload,
+      preview: proposed.proposal!.preview,
+      result: {},
+      error_message: "",
+    });
+
+    // 1. 首次执行：后端 PATCH 成功，但本机因未提交改动被保护拦截 → partial_failed
+    const first = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-upd-ws/execute",
+      payload: {},
+    });
+    assert.equal(first.statusCode, 200);
+    const partial = JSON.parse(first.body) as {
+      status: string;
+      error_message: string;
+      result: { definition_updated: boolean; local_applied: boolean };
+    };
+    assert.equal(partial.status, "partial_failed");
+    assert.equal(partial.result.definition_updated, true);
+    assert.equal(partial.result.local_applied, false);
+    assert.match(partial.error_message, /未提交改动/);
+    assert.equal(wsPatchCount, 1);
+
+    // 2. 清理本地未提交改动后单点重试同步本机（不重复 PATCH 后端）
+    execFileSync("git", ["-C", repoDir, "checkout", "--", "README.md"], { stdio: "ignore" });
+    const retry = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-upd-ws/execute",
+      payload: { retryApply: true },
+    });
+    assert.equal(retry.statusCode, 200);
+    const done = JSON.parse(retry.body) as {
+      status: string;
+      result: { local_applied: boolean; href: string };
+    };
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.result.local_applied, true);
+    assert.equal(done.result.href, "/workspaces/ws-local");
+    assert.equal(wsPatchCount, 1);
+    const branchNow = execFileSync("git", ["-C", repoDir, "branch", "--show-current"], {
+      encoding: "utf8",
+    }).trim();
+    assert.equal(branchNow, "feat/v2");
+  } finally {
+    await app.close();
+    await backend.close();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("propose_update_release 支持合并预览预警、需求先 PUT 后 PATCH 顺序及 409 并发自动刷新", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-upd-rel-"));
+  const cards = new Map<string, Record<string, unknown>>();
+  const callOrder: string[] = [];
+  let patchAttempts = 0;
+
+  const backend = await startHttpServer((req, body, res) => {
+    const url = req.url || "";
+    const json = (status: number, data: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === "GET" && url.startsWith("/api/releases/rel-1/plan-preview")) {
+      const parsedUrl = new URL(url, "http://127.0.0.1");
+      const nextDate = parsedUrl.searchParams.get("release_date");
+      if (nextDate === "2026-12-24") {
+        return json(200, {
+          summary: "将把本版本 1 个需求并入 2026-12-24 · V1.9.26，并删除 V1.9.25",
+          token: patchAttempts === 0 ? "stale-rel-token" : "fresh-rel-token",
+          merged: true,
+          name: "V1.9.26",
+          changes: [],
+        });
+      }
+      return json(200, {
+        summary: "将更新版本说明",
+        token: "notes-token",
+        merged: false,
+        name: "V1.9.25",
+        changes: [],
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/releases")) {
+      return json(200, {
+        items: [
+          {
+            id: "rel-1",
+            name: "V1.9.25",
+            release_date: "2026-12-17",
+            notes_md: "原说明",
+            published_at: null,
+            archived_at: null,
+            requirement_ids: ["req-1"],
+          },
+          {
+            id: "rel-pub",
+            name: "V1.9.20",
+            release_date: "2026-11-20",
+            notes_md: "",
+            published_at: "2026-11-20T08:00:00Z",
+            archived_at: null,
+            requirement_ids: [],
+          },
+        ],
+        total: 2,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/requirements")) {
+      return json(200, {
+        items: [
+          { id: "req-1", key: "#71001", title: "需求一", cancelled_at: null },
+          { id: "req-2", key: "#71002", title: "需求二", cancelled_at: null },
+        ],
+        total: 2,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "PUT" && url === "/api/releases/rel-1/requirements") {
+      callOrder.push("PUT /requirements");
+      return json(200, { id: "rel-1", name: "V1.9.25", requirement_ids: ["req-1", "req-2"] });
+    }
+    if (req.method === "PUT" && url === "/api/releases/rel-pub/requirements") {
+      callOrder.push("PUT /rel-pub/requirements");
+      return json(200, { id: "rel-pub", name: "V1.9.20", requirement_ids: ["req-2"] });
+    }
+    if (req.method === "PATCH" && url === "/api/releases/rel-1") {
+      callOrder.push("PATCH /release");
+      patchAttempts += 1;
+      const parsed = JSON.parse(body) as { token?: string };
+      if (parsed.token === "stale-rel-token") {
+        return json(409, { message: "发布计划已变化，请重新预览" });
+      }
+      return json(200, { id: "rel-merged", name: "V1.9.26", release_date: "2026-12-24" });
+    }
+    if (req.method === "GET" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const row = cards.get(id);
+      return row ? json(200, row) : json(404, { message: "not found" });
+    }
+    if (req.method === "PATCH" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const merged = { ...(cards.get(id) || {}), ...(JSON.parse(body) as Record<string, unknown>) };
+      cards.set(id, merged);
+      return json(200, merged);
+    }
+    return json(200, { items: [], total: 0, page: 1, page_size: 100 });
+  });
+
+  const tools = createChatAgentTools(backend.origin, () => ({
+    root: home,
+    git: "git",
+    tools: {},
+    repositoryPaths: {},
+    mounts: {},
+  }));
+  const updateRelTool = tools.find((tool) => tool.name === "propose_update_release");
+  assert.ok(updateRelTool, "propose_update_release tool must be registered");
+
+  const app = await buildClient({ apiOrigin: backend.origin, home });
+  try {
+    await assert.rejects(
+      () => updateRelTool.execute({ release_name_or_date_or_id: "V1.9.20", notes_md: "改说明" }),
+      /仅允许调整关联需求/,
+    );
+
+    // 已发布未归档批次支持仅调整关联需求（不调用 PATCH 修改日期或说明）
+    const pubReqProposal = await updateRelTool.execute({
+      release_name_or_date_or_id: "V1.9.20",
+      add_requirements: ["#71002"],
+    });
+    assert.equal(pubReqProposal.proposal?.intent, "update_release");
+    assert.equal(pubReqProposal.proposal?.payload.published_requirements_only, true);
+    cards.set("card-upd-rel-pub", {
+      id: "card-upd-rel-pub",
+      session_id: "s-1",
+      message_id: "m-0",
+      intent: "update_release",
+      title: pubReqProposal.proposal!.title,
+      status: "pending",
+      payload: pubReqProposal.proposal!.payload,
+      preview: pubReqProposal.proposal!.preview,
+      result: {},
+      error_message: "",
+    });
+    const pubExec = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-upd-rel-pub/execute",
+      payload: {},
+    });
+    assert.equal(pubExec.statusCode, 200);
+    assert.equal(JSON.parse(pubExec.body).status, "succeeded");
+    assert.deepEqual(callOrder, ["PUT /rel-pub/requirements"]);
+    callOrder.length = 0;
+
+    const proposed = await updateRelTool.execute({
+      release_name_or_date_or_id: "V1.9.25",
+      release_date: "2026-12-24",
+      notes_md: "合并到双旦大版本",
+      add_requirements: ["#71002"],
+    });
+    assert.equal(proposed.proposal?.intent, "update_release");
+    assert.equal(proposed.proposal?.preview.merged, true);
+    assert.deepEqual(proposed.proposal?.payload.requirement_ids, ["req-1", "req-2"]);
+
+    cards.set("card-upd-rel", {
+      id: "card-upd-rel",
+      session_id: "s-1",
+      message_id: "m-1",
+      intent: "update_release",
+      title: proposed.proposal!.title,
+      status: "pending",
+      payload: proposed.proposal!.payload,
+      preview: proposed.proposal!.preview,
+      result: {},
+      error_message: "",
+    });
+
+    // 首次执行：先 PUT requirements 再 PATCH release；PATCH 遇到 409 后自动刷新 token 回到 pending
+    const first = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-upd-rel/execute",
+      payload: {},
+    });
+    assert.equal(first.statusCode, 200);
+    const refreshed = JSON.parse(first.body) as {
+      status: string;
+      payload: { token: string };
+      error_message: string;
+    };
+    assert.equal(refreshed.status, "pending");
+    assert.equal(refreshed.payload.token, "fresh-rel-token");
+    assert.match(refreshed.error_message, /刷新最新/);
+    assert.deepEqual(callOrder, ["PUT /requirements", "PATCH /release"]);
+
+    // 二次确认后成功合并并跳转到合并后的目标版本
+    const second = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-upd-rel/execute",
+      payload: {},
+    });
+    assert.equal(second.statusCode, 200);
+    const done = JSON.parse(second.body) as { status: string; result: { href: string } };
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.result.href, "/versions/rel-merged");
+  } finally {
+    await app.close();
+    await backend.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("propose_task_plan 串联创建需求与生成本地 Workspace（含真实 git worktree 挂载）、支持参数联动与单点重试", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-task-plan-root-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-task-plan-home-"));
+  const sourceRepoDir = path.join(root, "sources", "ms-price");
+  fs.mkdirSync(sourceRepoDir, { recursive: true });
+  execFileSync("git", ["-C", sourceRepoDir, "init", "-b", "production"], { stdio: "ignore" });
+  execFileSync("git", ["-C", sourceRepoDir, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", sourceRepoDir, "config", "user.name", "Tester"]);
+  fs.writeFileSync(path.join(sourceRepoDir, "README.md"), "price repo\n");
+  execFileSync("git", ["-C", sourceRepoDir, "add", "."], { stdio: "ignore" });
+  execFileSync("git", ["-C", sourceRepoDir, "commit", "-m", "init"], { stdio: "ignore" });
+
+  // 初始时不配置 root，模拟第 1 次执行时 Step 2 挂载失败进入 partial_failed
+  writeState(
+    {
+      root: "",
+      git: "git",
+      tools: {},
+      repositoryPaths: { "repo-price": sourceRepoDir },
+      mounts: {},
+    },
+    home,
+  );
+
+  const cards = new Map<string, Record<string, unknown>>();
+  const createdRequirements: Array<Record<string, unknown>> = [];
+  const createdWorkspaces: Array<Record<string, unknown>> = [];
+  const workspacesById = new Map<string, Record<string, unknown>>();
+
+  const backend = await startHttpServer((req, body, res) => {
+    const url = req.url || "";
+    const json = (status: number, data: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === "GET" && url === "/api/requirements/next-draft-key") {
+      return json(200, { key: "D-022" });
+    }
+    if (req.method === "GET" && url.startsWith("/api/repositories/repo-price")) {
+      return json(200, {
+        id: "repo-price",
+        alias: "ms-price",
+        remote_url: "git@host:team/ms-price.git",
+        subpath: "",
+        commit_compare_branch: "production",
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/repositories")) {
+      return json(200, {
+        items: [
+          {
+            id: "repo-price",
+            alias: "ms-price",
+            remote_url: "git@host:team/ms-price.git",
+            subpath: "",
+            commit_compare_branch: "production",
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "POST" && url === "/api/requirements") {
+      const parsed = JSON.parse(body) as { key: string; title: string; repositories?: unknown[] };
+      const id = `req-${createdRequirements.length + 1}`;
+      const record = {
+        id,
+        key: parsed.key,
+        title: parsed.title,
+        repositories: parsed.repositories,
+      };
+      createdRequirements.push(record);
+      return json(201, record);
+    }
+    if (req.method === "POST" && url === "/api/workspaces") {
+      const parsed = JSON.parse(body) as {
+        slug: string;
+        description: string;
+        kind: string;
+        requirement_id?: string;
+        repositories?: unknown[];
+      };
+      const id = `ws-${createdWorkspaces.length + 1}`;
+      const record = { id, ...parsed };
+      createdWorkspaces.push(record);
+      workspacesById.set(id, record);
+      return json(201, record);
+    }
+    if (req.method === "GET" && url.startsWith("/api/workspaces/ws-")) {
+      const id = url.split("/").pop() || "";
+      const ws = workspacesById.get(id);
+      return ws ? json(200, ws) : json(404, { message: "not found" });
+    }
+    if (req.method === "POST" && url.endsWith("/mount-receipts")) {
+      return json(201, { id: "rcpt-1", state: "ready" });
+    }
+    if (req.method === "GET" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const row = cards.get(id);
+      return row ? json(200, row) : json(404, { message: "not found" });
+    }
+    if (req.method === "PATCH" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const merged = { ...(cards.get(id) || {}), ...(JSON.parse(body) as Record<string, unknown>) };
+      cards.set(id, merged);
+      return json(200, merged);
+    }
+    return json(200, { items: [], total: 0, page: 1, page_size: 100 });
+  });
+
+  const tools = createChatAgentTools(backend.origin, () => ({
+    root,
+    git: "git",
+    tools: {},
+    repositoryPaths: { "repo-price": sourceRepoDir },
+    mounts: {},
+  }));
+  const planTool = tools.find((tool) => tool.name === "propose_task_plan");
+  assert.ok(planTool, "propose_task_plan tool must be registered");
+
+  const app = await buildClient({ apiOrigin: backend.origin, home });
+  try {
+    // 1. 单步输入自动退化为普通轻量单卡（A1）
+    const singleDegraded = await planTool.execute({
+      tasks: [{ intent: "create_requirement", params: { title: "单步需求" } }],
+    });
+    assert.equal(singleDegraded.proposal?.intent, "create_requirement");
+
+    // 2. 多步输入生成 task_plan：Step 1 创建需求 + Step 2 生成本地 Workspace 并挂载
+    const planned = await planTool.execute({
+      tasks: [
+        {
+          id: "t1",
+          intent: "create_requirement",
+          params: {
+            title: "零售限价策略调整",
+          },
+        },
+        {
+          id: "t2",
+          intent: "create_workspace",
+          params: {
+            requirement_key_or_id: "$task:t1",
+            kind: "local",
+            repositories: [
+              {
+                alias: "ms-price",
+                branch: "tzj_prod_retail_limit_strategy_1210",
+                mode: "worktree",
+              },
+            ],
+          },
+        },
+      ],
+    });
+    assert.equal(planned.proposal?.intent, "task_plan");
+    const planTasks = planned.proposal?.payload.tasks as Array<Record<string, unknown>>;
+    assert.equal(planTasks.length, 2);
+    assert.deepEqual(planTasks[1].depends_on, ["t1"]);
+    assert.equal(
+      (planTasks[1].payload as { requirement_ref?: string }).requirement_ref,
+      "$task:t1",
+    );
+
+    cards.set("card-plan-1", {
+      id: "card-plan-1",
+      session_id: "s-1",
+      message_id: "m-1",
+      intent: "task_plan",
+      title: planned.proposal!.title,
+      status: "pending",
+      payload: planned.proposal!.payload,
+      preview: planned.proposal!.preview,
+      result: {},
+      error_message: "",
+    });
+
+    // 3. 用户修改 Step 1 编号和 Step 2 分支后一键执行：Step 1 编号自动传递给 Step 2，但因本机未配置 root，Step 2 落到 partial_failed
+    const editedTasks = structuredClone(planTasks) as Array<{
+      id: string;
+      payload: Record<string, unknown>;
+    }>;
+    editedTasks[0].payload.key = "#35100";
+    (editedTasks[1].payload.repositories as Array<{ branch: string }>)[0].branch =
+      "feat/retail-limit-v2";
+
+    const firstExec = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-plan-1/execute",
+      payload: { payload: { tasks: editedTasks } },
+    });
+    assert.equal(firstExec.statusCode, 200);
+    const partialCard = JSON.parse(firstExec.body) as {
+      status: string;
+      payload: {
+        tasks: Array<{
+          id: string;
+          status: string;
+          result: Record<string, unknown>;
+          error_message: string;
+        }>;
+      };
+    };
+    assert.equal(partialCard.status, "partial_failed");
+    assert.equal(partialCard.payload.tasks[0].status, "succeeded");
+    assert.equal(partialCard.payload.tasks[1].status, "partial_failed");
+    assert.match(partialCard.payload.tasks[1].error_message, /选择工作目录/);
+    assert.equal(createdRequirements.length, 1);
+    assert.equal(createdRequirements[0].key, "#35100");
+    assert.equal(createdWorkspaces.length, 1);
+    assert.equal(createdWorkspaces[0].requirement_id, "req-1");
+    assert.equal(createdWorkspaces[0].slug, "requirement-35100");
+    assert.equal(
+      (createdWorkspaces[0].repositories as Array<{ branch: string }>)[0].branch,
+      "feat/retail-limit-v2",
+    );
+
+    // 4. 配好本机工作目录后单点重试：Step 1 不重复创建需求，Step 2 不重复创建 Workspace，直接真实挂载 git worktree！
+    writeState(
+      {
+        root,
+        git: "git",
+        tools: {},
+        repositoryPaths: { "repo-price": sourceRepoDir },
+        mounts: {},
+      },
+      home,
+    );
+    const retryExec = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-plan-1/execute",
+      payload: { retryTaskId: "t2" },
+    });
+    assert.equal(retryExec.statusCode, 200);
+    const succeededCard = JSON.parse(retryExec.body) as {
+      status: string;
+      payload: { tasks: Array<{ status: string; result: Record<string, unknown> }> };
+      result: { completed_count: number; total_count: number; links: Array<{ href: string }> };
+    };
+    assert.equal(succeededCard.status, "succeeded");
+    assert.equal(succeededCard.result.completed_count, 2);
+    assert.equal(succeededCard.result.total_count, 2);
+    assert.equal(succeededCard.result.links.length, 2);
+    assert.equal(createdRequirements.length, 1, "重试不得重复创建需求");
+    assert.equal(createdWorkspaces.length, 1, "重试不得重复创建 Workspace 定义");
+
+    const mountedDir = String(succeededCard.payload.tasks[1].result.path || "");
+    assert.ok(mountedDir && fs.existsSync(mountedDir), "本机 Workspace 目录必须真实存在");
+    const worktreeRepoDir = path.join(mountedDir, "ms-price");
+    assert.ok(fs.existsSync(worktreeRepoDir), "ms-price 仓库 worktree 目录必须真实挂载");
+    const checkedOutBranch = execFileSync(
+      "git",
+      ["-C", worktreeRepoDir, "branch", "--show-current"],
+      {
+        encoding: "utf8",
+      },
+    ).trim();
+    assert.equal(checkedOutBranch, "feat/retail-limit-v2");
+  } finally {
+    await app.close();
+    await backend.close();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("propose_task_plan 创建需求后排期自动暂停拉取实时版本号预览，且多轮对话历史注入操作卡片结果", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-task-plan-sched-"));
+  const cards = new Map<string, Record<string, unknown>>();
+  let scheduleCalls = 0;
+  let capturedHistoryContent = "";
+
+  const backend = await startHttpServer((req, body, res) => {
+    const url = req.url || "";
+    const json = (status: number, data: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === "GET" && url === "/api/requirements/next-draft-key") {
+      return json(200, { key: "D-030" });
+    }
+    if (req.method === "POST" && url === "/api/requirements") {
+      const parsed = JSON.parse(body) as { key: string; title: string };
+      return json(201, { id: "req-30", key: parsed.key, title: parsed.title });
+    }
+    if (req.method === "GET" && url.startsWith("/api/requirements/req-30/schedule-preview")) {
+      return json(200, {
+        summary: "将加入 2026-12-20 · V1.9.27",
+        token: "live-preview-token",
+        changes: [{ release_date: "2026-12-20", from_name: null, to_name: "V1.9.27" }],
+      });
+    }
+    if (req.method === "POST" && url === "/api/requirements/req-30/schedule") {
+      scheduleCalls += 1;
+      const parsed = JSON.parse(body) as { token: string };
+      assert.equal(parsed.token, "live-preview-token");
+      return json(200, { id: "rel-27", name: "V1.9.27" });
+    }
+    if (req.method === "GET" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const row = cards.get(id);
+      return row ? json(200, row) : json(404, { message: "not found" });
+    }
+    if (req.method === "PATCH" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const merged = { ...(cards.get(id) || {}), ...(JSON.parse(body) as Record<string, unknown>) };
+      cards.set(id, merged);
+      return json(200, merged);
+    }
+    if (req.method === "GET" && url === "/api/chats/s-hist") {
+      return json(200, {
+        id: "s-hist",
+        title: "多轮历史测试",
+        messages: [
+          { id: "m-1", role: "user", content_md: "创建需求 D-030 并排期到 2026-12-20" },
+          {
+            id: "m-2",
+            role: "assistant",
+            content_md: "已生成任务计划。",
+            action_cards: [cards.get("card-plan-sched")],
+          },
+        ],
+      });
+    }
+    if (req.method === "POST" && url === "/api/chats/s-hist/messages") {
+      return json(201, { id: "m-next", ...(JSON.parse(body) as Record<string, unknown>) });
+    }
+    return json(200, { items: [], total: 0, page: 1, page_size: 100 });
+  });
+
+  const llm = await startHttpServer((_req, body, res) => {
+    const parsed = JSON.parse(body) as { messages: Array<{ role: string; content?: string }> };
+    const assistantHist = parsed.messages.find((m) => m.role === "assistant");
+    capturedHistoryContent = String(assistantHist?.content || "");
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+    res.write(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "收到，已看到执行结果。" } }] })}\n\n`,
+    );
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+
+  writeState(
+    {
+      root: home,
+      git: "git",
+      tools: {},
+      repositoryPaths: {},
+      mounts: {},
+      ai: { baseUrl: llm.origin, model: "glm-5.3-flash", apiKey: "sk-test" },
+    },
+    home,
+  );
+
+  const tools = createChatAgentTools(backend.origin, () => ({
+    root: home,
+    git: "git",
+    tools: {},
+    repositoryPaths: {},
+    mounts: {},
+  }));
+  const planTool = tools.find((tool) => tool.name === "propose_task_plan")!;
+  const app = await buildClient({ apiOrigin: backend.origin, home });
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+
+  try {
+    const planned = await planTool.execute({
+      tasks: [
+        { id: "t1", intent: "create_requirement", params: { title: "库存对账增强" } },
+        {
+          id: "t2",
+          intent: "schedule_requirement",
+          params: { requirement_key_or_id: "$task:t1", release_date: "2026-12-20" },
+        },
+      ],
+    });
+    assert.equal(planned.proposal?.intent, "task_plan");
+
+    cards.set("card-plan-sched", {
+      id: "card-plan-sched",
+      session_id: "s-hist",
+      message_id: "m-2",
+      intent: "task_plan",
+      title: planned.proposal!.title,
+      status: "pending",
+      payload: planned.proposal!.payload,
+      preview: planned.proposal!.preview,
+      result: {},
+      error_message: "",
+    });
+
+    // 1. 首次执行：创建需求成功后，在排期步骤自动拉取实时预览并暂停为 waiting_confirm
+    const first = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-plan-sched/execute",
+      payload: {},
+    });
+    assert.equal(first.statusCode, 200);
+    const paused = JSON.parse(first.body) as {
+      status: string;
+      result: { paused_task_id?: string };
+      payload: {
+        tasks: Array<{
+          status: string;
+          payload: { token?: string };
+          preview: { summary?: string };
+        }>;
+      };
+    };
+    assert.equal(paused.status, "pending");
+    assert.equal(paused.result.paused_task_id, "t2");
+    assert.equal(paused.payload.tasks[0].status, "succeeded");
+    assert.equal(paused.payload.tasks[1].status, "waiting_confirm");
+    assert.equal(paused.payload.tasks[1].payload.token, "live-preview-token");
+    assert.match(paused.payload.tasks[1].preview.summary || "", /V1\.9\.27/);
+    assert.equal(scheduleCalls, 0);
+
+    // 2. 用户确认排期预览后继续执行
+    const second = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-plan-sched/execute",
+      payload: { confirmedTaskId: "t2" },
+    });
+    assert.equal(second.statusCode, 200);
+    const done = JSON.parse(second.body) as { status: string; result: { completed_count: number } };
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.result.completed_count, 2);
+    assert.equal(scheduleCalls, 1);
+
+    // 3. 下一轮对话请求 LLM 时，历史消息应注入 task_plan 执行状态与真实 ID
+    const turnRes = await fetch(`${address}/local/agent/sessions/s-hist/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "刚才的需求建好了吗？" }),
+    });
+    assert.equal(turnRes.status, 200);
+    await turnRes.text();
+    assert.match(capturedHistoryContent, /\[历史操作卡片状态\]/);
+    assert.match(capturedHistoryContent, /task_plan/);
+    assert.match(capturedHistoryContent, /req-30/);
+    assert.match(capturedHistoryContent, /V1\.9\.27/);
   } finally {
     await app.close();
     await backend.close();

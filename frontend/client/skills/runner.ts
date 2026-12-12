@@ -2,21 +2,24 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { ChatActionProposal, ChatAgentStep } from "../runtime/index.ts";
 import { branchReviewSkillHandler } from "./builtin/branch-review/skill.ts";
+import { codeSearchSkillHandler } from "./builtin/code-search/skill.ts";
 import { pushPlanSkillHandler } from "./builtin/push-plan/skill.ts";
 import { repoSummarySkillHandler } from "./builtin/repo-summary/skill.ts";
 import { stagingReviewSkillHandler } from "./builtin/staging-review/skill.ts";
-import { loadSkillRegistry } from "./registry.ts";
+import { listSkillSummaries, loadSkillRegistry } from "./registry.ts";
 import type {
   LoadedSkillDocument,
   RegisteredSkillHandler,
   SkillChatInvocation,
   SkillChatOutcome,
   SkillJobRecord,
+  SkillPublicSummary,
 } from "./types.ts";
 
 const BUILTIN_HANDLERS = new Map<string, RegisteredSkillHandler>([
   [stagingReviewSkillHandler.id, stagingReviewSkillHandler],
   [branchReviewSkillHandler.id, branchReviewSkillHandler],
+  [codeSearchSkillHandler.id, codeSearchSkillHandler],
   [repoSummarySkillHandler.id, repoSummarySkillHandler],
   [pushPlanSkillHandler.id, pushPlanSkillHandler],
 ]);
@@ -35,6 +38,24 @@ export function getSkillDocument(id: string, home?: string): LoadedSkillDocument
 
 export function getSkillHandler(id: string): RegisteredSkillHandler | null {
   return BUILTIN_HANDLERS.get(id) ?? null;
+}
+
+/**
+ * Single source of truth for skills currently executable by this client process:
+ * - all `inline` skills (prompt-only, no code handler needed)
+ * - only `isolated` skills whose handler is actually registered in this process
+ * Prevents split-brain between disk SKILL.md discovery and in-memory `run_skill` execution.
+ */
+export function listActiveSkillSummaries(home?: string): SkillPublicSummary[] {
+  return listSkillSummaries(home ? userSkillsDirectory(home) : undefined).filter(
+    (skill) => skill.mode === "inline" || BUILTIN_HANDLERS.has(skill.id),
+  );
+}
+
+export function listRunnableIsolatedSkillIds(home?: string): string[] {
+  return listActiveSkillSummaries(home)
+    .filter((skill) => skill.mode === "isolated")
+    .map((skill) => skill.id);
 }
 
 export function getSkillJob(jobId: string): SkillJobRecord | null {
@@ -58,12 +79,13 @@ function storeSkillJob(record: SkillJobRecord) {
 export function startSkillChatJob(options: {
   skillId: string;
   sessionId?: string;
-  invocation: Omit<SkillChatInvocation, "emitStep" | "emitProposal" | "signal">;
+  invocation: Omit<SkillChatInvocation, "emitStep" | "emitProposal" | "onTextDelta" | "signal">;
   signal?: AbortSignal;
   onStepStart?: (step: ChatAgentStep) => void;
   onStepUpdate?: (step: ChatAgentStep) => void;
   onStepDone?: (step: ChatAgentStep) => void;
   onProposal?: (proposal: ChatActionProposal) => void;
+  onTextDelta?: (delta: string) => void;
   onFinished?: (job: SkillJobRecord) => Promise<void> | void;
 }): {
   job: SkillJobRecord;
@@ -128,6 +150,7 @@ export function startSkillChatJob(options: {
           signal: effectiveSignal,
           emitStep,
           emitProposal,
+          onTextDelta: options.onTextDelta,
         },
         doc,
       );

@@ -81,7 +81,8 @@ test("工作台用卡片列出 Workspace", async () => {
     })),
   );
   renderWorkbench();
-  expect(await screen.findByRole("heading", { name: "requirement-33019" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "交易平台-新产品准入" })).toBeTruthy();
+  expect(screen.getByText("requirement-33019")).toBeTruthy();
   expect(
     screen.getByRole("navigation", { name: "工作台" }).textContent?.replace(/\s/g, ""),
   ).toContain("工作台1");
@@ -93,7 +94,7 @@ test("工作台用卡片列出 Workspace", async () => {
     ).toContain("仓库1");
   });
   fireEvent.change(screen.getByLabelText("搜索"), { target: { value: "trade-api" } });
-  expect(screen.getByRole("heading", { name: "requirement-33019" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "交易平台-新产品准入" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "zhhcs" })).toBeNull();
   fireEvent.change(screen.getByLabelText("搜索"), { target: { value: "zhhcs" } });
   expect(screen.queryByRole("heading", { name: "requirement-33019" })).toBeNull();
@@ -542,11 +543,39 @@ test("打开工具和读取会话走客户端", async () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "V 打开" }));
+  const openTrigger = await screen.findByRole("button", { name: "V 打开" });
+  expect(screen.queryByRole("button", { name: "选择打开方式" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /合入 test|合入 staging/ })).toBeNull();
+  fireEvent.click(openTrigger);
+  fireEvent.click(screen.getByRole("button", { name: /VS Code/ }));
   expect(await screen.findByRole("button", { name: /结算会话/ })).toBeTruthy();
+  await waitFor(() => {
+    expect(calls.some((call) => call.includes('"ide":"vscode"'))).toBe(true);
+    expect(openTrigger).toHaveProperty("disabled", false);
+  });
+  fireEvent.click(openTrigger);
+  fireEvent.click(screen.getByRole("button", { name: /Cursor Agent/ }));
+  await waitFor(() => {
+    expect(calls.some((call) => call.includes('"ide":"cursor-agent"'))).toBe(true);
+    expect(openTrigger).toHaveProperty("disabled", false);
+  });
+  fireEvent.click(openTrigger);
+  fireEvent.click(screen.getByRole("button", { name: "GB Grok Build" }));
+  await waitFor(() => {
+    expect(calls.some((call) => call.includes('"ide":"grok-build"'))).toBe(true);
+    expect(openTrigger).toHaveProperty("disabled", false);
+  });
+  fireEvent.click(openTrigger);
+  fireEvent.click(screen.getByRole("button", { name: ">_ Grok Build 终端" }));
+  await waitFor(() => {
+    expect(calls.some((call) => call.includes('"ide":"grok-cli"'))).toBe(true);
+  });
   fireEvent.click(screen.getByRole("button", { name: /结算会话/ }));
   expect(calls.some((call) => call.startsWith("POST /local/tools/launch"))).toBe(true);
   expect(calls.some((call) => call.includes('"ide":"vscode"'))).toBe(true);
+  expect(calls.some((call) => call.includes('"ide":"cursor-agent"'))).toBe(true);
+  expect(calls.some((call) => call.includes('"ide":"grok-build"'))).toBe(true);
+  expect(calls.some((call) => call.includes('"ide":"grok-cli"'))).toBe(true);
   expect(
     calls.some(
       (call) => call.startsWith("GET ") && call.includes("/local/workspaces/ws-1/agent-sessions"),
@@ -787,10 +816,12 @@ test("服务端记录为 virtual 但当前电脑已挂载本机目录时，列�
     }),
   );
 
-  // 1. 列表页：已挂载的显示「本地」，未挂载的显示「虚拟」
+  // 1. 列表页：以描述为主标题、slug 为副标；已挂载的显示「本地」，未挂载的显示「虚拟」
   const listView = renderWorkbench("/workspaces");
-  const mountedHeading = await screen.findByRole("heading", { name: "mounted-from-virtual" });
-  const remoteHeading = await screen.findByRole("heading", { name: "remote-only-virtual" });
+  const mountedHeading = await screen.findByRole("heading", { name: "本机已挂载的旧虚拟定义" });
+  const remoteHeading = await screen.findByRole("heading", { name: "本机未挂载" });
+  expect(screen.getByText("mounted-from-virtual")).toBeTruthy();
+  expect(screen.getByText("remote-only-virtual")).toBeTruthy();
   await waitFor(() => {
     expect(mountedHeading.closest("a")?.querySelector(".workspace-kind-badge")?.textContent).toBe(
       "本地",
@@ -815,6 +846,93 @@ test("服务端记录为 virtual 但当前电脑已挂载本机目录时，列�
   expect(await screen.findByText("本地 Workspace")).toBeTruthy();
   expect(await screen.findByText("排查库存同步")).toBeTruthy();
   expect(screen.queryByText(/虚拟 Workspace 没有本地目录/)).toBeNull();
+  vi.unstubAllGlobals();
+});
+
+test("工作台支持按状态/关联筛选以及卡片与列表视图切换", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url).split("?")[0];
+      if (target === "/api/workspaces") {
+        return json({
+          items: [
+            {
+              id: "ws-local",
+              slug: "requirement-34453",
+              description: "渠道果标导入",
+              kind: "local",
+              requirement_id: "req-1",
+              local_state: "ready",
+              archived_at: null,
+              repositories: [{ repository_id: "repo-1" }],
+            },
+            {
+              id: "ws-virtual",
+              slug: "zhhcs",
+              description: "测试使用",
+              kind: "virtual",
+              requirement_id: null,
+              local_state: "not_created",
+              archived_at: null,
+              repositories: [],
+            },
+          ],
+          total: 2,
+          page: 1,
+          page_size: 20,
+        });
+      }
+      if (target === "/api/requirements") {
+        return json({
+          items: [{ id: "req-1", key: "#34453", title: "渠道果标导入", cancelled_at: null }],
+          total: 1,
+          page: 1,
+          page_size: 20,
+        });
+      }
+      if (target === "/api/repositories") {
+        return json({
+          items: [{ id: "repo-1", alias: "supply-goods-ms", remote_url: null }],
+          total: 1,
+          page: 1,
+          page_size: 20,
+        });
+      }
+      if (target === "/local/mounts") {
+        return json({
+          items: [
+            {
+              workspaceId: "ws-local",
+              directory: "/Users/demo/cw-34453",
+              workspaceFile: "/Users/demo/cw-34453/cw-34453.code-workspace",
+            },
+          ],
+        });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 20 });
+    }),
+  );
+
+  renderWorkbench("/workspaces");
+  expect(await screen.findByRole("heading", { name: "渠道果标导入" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "测试使用" })).toBeTruthy();
+  expect(screen.getByText("supply-goods-ms")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("tab", { name: /虚拟/ }));
+  expect(screen.queryByRole("heading", { name: "渠道果标导入" })).toBeNull();
+  expect(screen.getByRole("heading", { name: "测试使用" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("tab", { name: /已关联需求/ }));
+  expect(screen.getByRole("heading", { name: "渠道果标导入" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "测试使用" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("tab", { name: /全部/ }));
+  fireEvent.click(screen.getByRole("button", { name: "列表" }));
+  expect(screen.getByText("需求 / 排期")).toBeTruthy();
+  expect(screen.getByText("挂载仓库")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "卡片" }));
+  expect(screen.getByRole("heading", { name: "渠道果标导入" })).toBeTruthy();
   vi.unstubAllGlobals();
 });
 

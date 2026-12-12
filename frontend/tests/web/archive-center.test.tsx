@@ -42,7 +42,6 @@ test("归档需求可以按版本和仓库筛选", async () => {
               title: "映射",
               content_md: "",
               cancelled_at: null,
-              repositories: [{ repository_id: "repo-a", branch: "main", mode: "worktree" }],
             },
             {
               id: "req-2",
@@ -50,7 +49,6 @@ test("归档需求可以按版本和仓库筛选", async () => {
               title: "工作区",
               content_md: "",
               cancelled_at: null,
-              repositories: [{ repository_id: "repo-a", branch: "stale", mode: "worktree" }],
             },
           ],
           total: 2,
@@ -62,6 +60,16 @@ test("归档需求可以按版本和仓库筛选", async () => {
         return json({
           items: [
             {
+              id: "ws-0",
+              slug: "mapped-ws",
+              description: "订单工作区",
+              kind: "virtual",
+              requirement_id: "req-1",
+              local_state: "not_created",
+              archived_at: null,
+              repositories: [{ repository_id: "repo-a", branch: "main", mode: "worktree" }],
+            },
+            {
               id: "ws-1",
               slug: "orders-ws",
               description: "",
@@ -72,7 +80,7 @@ test("归档需求可以按版本和仓库筛选", async () => {
               repositories: [{ repository_id: "repo-b", branch: "main", mode: "worktree" }],
             },
           ],
-          total: 1,
+          total: 2,
           page: 1,
           page_size: 100,
         });

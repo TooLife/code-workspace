@@ -12,6 +12,7 @@ from app.infra.db.base import utcnow
 from app.modules.releases.models import ReleaseModel, ReleaseNumberingModel, ReleaseRequirementModel
 from app.modules.releases.numbering import (
     DEFAULT_BASELINE,
+    is_date_name,
     is_version_name,
     later_version,
     next_version,
@@ -25,6 +26,8 @@ from app.modules.releases.schemas import (
     ScheduleRequirementRequest,
     SplitReleaseRequest,
     UpdateReleaseRequest,
+    VersionNumberingItemPreview,
+    VersionNumberingPreviewResponse,
     VersionNumberingResponse,
 )
 from app.modules.requirements.models import RequirementModel
@@ -75,44 +78,162 @@ class ReleaseService:
             raise NotFoundError("版本不存在")
         return row, await self._links(release_id)
 
+    def _latest_published_version(
+        self, releases: list[ReleaseModel], baseline: str
+    ) -> str:
+        latest = baseline
+        for row in releases:
+            if _published(row) and is_version_name(row.name):
+                latest = later_version(latest, row.name)
+        return normalize_version(latest)
+
+    def _effective_start_version(
+        self, config: ReleaseNumberingModel, releases: list[ReleaseModel]
+    ) -> str:
+        if config.start_version:
+            return normalize_version(config.start_version)
+        return next_version(self._latest_published_version(releases, config.baseline))
+
+    def _resolve_target_start(
+        self,
+        config: ReleaseNumberingModel,
+        releases: list[ReleaseModel],
+        *,
+        start_version: str | None,
+        baseline: str | None,
+    ) -> str:
+        if start_version is not None:
+            return normalize_version(start_version)
+        if baseline is not None:
+            return next_version(normalize_version(baseline))
+        return self._effective_start_version(config, releases)
+
+    def _display_name_for(self, name: str, release_date: str | None, *, enabled: bool) -> str:
+        if not enabled:
+            return release_date or "待定批次"
+        if name.startswith("待定批次"):
+            return "待定批次"
+        return name
+
+    def _build_numbering_preview_items(
+        self,
+        releases: list[ReleaseModel],
+        *,
+        current_enabled: bool,
+        target_enabled: bool,
+        target_start: str,
+    ) -> list[VersionNumberingItemPreview]:
+        desired = self._desired_names(
+            releases, enabled=target_enabled, start_version=target_start
+        )
+        items: list[VersionNumberingItemPreview] = []
+        for row in releases:
+            if row.archived_at is not None:
+                status = "archived"
+            elif row.published_at is not None:
+                status = "published"
+            elif row.release_date:
+                status = "planned"
+            else:
+                status = "undated"
+            frozen = _closed(row) or not self._managed_name(row.name)
+            current_display = self._display_name_for(
+                row.name, row.release_date, enabled=current_enabled
+            )
+            raw_next = desired.get(row.id, row.name)
+            next_display = self._display_name_for(
+                raw_next, row.release_date, enabled=target_enabled
+            )
+            items.append(
+                VersionNumberingItemPreview(
+                    id=row.id,
+                    release_date=row.release_date,
+                    current_name=current_display,
+                    next_name=next_display,
+                    status=status,
+                    frozen=frozen,
+                    changed=current_display != next_display,
+                )
+            )
+        return items
+
     async def numbering(self) -> VersionNumberingResponse:
         config = await self._numbering_row()
         releases = await self._all_releases()
         published = [row for row in releases if _published(row)]
-        latest = config.baseline
-        for row in published:
-            if is_version_name(row.name):
-                latest = later_version(latest, row.name)
+        latest = self._latest_published_version(releases, config.baseline)
+        start_version = self._effective_start_version(config, releases)
+        items = self._build_numbering_preview_items(
+            releases,
+            current_enabled=bool(config.enabled),
+            target_enabled=bool(config.enabled),
+            target_start=start_version,
+        )
         await self.session.commit()
         return VersionNumberingResponse(
+            enabled=bool(config.enabled),
             baseline=config.baseline,
-            latest=normalize_version(latest),
+            start_version=start_version,
+            latest=latest,
             published_count=len(published),
+            items=items,
         )
 
-    async def preview_baseline(self, baseline: str) -> dict[str, str | bool]:
-        normalized = normalize_version(baseline)
-        releases = await self._all_releases()
-        if any(_published(row) for row in releases):
-            raise ConflictError("已有发布记录，基准已锁定；最近版本由发布记录自动推进")
-        desired = self._desired_names(releases, normalized)
-        moved = [
-            f"{item.name} → {desired[item.id]}"
-            for item in releases
-            if item.id in desired and desired[item.id] != item.name
-        ]
-        summary = f"基准改为 {normalized}。" + (
-            "；".join(moved) if moved else "其他版本编号不变。"
-        )
-        return {"summary": summary, "token": normalized, "merged": False}
-
-    async def set_baseline(self, baseline: str) -> VersionNumberingResponse:
+    async def preview_numbering(
+        self,
+        *,
+        enabled: bool | None = None,
+        start_version: str | None = None,
+        baseline: str | None = None,
+    ) -> VersionNumberingPreviewResponse:
         config = await self._numbering_row()
         releases = await self._all_releases()
-        if any(_published(row) for row in releases):
-            raise ConflictError("已有发布记录，基准已锁定；最近版本由发布记录自动推进")
-        config.baseline = normalize_version(baseline)
-        await self._renumber(releases, config.baseline)
+        target_enabled = bool(config.enabled) if enabled is None else enabled
+        target_start = self._resolve_target_start(
+            config, releases, start_version=start_version, baseline=baseline
+        )
+        items = self._build_numbering_preview_items(
+            releases,
+            current_enabled=bool(config.enabled),
+            target_enabled=target_enabled,
+            target_start=target_start,
+        )
+        moved = [f"{item.current_name} → {item.next_name}" for item in items if item.changed]
+        if target_enabled:
+            prefix = f"开启版本号，未发布版本从 {target_start} 起顺延。"
+        else:
+            prefix = "关闭版本号，默认使用发布日期作为版本名称（已归档历史版本号保留在记录中）。"
+        summary = prefix + ("；".join(moved) if moved else "所有版本名称不变。")
+        token = f"{int(target_enabled)}:{target_start}"
+        return VersionNumberingPreviewResponse(
+            enabled=target_enabled,
+            start_version=target_start,
+            summary=summary,
+            token=token,
+            merged=False,
+            items=items,
+        )
+
+    async def update_numbering(
+        self,
+        *,
+        enabled: bool | None = None,
+        start_version: str | None = None,
+        baseline: str | None = None,
+    ) -> VersionNumberingResponse:
+        config = await self._numbering_row()
+        releases = await self._all_releases()
+        target_enabled = bool(config.enabled) if enabled is None else enabled
+        target_start = self._resolve_target_start(
+            config, releases, start_version=start_version, baseline=baseline
+        )
+        config.enabled = target_enabled
+        if start_version is not None:
+            config.start_version = target_start
+        elif baseline is not None:
+            config.baseline = normalize_version(baseline)
+            config.start_version = target_start
+        await self._renumber(releases, config)
         await self.session.commit()
         return await self.numbering()
 
@@ -147,7 +268,7 @@ class ReleaseService:
         self.session.add(row)
         await self.session.flush()
         releases.append(row)
-        await self._renumber(releases, config.baseline)
+        await self._renumber(releases, config)
         self._attach_requirements(row.id, selected)
         await self.session.commit()
         await self.session.refresh(row)
@@ -171,17 +292,21 @@ class ReleaseService:
             updated_at=utcnow(),
         )
         config = await self._numbering_row()
-        desired = self._desired_names([*releases, draft], config.baseline)
-        name = desired.get(draft.id, "")
-        summary = f"{date} · {name}"
+        start = self._effective_start_version(config, releases)
+        desired = self._desired_names(
+            [*releases, draft], enabled=bool(config.enabled), start_version=start
+        )
+        name = desired.get(draft.id, date)
+        summary = f"{date} · {name}" if config.enabled and name != date else date
         if selected:
             summary += f"。关联 {len(selected)} 个待排期需求"
         changes = self._rename_changes(releases, desired)
-        summary += "。" + (
-            "；".join(f"{item['from_name']} → {item['to_name']}" for item in changes)
-            if changes
-            else "其他版本编号不变。"
-        )
+        if config.enabled:
+            summary += "。" + (
+                "；".join(f"{item['from_name']} → {item['to_name']}" for item in changes)
+                if changes
+                else "其他版本编号不变。"
+            )
         token = await self._plan_token("create", uuid.UUID(int=0), date, selected)
         return {
             "summary": summary,
@@ -221,12 +346,12 @@ class ReleaseService:
             )
 
     def _desired_names(
-        self, releases: list[ReleaseModel], baseline: str
+        self,
+        releases: list[ReleaseModel],
+        *,
+        enabled: bool,
+        start_version: str,
     ) -> dict[uuid.UUID, str]:
-        latest = baseline
-        for item in releases:
-            if _published(item) and is_version_name(item.name):
-                latest = later_version(latest, item.name)
         frozen = {
             item.name for item in releases if _closed(item) or not self._managed_name(item.name)
         }
@@ -239,17 +364,27 @@ class ReleaseService:
                 str(item.id),
             ),
         )
-        current = latest
         chosen: set[str] = set()
         desired: dict[uuid.UUID, str] = {}
+        if not enabled:
+            for item in ordered:
+                if _closed(item) or not self._managed_name(item.name):
+                    continue
+                name = item.release_date if item.release_date else f"待定批次 · {item.id}"
+                if name in frozen or name in chosen:
+                    name = f"{name} · {item.id}"
+                chosen.add(name)
+                desired[item.id] = name
+            return desired
+        candidate = normalize_version(start_version)
         for item in ordered:
             if _closed(item) or not self._managed_name(item.name):
                 continue
             if item.release_date:
-                current = next_version(current)
-                while current in frozen or current in chosen:
-                    current = next_version(current)
-                name = current
+                while candidate in frozen or candidate in chosen:
+                    candidate = next_version(candidate)
+                name = candidate
+                candidate = next_version(candidate)
             else:
                 name = f"待定批次 · {item.id}"
             chosen.add(name)
@@ -301,9 +436,7 @@ class ReleaseService:
             await self.session.delete(row)
             await self.session.flush()
             config = await self._numbering_row()
-            await self._renumber(
-                [item for item in releases if item.id != row.id], config.baseline
-            )
+            await self._renumber([item for item in releases if item.id != row.id], config)
             await self.session.commit()
             await self.session.refresh(occupant)
             return occupant, await self._links(occupant.id)
@@ -312,7 +445,7 @@ class ReleaseService:
         if changing_date and date != row.release_date:
             row.release_date = date
             config = await self._numbering_row()
-            await self._renumber(releases, config.baseline)
+            await self._renumber(releases, config)
         row.updated_at = utcnow()
         await self.session.commit()
         await self.session.refresh(row)
@@ -322,30 +455,38 @@ class ReleaseService:
         self, release_id: uuid.UUID, body: SplitReleaseRequest
     ) -> tuple[ReleaseModel, list[uuid.UUID]]:
         row, links = await self.get_release(release_id)
-        if _closed(row):
-            raise ConflictError("请选择未发布、未归档的批次")
+        if row.archived_at is not None:
+            raise ConflictError("已归档版本不能调整需求", code="RELEASE_ARCHIVED")
         selected = list(dict.fromkeys(body.requirement_ids))
         if len(selected) != len(body.requirement_ids) or any(item not in links for item in selected):
             raise ConflictError("请选择当前版本内需要调整排期的需求")
+        cancelled_selected = await self.session.scalar(
+            select(RequirementModel.id).where(
+                RequirementModel.id.in_(selected),
+                RequirementModel.cancelled_at.is_not(None),
+            )
+        )
+        if cancelled_selected is not None:
+            raise ConflictError("已取消的需求不能调整排期", code="REQUIREMENT_CANCELLED")
         date = normalize_release_date(body.release_date)
         if date is None:
             raise ConflictError("请选择计划发布日期")
         if body.token:
             await self._require_plan_token(body.token, "split", row.id, date, selected)
         releases = await self._all_releases()
-        self._assert_not_before_published(releases, date)
         occupant = next((item for item in releases if item.release_date == date), None)
         if occupant is not None and occupant.id == row.id:
             raise ConflictError("请选择其他目标版本")
-        if occupant is not None and _closed(occupant):
-            raise ConflictError("请选择未发布、未归档的批次")
+        if occupant is not None and occupant.archived_at is not None:
+            raise ConflictError("已归档版本不能调整需求", code="RELEASE_ARCHIVED")
         if occupant is None:
+            self._assert_not_before_published(releases, date)
             config = await self._numbering_row()
             target = ReleaseModel(name=f"pending:{uuid.uuid4()}", notes_md="", release_date=date)
             self.session.add(target)
             await self.session.flush()
             releases.append(target)
-            await self._renumber(releases, config.baseline)
+            await self._renumber(releases, config)
         else:
             target = occupant
         await self._reassign_links(row.id, target.id, set(selected))
@@ -368,18 +509,19 @@ class ReleaseService:
         if not row.release_date:
             raise ConflictError("请先确定发布日期")
         releases = await self._all_releases()
-        first = next(
-            (item for item in releases if not _closed(item) and item.release_date),
-            None,
-        )
-        if first is None or first.id != row.id:
-            raise ConflictError("请按排期顺序确认发布，避免跳号")
+        config = await self._numbering_row()
+        if config.enabled:
+            first = next(
+                (item for item in releases if not _closed(item) and item.release_date),
+                None,
+            )
+            if first is None or first.id != row.id:
+                raise ConflictError("请按排期顺序确认发布，避免跳号")
         now = utcnow()
         row.published_at = now
         row.archived_at = now
         row.updated_at = utcnow()
-        config = await self._numbering_row()
-        await self._renumber(releases, config.baseline)
+        await self._renumber(releases, config)
         await self.session.commit()
         await self.session.refresh(row)
         return row, links
@@ -396,13 +538,13 @@ class ReleaseService:
         self, release_id: uuid.UUID, body: LinkRequirementRequest
     ) -> tuple[ReleaseModel, list[uuid.UUID]]:
         row, _links = await self.get_release(release_id)
-        if row.published_at is not None:
-            raise ConflictError("已发布批次不能调整需求")
         if row.archived_at is not None:
             raise ConflictError("已归档版本不能修改", code="RELEASE_ARCHIVED")
         requirement = await self.session.get(RequirementModel, body.requirement_id)
         if requirement is None:
             raise NotFoundError("需求不存在")
+        if requirement.cancelled_at is not None:
+            raise ConflictError("已取消的需求不能排期", code="REQUIREMENT_CANCELLED")
         taken = await self.session.scalar(
             select(ReleaseRequirementModel).where(
                 ReleaseRequirementModel.requirement_id == body.requirement_id
@@ -420,8 +562,6 @@ class ReleaseService:
         self, release_id: uuid.UUID, body: ReplaceReleaseRequirementsRequest
     ) -> tuple[ReleaseModel, list[uuid.UUID]]:
         row, current = await self.get_release(release_id)
-        if row.published_at is not None:
-            raise ConflictError("已发布批次不能调整需求")
         if row.archived_at is not None:
             raise ConflictError("已归档版本不能修改", code="RELEASE_ARCHIVED")
         selected = list(dict.fromkeys(body.requirement_ids))
@@ -452,9 +592,21 @@ class ReleaseService:
                 )
             )
         ).all()
+        cancelled_existing_ids: set[uuid.UUID] = set()
+        if existing:
+            cancelled_existing_ids = set(
+                (
+                    await self.session.scalars(
+                        select(RequirementModel.id).where(
+                            RequirementModel.id.in_([link.requirement_id for link in existing]),
+                            RequirementModel.cancelled_at.is_not(None),
+                        )
+                    )
+                ).all()
+            )
         kept = set(selected)
         for link in existing:
-            if link.requirement_id not in kept:
+            if link.requirement_id not in kept and link.requirement_id not in cancelled_existing_ids:
                 await self.session.delete(link)
         linked = {link.requirement_id for link in existing}
         for requirement_id in selected:
@@ -491,20 +643,11 @@ class ReleaseService:
             )
         if current_release_id is not None:
             current_release = await self.session.get(ReleaseModel, current_release_id)
-            if current_release is not None and _published(current_release):
-                raise ConflictError("已发布批次不能调整需求")
             if current_release is not None and current_release.archived_at is not None:
-                raise ConflictError("请选择未发布、未归档的批次")
+                raise ConflictError("已归档版本不能调整需求", code="RELEASE_ARCHIVED")
             if current_release is not None and current_release.release_date == date:
                 raise ConflictError("该日期就是当前排期，请选择其他日期")
         releases = await self._all_releases()
-        published_dates = [
-            item.release_date
-            for item in releases
-            if _published(item) and item.release_date
-        ]
-        if published_dates and date < max(published_dates):
-            raise ConflictError("发布日期不能早于最近已发布批次")
         occupant = next(
             (
                 item
@@ -513,15 +656,16 @@ class ReleaseService:
             ),
             None,
         )
-        if occupant is not None and _closed(occupant):
-            raise ConflictError("请选择未发布、未归档的批次")
+        if occupant is not None and occupant.archived_at is not None:
+            raise ConflictError("已归档版本不能调整需求", code="RELEASE_ARCHIVED")
         if occupant is None:
+            self._assert_not_before_published(releases, date)
             config = await self._numbering_row()
             target = ReleaseModel(name=f"pending:{uuid.uuid4()}", notes_md="", release_date=date)
             self.session.add(target)
             await self.session.flush()
             releases.append(target)
-            await self._renumber(releases, config.baseline)
+            await self._renumber(releases, config)
         else:
             target = occupant
         if current is not None:
@@ -553,14 +697,11 @@ class ReleaseService:
         current_release_id = current.release_id if current is not None else None
         if current_release_id is not None:
             current_release = await self.session.get(ReleaseModel, current_release_id)
-            if current_release is not None and _published(current_release):
-                raise ConflictError("已发布批次不能调整需求")
             if current_release is not None and current_release.archived_at is not None:
-                raise ConflictError("请选择未发布、未归档的批次")
+                raise ConflictError("已归档版本不能调整需求", code="RELEASE_ARCHIVED")
             if current_release is not None and current_release.release_date == date:
                 raise ConflictError("该日期就是当前排期，请选择其他日期")
         releases = await self._all_releases()
-        self._assert_not_before_published(releases, date)
         occupant = next(
             (
                 item
@@ -569,14 +710,22 @@ class ReleaseService:
             ),
             None,
         )
-        if occupant is not None and _closed(occupant):
-            raise ConflictError("请选择未发布、未归档的批次")
+        if occupant is not None and occupant.archived_at is not None:
+            raise ConflictError("已归档版本不能调整需求", code="RELEASE_ARCHIVED")
+        if occupant is None:
+            self._assert_not_before_published(releases, date)
+        config = await self._numbering_row()
+        occ_label = (
+            self._display_name_for(occupant.name, occupant.release_date, enabled=bool(config.enabled))
+            if occupant is not None
+            else ""
+        )
         summary = (
-            f"将排到 {date} · {occupant.name}"
+            (f"将排到 {date} · {occ_label}" if occ_label and occ_label != date else f"将排到 {date}")
             if occupant is not None
             else f"将排到 {date}，并新建版本"
         )
-        name = occupant.name if occupant is not None else ""
+        name = occ_label if occupant is not None else ""
         changes: list[dict[str, str | None]] = []
         if occupant is None:
             draft = ReleaseModel(
@@ -587,11 +736,12 @@ class ReleaseService:
                 created_at=utcnow(),
                 updated_at=utcnow(),
             )
+            start = self._effective_start_version(config, releases)
             desired = self._desired_names(
-                [*releases, draft], (await self._numbering_row()).baseline
+                [*releases, draft], enabled=bool(config.enabled), start_version=start
             )
-            name = desired.get(draft.id, "")
-            changes = self._rename_changes(releases, desired)
+            name = desired.get(draft.id, date)
+            changes = self._rename_changes(releases, desired) if config.enabled else []
         token = await self._plan_token("schedule", requirement_id, date, [requirement_id])
         return {
             "summary": summary,
@@ -640,33 +790,59 @@ class ReleaseService:
         requirement_ids: list[uuid.UUID],
     ) -> dict[str, str | bool]:
         row, links = await self.get_release(release_id)
-        if _closed(row):
-            raise ConflictError("请选择未发布、未归档的批次")
         releases = await self._all_releases()
         if operation == "publish":
+            if _closed(row):
+                raise ConflictError("请选择未发布、未归档的批次")
             return await self._preview_publish(row, releases)
         if operation not in {"edit", "split"}:
             raise ConflictError("未知计划操作")
+        if operation == "edit" and _closed(row):
+            raise ConflictError("请选择未发布、未归档的批次")
+        if operation == "split" and row.archived_at is not None:
+            raise ConflictError("已归档版本不能调整需求", code="RELEASE_ARCHIVED")
         date = normalize_release_date(release_date)
-        self._assert_not_before_published(releases, date)
+        config = await self._numbering_row()
         if operation == "split":
             selected = list(dict.fromkeys(requirement_ids))
             if not selected or any(item not in links for item in selected):
                 raise ConflictError("请选择当前版本内需要调整排期的需求")
+            cancelled_selected = await self.session.scalar(
+                select(RequirementModel.id).where(
+                    RequirementModel.id.in_(selected),
+                    RequirementModel.cancelled_at.is_not(None),
+                )
+            )
+            if cancelled_selected is not None:
+                raise ConflictError("已取消的需求不能调整排期", code="REQUIREMENT_CANCELLED")
             if date is None:
                 raise ConflictError("请选择计划发布日期")
             occupant = next((item for item in releases if item.release_date == date), None)
             if occupant is not None and occupant.id == row.id:
                 raise ConflictError("请选择其他目标版本")
-            if occupant is not None and _closed(occupant):
-                raise ConflictError("请选择未发布、未归档的批次")
+            if occupant is not None and occupant.archived_at is not None:
+                raise ConflictError("已归档版本不能调整需求", code="RELEASE_ARCHIVED")
+            if occupant is None:
+                self._assert_not_before_published(releases, date)
+            occ_label = (
+                self._display_name_for(
+                    occupant.name, occupant.release_date, enabled=bool(config.enabled)
+                )
+                if occupant is not None
+                else ""
+            )
             summary = (
-                f"将 {len(selected)} 个需求移至 {date} · {occupant.name}"
+                (
+                    f"将 {len(selected)} 个需求移至 {date} · {occ_label}"
+                    if occ_label and occ_label != date
+                    else f"将 {len(selected)} 个需求移至 {date}"
+                )
                 if occupant is not None
                 else f"将 {len(selected)} 个需求移至 {date}，并新建版本"
             )
             merged = occupant is not None
         else:
+            self._assert_not_before_published(releases, date)
             occupant = next(
                 (
                     item
@@ -678,10 +854,21 @@ class ReleaseService:
             if occupant is not None and _closed(occupant):
                 raise ConflictError("请选择未发布、未归档的批次")
             if occupant is not None:
-                summary = f"将把本版本 {len(links)} 个需求并入 {date} · {occupant.name}，并删除 {row.name}"
+                occ_label = self._display_name_for(
+                    occupant.name, occupant.release_date, enabled=bool(config.enabled)
+                )
+                row_label = self._display_name_for(
+                    row.name, row.release_date, enabled=bool(config.enabled)
+                )
+                target_text = f"{date} · {occ_label}" if occ_label and occ_label != date else date
+                summary = f"将把本版本 {len(links)} 个需求并入 {target_text}，并删除 {row_label}"
                 merged = True
             elif date != row.release_date:
-                summary = f"发布日期改为 {date or '待定'}，版本号将按日期重算"
+                summary = (
+                    f"发布日期改为 {date or '待定'}，版本号将按日期重算"
+                    if config.enabled
+                    else f"发布日期改为 {date or '待定'}"
+                )
                 merged = False
             else:
                 summary = "将更新版本说明"
@@ -689,7 +876,7 @@ class ReleaseService:
         name = ""
         changes: list[dict[str, str | None]] = []
         if not merged:
-            baseline = (await self._numbering_row()).baseline
+            start = self._effective_start_version(config, releases)
             if operation == "split":
                 draft = ReleaseModel(
                     id=uuid.uuid4(),
@@ -699,18 +886,22 @@ class ReleaseService:
                     created_at=utcnow(),
                     updated_at=utcnow(),
                 )
-                desired = self._desired_names([*releases, draft], baseline)
-                name = desired.get(draft.id, "")
-                changes = self._rename_changes(releases, desired)
+                desired = self._desired_names(
+                    [*releases, draft], enabled=bool(config.enabled), start_version=start
+                )
+                name = desired.get(draft.id, date or "")
+                changes = self._rename_changes(releases, desired) if config.enabled else []
             elif date != row.release_date:
                 saved = row.release_date
                 row.release_date = date
                 try:
-                    desired = self._desired_names(releases, baseline)
+                    desired = self._desired_names(
+                        releases, enabled=bool(config.enabled), start_version=start
+                    )
                 finally:
                     row.release_date = saved
                 name = desired.get(row.id, row.name)
-                changes = self._rename_changes(releases, desired)
+                changes = self._rename_changes(releases, desired) if config.enabled else []
         token = await self._plan_token(operation, row.id, date, requirement_ids)
         return {
             "summary": summary,
@@ -725,13 +916,23 @@ class ReleaseService:
     ) -> dict[str, str | bool]:
         if not row.release_date:
             raise ConflictError("请先确定发布日期")
+        config = await self._numbering_row()
+        if not config.enabled:
+            token = await self._plan_token("publish", row.id, row.release_date, [])
+            return {
+                "summary": "确认发布并归档后，该版本将进入归档中心。",
+                "token": token,
+                "merged": False,
+                "name": row.release_date,
+                "changes": [],
+            }
         first = next(
             (item for item in releases if not _closed(item) and item.release_date),
             None,
         )
         if first is None or first.id != row.id:
             raise ConflictError("请按排期顺序确认发布，避免跳号")
-        changes = self._names_after_publish(releases, row, (await self._numbering_row()).baseline)
+        changes = self._names_after_publish(releases, row, config)
         summary = "编号永久保留，后续版本继续顺延。"
         summary += (
             " " + "；".join(f"{item['from_name']} → {item['to_name']}" for item in changes)
@@ -742,50 +943,18 @@ class ReleaseService:
         return {"summary": summary, "token": token, "merged": False, "name": row.name, "changes": changes}
 
     def _names_after_publish(
-        self, releases: list[ReleaseModel], published: ReleaseModel, baseline: str
+        self, releases: list[ReleaseModel], published: ReleaseModel, config: ReleaseNumberingModel
     ) -> list[dict[str, str | None]]:
-        latest = baseline
-        for item in releases:
-            if (item.id == published.id or _published(item)) and is_version_name(item.name):
-                latest = later_version(latest, item.name)
-        frozen = {
-            item.name
-            for item in releases
-            if item.id == published.id or _closed(item) or not self._managed_name(item.name)
-        }
-        ordered = sorted(
-            releases,
-            key=lambda item: (
-                item.release_date is None,
-                item.release_date or "",
-                item.created_at,
-                str(item.id),
-            ),
-        )
-        current = latest
-        chosen: set[str] = set()
-        changes: list[dict[str, str | None]] = []
-        for item in ordered:
-            if item.id == published.id or _closed(item) or not self._managed_name(item.name):
-                continue
-            if item.release_date:
-                current = next_version(current)
-                while current in frozen or current in chosen:
-                    current = next_version(current)
-                desired = current
-            else:
-                desired = f"待定批次 · {item.id}"
-            chosen.add(desired)
-            if item.name != desired:
-                changes.append(
-                    {
-                        "id": str(item.id),
-                        "release_date": item.release_date,
-                        "from_name": item.name,
-                        "to_name": desired,
-                    }
-                )
-        return changes
+        saved_pub = published.published_at
+        published.published_at = utcnow()
+        try:
+            start = self._effective_start_version(config, releases)
+            desired = self._desired_names(
+                releases, enabled=bool(config.enabled), start_version=start
+            )
+        finally:
+            published.published_at = saved_pub
+        return self._rename_changes(releases, desired)
 
     async def _require_plan_token(
         self,
@@ -812,10 +981,13 @@ class ReleaseService:
                 select(ReleaseRequirementModel.release_id, ReleaseRequirementModel.requirement_id)
             )
         ).all()
+        config = await self._numbering_row()
         payload = {
             "operation": operation,
             "release_id": str(release_id),
             "date": date,
+            "numbering_enabled": bool(config.enabled),
+            "start_version": self._effective_start_version(config, releases),
             "requirement_ids": sorted(str(item) for item in requirement_ids),
             "releases": [
                 [
@@ -879,53 +1051,34 @@ class ReleaseService:
                 )
             )
 
-    async def _renumber(self, releases: list[ReleaseModel], baseline: str) -> None:
-        releases = sorted(
-            releases,
-            key=lambda row: (
-                row.release_date is None,
-                row.release_date or "",
-                row.created_at,
-                str(row.id),
-            ),
+    async def _renumber(
+        self, releases: list[ReleaseModel], config: ReleaseNumberingModel
+    ) -> None:
+        start = self._effective_start_version(config, releases)
+        desired = self._desired_names(
+            releases, enabled=bool(config.enabled), start_version=start
         )
-        published = [row for row in releases if _published(row)]
-        latest = baseline
-        for row in published:
-            if is_version_name(row.name):
-                latest = later_version(latest, row.name)
-        frozen = {
-            row.name
+        planned = [
+            (row, desired[row.id])
             for row in releases
-            if _closed(row) or not self._managed_name(row.name)
-        }
-        current = latest
-        planned: list[tuple[ReleaseModel, str]] = []
-        chosen: set[str] = set()
-        for row in releases:
-            if _closed(row) or not self._managed_name(row.name):
-                continue
-            if row.release_date:
-                current = next_version(current)
-                while current in frozen or current in chosen:
-                    current = next_version(current)
-                desired = current
-            else:
-                desired = f"待定批次 · {row.id}"
-            chosen.add(desired)
-            if row.name != desired:
-                planned.append((row, desired))
+            if row.id in desired and row.name != desired[row.id]
+        ]
         for row, _desired in planned:
             row.name = f"pending:{uuid.uuid4()}"
         if planned:
             await self.session.flush()
-        for row, desired in planned:
-            row.name = desired
+        for row, target_name in planned:
+            row.name = target_name
         if planned:
             await self.session.flush()
 
     def _managed_name(self, name: str) -> bool:
-        return name.startswith("pending:") or name.startswith("待定批次") or is_version_name(name)
+        return (
+            name.startswith("pending:")
+            or name.startswith("待定批次")
+            or is_version_name(name)
+            or is_date_name(name)
+        )
 
 
 def _append_notes(existing: str, incoming: str) -> str:

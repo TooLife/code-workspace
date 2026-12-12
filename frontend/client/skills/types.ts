@@ -1,4 +1,9 @@
-import type { AiSettings, ChatActionProposal, ChatAgentStep } from "../runtime/index.ts";
+import type {
+  AiSettings,
+  ChatActionProposal,
+  ChatAgentStep,
+  FlightRecorder,
+} from "../runtime/index.ts";
 import type { ClientState } from "../state.ts";
 
 export type SkillMode = "isolated" | "inline";
@@ -50,6 +55,7 @@ export type SkillChatInvocation = {
   userMessage: string;
   mentions: Array<{ type: string; id: string; label: string }>;
   params?: Record<string, unknown>;
+  previousSkillReport?: string;
   ensureReleaseAudit?: (releaseId: string) => Promise<{
     runId: string;
     result: string;
@@ -57,8 +63,11 @@ export type SkillChatInvocation = {
     reused: boolean;
   }>;
   signal?: AbortSignal;
+  recorder?: FlightRecorder;
+  parentAgentId?: string;
   emitStep: SkillStepEmitter;
   emitProposal: (proposal: ChatActionProposal) => void;
+  onTextDelta?: (delta: string) => void;
 };
 
 export type SkillChatOutcome = {

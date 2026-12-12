@@ -11,6 +11,7 @@ from app.modules.releases.models import (
     PushPlanModel,
     PushPlanSettingsModel,
     ReleaseModel,
+    ReleaseNumberingModel,
     ReleaseRequirementModel,
 )
 from app.modules.releases.schemas import (
@@ -59,11 +60,16 @@ async def save_push_plan_settings(
 
 async def push_plan(session: AsyncSession, release_id: uuid.UUID) -> PushPlanResponse:
     release = await _release(session, release_id)
+    numbering = await session.get(ReleaseNumberingModel, 1)
+    numbering_enabled = True if numbering is None else bool(numbering.enabled)
+    version_name = (
+        release.name if numbering_enabled else (release.release_date or "待定批次")
+    )
     saved = await session.get(PushPlanModel, release_id)
     settings = await push_plan_settings(session)
     requirements = await _requirements(session, release_id)
     return PushPlanResponse(
-        version_name=release.name,
+        version_name=version_name,
         release_date=release.release_date,
         project_name=saved.project_name if saved else settings.project_name,
         version_type=saved.version_type if saved else settings.version_type,

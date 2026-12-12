@@ -147,10 +147,8 @@ test("需求页创建本地 Workspace 时在页面上显示进度", async () => 
     await screen.findByText("创建后自动关联当前需求。该需求已有 Workspace 时会再增加一个。"),
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "选择需求" })).toBeNull();
-  await waitFor(() => {
-    expect(screen.getByRole("checkbox", { name: "挂载 api" })).toHaveProperty("checked", true);
-    expect(screen.getByLabelText("目标分支")).toHaveProperty("value", "feature/pay");
-  });
+  fireEvent.click(await screen.findByRole("checkbox", { name: "挂载 api" }));
+  fireEvent.change(screen.getByLabelText("目标分支"), { target: { value: "feature/pay" } });
   const preview = screen.getByRole("region", { name: "已选择的仓库" });
   expect(preview.textContent).toContain("api");
   expect(preview.textContent).toContain("feature/pay");

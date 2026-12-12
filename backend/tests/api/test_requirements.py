@@ -22,36 +22,7 @@ async def test_create_requirement_and_list(client) -> None:
     assert page["total"] == 1
     assert page["page"] == 1
     assert page["items"][0]["id"] == body["id"]
-    repository = await client.post(
-        "/api/repositories",
-        json={"alias": "mapped", "remote_url": "https://example.com/mapped.git"},
-    )
-    mapped = await client.post(
-        "/api/requirements",
-        json={
-            "key": "PAY-MAP",
-            "title": "带仓库",
-            "repositories": [
-                {"repository_id": repository.json()["id"], "branch": "feature/pay"}
-            ],
-        },
-    )
-    assert mapped.status_code == 201
-    assert mapped.json()["repositories"] == [
-        {"repository_id": repository.json()["id"], "branch": "feature/pay", "mode": "worktree"}
-    ]
-    changed = await client.patch(
-        f"/api/requirements/{mapped.json()['id']}",
-        json={"repositories": [{"repository_id": repository.json()["id"], "branch": "main"}]},
-    )
-    assert changed.status_code == 200
-    assert changed.json()["repositories"][0]["branch"] == "main"
-    cleared = await client.patch(
-        f"/api/requirements/{mapped.json()['id']}",
-        json={"repositories": []},
-    )
-    assert cleared.status_code == 200
-    assert cleared.json()["repositories"] == []
+    assert "repositories" not in body
 
 
 @pytest.mark.asyncio
@@ -214,3 +185,42 @@ async def test_delete_requirement_clears_links_and_blocks_archived_release(clien
     blocked = await client.delete(f"/api/requirements/{archived_req_id}")
     assert blocked.status_code == 409
     assert blocked.json()["code"] == "ARCHIVED_READ_ONLY"
+
+
+@pytest.mark.asyncio
+async def test_update_requirement_content_and_acceptance_items(client) -> None:
+    created = await client.post(
+        "/api/requirements",
+        json={"key": "#91001", "title": "旧标题", "content_md": "旧正文"},
+    )
+    assert created.status_code == 201
+    req_id = created.json()["id"]
+    added = await client.post(
+        f"/api/requirements/{req_id}/acceptance-items",
+        json={"content": "初始验收项"},
+    )
+    assert added.status_code == 200
+
+    updated = await client.patch(
+        f"/api/requirements/{req_id}",
+        json={
+            "title": "新标题",
+            "content_md": "## 新正文\n- 详情",
+            "acceptance_items": ["初始验收项", "新增验收项二", "   "],
+        },
+    )
+    assert updated.status_code == 200
+    body = updated.json()
+    assert body["title"] == "新标题"
+    assert body["content_md"] == "## 新正文\n- 详情"
+    assert [item["content"] for item in body["acceptance_items"]] == [
+        "初始验收项",
+        "新增验收项二",
+    ]
+
+    cleared = await client.patch(
+        f"/api/requirements/{req_id}",
+        json={"acceptance_items": []},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["acceptance_items"] == []

@@ -43,6 +43,7 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
   const builtIns = loadSkillRegistry();
   assert.deepEqual([...builtIns.keys()].sort(), [
     "branch-review",
+    "code-search",
     "push-plan",
     "repo-summary",
     "staging-review",
@@ -78,7 +79,7 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
   }
 });
 
-test("GET /local/skills 返回 4 个内置 Skill，且通过 /push-plan 显式直调生成保存推送计划确认卡片并可确认落库", async () => {
+test("GET /local/skills 返回 5 个内置 Skill，且通过 /push-plan 显式直调生成保存推送计划确认卡片并可确认落库", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-skill-push-"));
   let savedCard: Record<string, unknown> | null = null;
   const savedPushPlanBodies: Array<Record<string, unknown>> = [];
@@ -206,7 +207,7 @@ test("GET /local/skills 返回 4 个内置 Skill，且通过 /push-plan 显式�
     const listRes = await fetch(`${address}/local/skills`);
     assert.equal(listRes.status, 200);
     const listBody = (await listRes.json()) as { items: Array<{ id: string }> };
-    assert.equal(listBody.items.length, 4);
+    assert.equal(listBody.items.length, 5);
 
     const detailRes = await fetch(`${address}/local/skills/staging-review`);
     assert.equal(detailRes.status, 200);
@@ -588,6 +589,141 @@ test("通过 /repo-summary 显式直调可分析非 Java 前端仓库并确认�
     assert.equal(persisted.role, "frontend");
     assert.equal(persisted.structure.kind, "frontend");
     assert.ok(persisted.techStack.items.includes("Element Plus"));
+  } finally {
+    await app.close();
+    await backend.close();
+    await llm.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("回归：磁盘存在未注册 handler 的 isolated Skill 时，Prompt 索引与 run_skill 枚举保持一致不发生脑裂", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-skill-sync-"));
+  const orphanDir = path.join(home, "skills", "orphan-isolated");
+  const inlineDir = path.join(home, "skills", "my-inline-guide");
+  fs.mkdirSync(orphanDir, { recursive: true });
+  fs.mkdirSync(inlineDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(orphanDir, "SKILL.md"),
+    [
+      "---",
+      "id: orphan-isolated",
+      "name: 未加载执行器的隔离技能",
+      "description: 模拟进程未重启时新落盘但无 handler 的 isolated Skill。",
+      "mode: isolated",
+      "targetEntity: none",
+      "---",
+      "隔离技能正文。",
+    ].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(inlineDir, "SKILL.md"),
+    [
+      "---",
+      "id: my-inline-guide",
+      "name: 自定义内联规范",
+      "description: 内联技能无需内置 handler，应正常出现在索引中。",
+      "mode: inline",
+      "targetEntity: none",
+      "---",
+      "内联技能正文。",
+    ].join("\n"),
+  );
+
+  let capturedSystem = "";
+  let capturedRunSkillEnum: string[] = [];
+
+  const backend = await startHttpServer((req, body, res) => {
+    const url = req.url || "";
+    const json = (status: number, data: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === "GET" && url === "/api/chats/s-sync") {
+      return json(200, { id: "s-sync", title: "新对话", messages: [] });
+    }
+    if (req.method === "PATCH" && url === "/api/chats/s-sync") {
+      return json(200, { id: "s-sync", title: "测试" });
+    }
+    if (req.method === "POST" && url === "/api/chats/s-sync/messages") {
+      return json(201, { id: "m-sync", ...JSON.parse(body), action_cards: [] });
+    }
+    return json(200, { items: [], total: 0, page: 1, page_size: 100 });
+  });
+
+  const llm = await startHttpServer((_req, body, res) => {
+    const reqObj = JSON.parse(body) as {
+      messages?: Array<{ role: string; content: string }>;
+      tools?: Array<{
+        function?: {
+          name?: string;
+          parameters?: { properties?: { skill_id?: { enum?: string[] } } };
+        };
+      }>;
+    };
+    capturedSystem = reqObj.messages?.find((m) => m.role === "system")?.content || "";
+    const runSkillTool = reqObj.tools?.find((t) => t.function?.name === "run_skill");
+    capturedRunSkillEnum = runSkillTool?.function?.parameters?.properties?.skill_id?.enum ?? [];
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        choices: [{ message: { content: "好的，已核对。" } }],
+        usage: { prompt_tokens: 100, completion_tokens: 10 },
+      }),
+    );
+  });
+
+  writeState(
+    {
+      root: home,
+      git: "git",
+      tools: {},
+      repositoryPaths: {},
+      mounts: {},
+      ai: { baseUrl: llm.origin, model: "mock-model", apiKey: "sk-test" },
+    },
+    home,
+  );
+  const app = await buildClient({ apiOrigin: backend.origin, home });
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+  try {
+    const turnRes = await fetch(`${address}/local/agent/sessions/s-sync/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "帮我看看有哪些可用能力" }),
+    });
+    assert.equal(turnRes.status, 200);
+    await turnRes.text();
+
+    assert.ok(capturedRunSkillEnum.includes("code-search"), "run_skill 枚举应包含 code-search");
+    assert.equal(
+      capturedRunSkillEnum.includes("orphan-isolated"),
+      false,
+      "run_skill 枚举不得包含无 handler 的 isolated Skill",
+    );
+    assert.equal(
+      capturedSystem.includes("/orphan-isolated"),
+      false,
+      "System Prompt 索引不得暴露当前进程无法通过 run_skill 执行的 isolated Skill",
+    );
+    assert.equal(
+      capturedSystem.includes("/my-inline-guide"),
+      true,
+      "inline Skill 不依赖内置 handler，应正常出现在 System Prompt 索引中",
+    );
+
+    const listRes = await fetch(`${address}/local/skills`);
+    const listBody = (await listRes.json()) as { items: Array<{ id: string }> };
+    assert.equal(
+      listBody.items.some((item) => item.id === "orphan-isolated"),
+      false,
+      "/local/skills 应过滤无 handler 的 isolated Skill，防止前端点击后报错",
+    );
+    assert.equal(
+      listBody.items.some((item) => item.id === "my-inline-guide"),
+      true,
+      "/local/skills 应保留自定义 inline Skill",
+    );
   } finally {
     await app.close();
     await backend.close();

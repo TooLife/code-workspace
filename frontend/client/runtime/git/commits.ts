@@ -224,7 +224,7 @@ export async function readWorkspaceCommits(mount: Mount, offset = 0, refresh = f
     branch: "",
     baseRef: "origin/" + (compareBranch || "production"),
   };
-  if (!compareBranch) return { ...empty, unavailable: "仓库 Commit 对比分支配置无效" };
+  if (!compareBranch) return { ...empty, unavailable: "仓库基线分支配置无效" };
   if (!mount.folder_path || !fs.existsSync(mount.folder_path))
     return { ...empty, unavailable: "挂载路径不存在" };
   try {
@@ -262,7 +262,7 @@ function prepareBareCache(dir: string, remoteUrl: string) {
   });
 }
 
-/** 虚拟 Workspace 没有本机检出。按远程地址把个人分支和对比分支取到独立缓存后比较。 */
+/** 虚拟 Workspace 没有本机检出。按远程地址把个人分支和基线分支取到独立缓存后比较。 */
 export async function readRemoteBranchCommits(
   cacheRoot: string,
   remoteUrl: string,
@@ -280,7 +280,7 @@ export async function readRemoteBranchCommits(
     branch: branch || "",
     baseRef: "origin/" + (compareBranch || "production"),
   };
-  if (!compareBranch || !branch) return { ...empty, unavailable: "仓库分支或对比分支无效" };
+  if (!compareBranch || !branch) return { ...empty, unavailable: "仓库分支或基线分支无效" };
   if (!remoteUrl || /[\s\x00]/.test(remoteUrl) || remoteUrl.length > 500)
     return { ...empty, unavailable: "仓库没有远程地址，无法在未挂载时拉取提交" };
   const dir = path.join(

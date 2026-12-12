@@ -345,18 +345,6 @@ function RequirementLocalCreate({
           ),
     );
     setDescription((value) => (value.trim() ? value : requirement.title));
-    const next = (requirement.repositories ?? []).map((mapping) => {
-      const repository = repositories.data?.items.find((row) => row.id === mapping.repository_id);
-      return {
-        repositoryId: mapping.repository_id,
-        branch: mapping.branch || "",
-        fromRef: repository?.commit_compare_branch || "",
-        mode: mapping.mode === "checkout" ? ("checkout" as const) : ("worktree" as const),
-        subpath: repository?.subpath || "",
-      };
-    });
-    setDrafts(next);
-    setActiveId(next[0]?.repositoryId || "");
   }, [
     requirementId,
     requirements.data,

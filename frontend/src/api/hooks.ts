@@ -7,6 +7,7 @@ import type {
   PushPlanSettings,
   Release,
   Repository,
+  RepositoryGroup,
   VersionNumbering,
   Requirement,
   Review,
@@ -41,16 +42,7 @@ export function useRequirements(pageSize?: number, includeArchived = false) {
 export function useCreateRequirement() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: {
-      key?: string;
-      title: string;
-      content_md?: string;
-      repositories?: Array<{
-        repository_id: string;
-        branch: string;
-        mode: "worktree" | "checkout";
-      }>;
-    }) =>
+    mutationFn: (body: { key?: string; title: string; content_md?: string }) =>
       apiFetch<Requirement>("/api/requirements", { method: "POST", body: JSON.stringify(body) }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["requirements"] });
@@ -68,38 +60,15 @@ export function useNextDraftKey(enabled = true) {
   });
 }
 
-export function useImportRequirements() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (body: {
-      rows: Array<{ key: string; title: string }>;
-      update_existing: boolean;
-      release_id?: string;
-    }) =>
-      apiFetch<{ created: number; updated: number; skipped: number }>("/api/requirements/import", {
-        method: "POST",
-        body: JSON.stringify(body),
-      }),
-    onSuccess: () => {
-      client.invalidateQueries({ queryKey: ["requirements"] });
-      client.invalidateQueries({ queryKey: ["releases"] });
-      client.invalidateQueries({ queryKey: ["next-draft-key"] });
-    },
-  });
-}
-
 export function useUpdateRequirement() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (body: {
       id: string;
       title?: string;
+      content_md?: string;
       key?: string;
-      repositories?: Array<{
-        repository_id: string;
-        branch: string;
-        mode: "worktree" | "checkout";
-      }>;
+      acceptance_items?: string[];
     }) => {
       const { id, ...patch } = body;
       return apiFetch<Requirement>(`/api/requirements/${id}`, {
@@ -205,10 +174,10 @@ export function useVersionNumbering(enabled = true) {
 export function useSaveVersionBaseline() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (baseline: string) =>
+    mutationFn: (body: string | { enabled?: boolean; start_version?: string; baseline?: string }) =>
       apiFetch<VersionNumbering>("/api/settings/version-numbering", {
         method: "PUT",
-        body: JSON.stringify({ baseline }),
+        body: JSON.stringify(typeof body === "string" ? { baseline: body } : body),
       }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["version-numbering"] });
@@ -366,6 +335,7 @@ export function useUpdateRepository() {
   return useMutation({
     mutationFn: (body: {
       id: string;
+      alias?: string;
       remote_url?: string | null;
       subpath?: string;
       commit_compare_branch?: string;
@@ -379,7 +349,10 @@ export function useUpdateRepository() {
         body: JSON.stringify(patch),
       });
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["repositories"] }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["repositories"] });
+      client.invalidateQueries({ queryKey: ["local-folders"] });
+    },
   });
 }
 
@@ -403,6 +376,69 @@ export function useRepositories(pageSize?: number) {
         ? fetchAllPages<Repository>("/api/repositories", pageSize)
         : apiFetch<Page<Repository>>("/api/repositories"),
     staleTime: 15_000,
+  });
+}
+
+export function useRepositoryGroups() {
+  return useQuery({
+    queryKey: ["repository-groups"],
+    queryFn: () => apiFetch<{ items: RepositoryGroup[]; total: number }>("/api/repository-groups"),
+    staleTime: 15_000,
+  });
+}
+
+export function useCreateRepositoryGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      name: string;
+      description?: string;
+      sort_order?: number;
+      members: Array<{ repository_id: string; is_primary: boolean; sort_order?: number }>;
+    }) =>
+      apiFetch<RepositoryGroup>("/api/repository-groups", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["repository-groups"] });
+      client.invalidateQueries({ queryKey: ["repositories"] });
+    },
+  });
+}
+
+export function useUpdateRepositoryGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      id: string;
+      name?: string;
+      description?: string;
+      sort_order?: number;
+      members?: Array<{ repository_id: string; is_primary: boolean; sort_order?: number }>;
+    }) => {
+      const { id, ...patch } = body;
+      return apiFetch<RepositoryGroup>(`/api/repository-groups/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+    },
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["repository-groups"] });
+      client.invalidateQueries({ queryKey: ["repositories"] });
+    },
+  });
+}
+
+export function useDeleteRepositoryGroup() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<void>(`/api/repository-groups/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["repository-groups"] });
+      client.invalidateQueries({ queryKey: ["repositories"] });
+    },
   });
 }
 

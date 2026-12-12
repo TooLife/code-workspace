@@ -6,11 +6,14 @@ import path from "node:path";
 import { openPlatformUri } from "../platform/uri.ts";
 import {
   appBundleBinary,
+  commandOnPath,
   launchAntigravity,
   launchIntelliJIdea,
+  macApplication,
   macBundleBinary,
 } from "./commands.ts";
 import { resolveCursorAgent } from "./cursor-agent.ts";
+import { resolveGrokCli } from "./grok-cli.ts";
 import { spawnIdeCommand } from "./process.ts";
 import {
   launchWindowsCli,
@@ -36,6 +39,7 @@ export function launchIde(
     return Promise.reject(new Error("仓库目录不存在"));
   const workingDirectory = targetKind === "directory" ? workspaceFile : path.dirname(workspaceFile);
   const cliCommands: Partial<Record<Ide, string>> = {
+    "grok-cli": "grok",
     "codex-cli": "codex",
     "cursor-cli": "cursor-agent",
     "opencode-cli": "opencode",
@@ -49,7 +53,9 @@ export function launchIde(
     const command =
       ide === "cursor-cli"
         ? resolveCursorAgent(configuredCommand)
-        : configuredCommand || cliCommands[ide]!;
+        : ide === "grok-cli"
+          ? resolveGrokCli(configuredCommand)
+          : configuredCommand || cliCommands[ide]!;
     const quote = (value: string) => "'" + value.replace(/'/g, "'\"'\"'") + "'";
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-launch-"));
     const script = path.join(directory, ide + ".command");
@@ -144,41 +150,74 @@ export function launchIde(
   if (ide === "idea") return launchIntelliJIdea(workingDirectory, configuredCommand);
   if (ide === "antigravity") return launchAntigravity(workingDirectory, configuredCommand);
   const cursorLike = ide === "cursor" || ide === "cursor-agent";
+  const grokBuild = ide === "grok-build";
   let command =
     configuredCommand ||
     (ide === "codex"
       ? process.env.CWM_CODEX_PATH
-      : cursorLike
-        ? process.env.CWM_CURSOR_PATH
-        : process.env.CWM_VSCODE_PATH) ||
+      : grokBuild
+        ? process.env.CWM_GROK_BUILD_PATH
+        : cursorLike
+          ? process.env.CWM_CURSOR_PATH
+          : process.env.CWM_VSCODE_PATH) ||
     "";
   const bundleBinary = cursorLike ? "cursor" : "code";
-  if (command) command = appBundleBinary(command, bundleBinary) || command;
+  if (command) {
+    command = grokBuild
+      ? appBundleBinary(command, "grok-build") ||
+        appBundleBinary(command, "cursor") ||
+        appBundleBinary(command, "code") ||
+        command
+      : appBundleBinary(command, bundleBinary) || command;
+  }
   if (!command && ide !== "codex" && process.platform === "darwin") {
-    command = macBundleBinary(cursorLike ? "Cursor.app" : "Visual Studio Code.app", bundleBinary);
+    command = grokBuild
+      ? commandOnPath("grok-build") ||
+        macBundleBinary("Grok Build.app", "grok-build") ||
+        macBundleBinary("Cursor.app", "grok-build") ||
+        macApplication("Grok Build.app")
+      : macBundleBinary(cursorLike ? "Cursor.app" : "Visual Studio Code.app", bundleBinary);
   }
   if (
     !command &&
     process.platform === "win32" &&
-    (cursorLike || ide === "vscode" || ide === "codex")
+    (cursorLike || grokBuild || ide === "vscode" || ide === "codex")
   ) {
     command =
-      ide === "codex" ? windowsCodexExecutable() : windowsCliShim(cursorLike ? "cursor" : "vscode");
+      ide === "codex"
+        ? windowsCodexExecutable()
+        : grokBuild
+          ? windowsCliShim("grok-build") || commandOnPath("grok-build")
+          : windowsCliShim(cursorLike ? "cursor" : "vscode") ||
+            commandOnPath(cursorLike ? "cursor" : "code");
     if (!command)
       return Promise.reject(
         new Error(
           "未找到 " +
-            (ide === "codex" ? "Codex" : cursorLike ? "Cursor" : "VS Code") +
+            (ide === "codex"
+              ? "Codex"
+              : grokBuild
+                ? "Grok Build"
+                : cursorLike
+                  ? "Cursor"
+                  : "VS Code") +
             "。请安装，或在设置中填写启动命令的完整路径",
         ),
       );
   }
-  command ||= ide === "codex" ? "codex" : cursorLike ? "cursor" : "code";
+  command ||= ide === "codex" ? "codex" : grokBuild ? "grok-build" : cursorLike ? "cursor" : "code";
+  if (process.platform === "darwin" && command.endsWith(".app")) {
+    const openArgs =
+      ide === "cursor-agent" || ide === "grok-build"
+        ? ["-a", command, "--args", "--classic", workingDirectory]
+        : ["-a", command, workingDirectory];
+    return spawnIdeCommand("/usr/bin/open", openArgs, grokBuild ? "Grok Build" : ide);
+  }
   const args =
     ide === "codex"
       ? ["app", workingDirectory]
-      : ide === "cursor-agent"
-        ? [workingDirectory]
+      : ide === "cursor-agent" || ide === "grok-build"
+        ? ["--classic", workingDirectory]
         : ["--new-window", workspaceFile];
   if (process.platform === "win32") return spawnIdeCommand(command, args, ide);
   return new Promise((resolve, reject) => {

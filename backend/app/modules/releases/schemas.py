@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -43,14 +44,38 @@ class CreateReleaseRequest(BaseModel):
         return stripped
 
 
+class VersionNumberingItemPreview(BaseModel):
+    id: uuid.UUID
+    release_date: str | None
+    current_name: str
+    next_name: str
+    status: Literal["archived", "published", "planned", "undated"]
+    frozen: bool
+    changed: bool
+
+
 class VersionNumberingResponse(BaseModel):
+    enabled: bool
     baseline: str
+    start_version: str
     latest: str
     published_count: int
+    items: list[VersionNumberingItemPreview] = Field(default_factory=list)
+
+
+class VersionNumberingPreviewResponse(BaseModel):
+    enabled: bool
+    start_version: str
+    summary: str
+    token: str
+    merged: bool = False
+    items: list[VersionNumberingItemPreview] = Field(default_factory=list)
 
 
 class UpdateVersionBaselineRequest(BaseModel):
-    baseline: str = Field(min_length=1, max_length=32)
+    enabled: bool | None = None
+    start_version: str | None = Field(default=None, min_length=1, max_length=32)
+    baseline: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class PushPlanSettingsResponse(BaseModel):

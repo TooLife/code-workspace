@@ -179,3 +179,199 @@ async def test_chat_action_cards_accept_delete_intents(client):
     assert kinds == ["thinking", "tool", "mcp"]
     assert trace_msg.json()["steps"][2]["server_name"] == "erp-mysql-test"
     assert trace_msg.json()["steps"][2]["tool_name"] == "get_schema_info"
+
+
+@pytest.mark.anyio
+async def test_chat_action_cards_accept_update_intents(client):
+    created = await client.post("/api/chats", json={"title": "更新操作卡片"})
+    session_id = created.json()["id"]
+    msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已整理更新确认卡片。",
+            "action_cards": [
+                {
+                    "intent": "update_requirement",
+                    "title": "更新需求 #41001",
+                    "payload": {"requirement_id": "req-1", "title": "新标题"},
+                    "preview": {"changes": [{"field": "title", "label": "需求标题"}]},
+                },
+                {
+                    "intent": "update_workspace",
+                    "title": "更新 Workspace：ws-demo",
+                    "payload": {"workspace_id": "ws-1", "slug": "ws-demo", "sync_local": True},
+                    "preview": {"mounted_here": True},
+                },
+                {
+                    "intent": "update_release",
+                    "title": "更新版本 V1.9.25",
+                    "payload": {"release_id": "rel-1", "release_date": "2026-12-24"},
+                    "preview": {"merged": False},
+                },
+                {
+                    "intent": "update_repository",
+                    "title": "更新仓库：orders-ms",
+                    "payload": {"repository_id": "repo-1", "commit_compare_branch": "main"},
+                    "preview": {"alias": "orders-ms"},
+                },
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    intents = [card["intent"] for card in msg.json()["action_cards"]]
+    assert intents == [
+        "update_requirement",
+        "update_workspace",
+        "update_release",
+        "update_repository",
+    ]
+
+
+@pytest.mark.anyio
+async def test_chat_action_cards_accept_task_plan_intent(client):
+    created = await client.post("/api/chats", json={"title": "多步任务计划"})
+    session_id = created.json()["id"]
+    msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已为你编排多步任务执行计划。",
+            "action_cards": [
+                {
+                    "intent": "task_plan",
+                    "title": "创建需求 D-022 并生成本地 Workspace",
+                    "payload": {
+                        "summary": "1. 创建需求 D-022 → 2. 生成本地 Workspace 并挂载",
+                        "tasks": [
+                            {
+                                "id": "t1",
+                                "intent": "create_requirement",
+                                "title": "创建需求 D-022",
+                                "depends_on": [],
+                                "status": "pending",
+                                "payload": {"key": "D-022", "title": "零售限价策略调整"},
+                                "preview": {},
+                                "result": {},
+                                "error_message": "",
+                            },
+                            {
+                                "id": "t2",
+                                "intent": "create_workspace",
+                                "title": "生成本地 Workspace 并挂载：requirement-d-022",
+                                "depends_on": ["t1"],
+                                "status": "pending",
+                                "payload": {
+                                    "slug": "requirement-d-022",
+                                    "kind": "local",
+                                    "requirement_ref": "$task:t1",
+                                },
+                                "preview": {},
+                                "result": {},
+                                "error_message": "",
+                            },
+                        ],
+                    },
+                    "preview": {"task_count": 2, "has_local_step": True},
+                }
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    card = msg.json()["action_cards"][0]
+    assert card["intent"] == "task_plan"
+    assert len(card["payload"]["tasks"]) == 2
+
+    patched = await client.patch(
+        f"/api/chats/actions/{card['id']}",
+        json={
+            "status": "succeeded",
+            "result": {
+                "completed_count": 2,
+                "total_count": 2,
+                "links": [
+                    {"href": "/requirements/req-1", "label": "查看需求 D-022"},
+                    {"href": "/workspaces/ws-1", "label": "查看 Workspace requirement-d-022"},
+                ],
+            },
+        },
+    )
+    assert patched.status_code == 200
+    assert patched.json()["status"] == "succeeded"
+    assert patched.json()["result"]["completed_count"] == 2
+
+
+async def test_chat_action_cards_support_workflow_intents(client):
+    created = await client.post("/api/chats", json={"title": "L3 工作流闭环验证"})
+    assert created.status_code == 201
+    sid = created.json()["id"]
+
+    msg = await client.post(
+        f"/api/chats/{sid}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已整理 4 张关键动作确认卡片。",
+            "action_cards": [
+                {
+                    "intent": "open_workspace_tool",
+                    "title": "用 Cursor Agent 打开 requirement-d-023",
+                    "payload": {
+                        "workspace_id": "ws-1",
+                        "workspace_slug": "requirement-d-023",
+                        "ide": "cursor-agent",
+                    },
+                    "preview": {"directory": "/tmp/ws/cw-requirement-d-023"},
+                },
+                {
+                    "intent": "archive_release",
+                    "title": "归档版本 V1.9.25",
+                    "payload": {"release_id": "rel-1", "release_name": "V1.9.25"},
+                    "preview": {"requirement_count": 3, "workspace_count": 2},
+                },
+                {
+                    "intent": "send_notification",
+                    "title": "发送 V1.9.25 版本审查通知",
+                    "payload": {
+                        "kind": "review",
+                        "release_id": "rel-1",
+                        "release_name": "V1.9.25",
+                        "token": "tok-1",
+                        "confirm_stale": False,
+                        "confirm_repeat": False,
+                    },
+                    "preview": {"platform": "wecom", "stale": True, "already_sent": False},
+                },
+                {
+                    "intent": "manage_repository_group",
+                    "title": "创建仓库分组：ERP价格模块",
+                    "payload": {
+                        "action": "create",
+                        "name": "ERP价格模块",
+                        "members": [
+                            {
+                                "repository_id": "repo-1",
+                                "alias": "ms-price",
+                                "is_primary": True,
+                            }
+                        ],
+                    },
+                    "preview": {"member_aliases": ["ms-price"]},
+                },
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    saved_cards = msg.json()["action_cards"]
+    assert [card["intent"] for card in saved_cards] == [
+        "open_workspace_tool",
+        "archive_release",
+        "send_notification",
+        "manage_repository_group",
+    ]
+
+    detail = await client.get(f"/api/chats/{sid}")
+    assert detail.status_code == 200
+    reloaded_cards = detail.json()["messages"][0]["action_cards"]
+    assert len(reloaded_cards) == 4
+    assert reloaded_cards[2]["preview"]["stale"] is True
+    assert reloaded_cards[3]["payload"]["name"] == "ERP价格模块"

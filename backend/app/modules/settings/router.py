@@ -7,10 +7,10 @@ from app.core.exceptions import LocalExecutionRequired
 from app.modules.archive.guard import reject_archived_mutation
 from app.modules.releases.push_plan import push_plan_settings, save_push_plan_settings
 from app.modules.releases.schemas import (
-    PlanPreviewResponse,
     PushPlanSettingsResponse,
     UpdatePushPlanSettingsRequest,
     UpdateVersionBaselineRequest,
+    VersionNumberingPreviewResponse,
     VersionNumberingResponse,
 )
 from app.modules.releases.service import ReleaseService
@@ -28,12 +28,18 @@ async def version_numbering(
     return await service.numbering()
 
 
-@router.get("/settings/version-numbering/preview", response_model=PlanPreviewResponse)
+@router.get("/settings/version-numbering/preview", response_model=VersionNumberingPreviewResponse)
 async def preview_version_baseline(
-    baseline: str,
+    enabled: bool | None = None,
+    start_version: str | None = None,
+    baseline: str | None = None,
     service: ReleaseService = Depends(release_service),
-) -> PlanPreviewResponse:
-    return PlanPreviewResponse.model_validate(await service.preview_baseline(baseline))
+) -> VersionNumberingPreviewResponse:
+    return await service.preview_numbering(
+        enabled=enabled,
+        start_version=start_version,
+        baseline=baseline,
+    )
 
 
 @router.put("/settings/version-numbering", response_model=VersionNumberingResponse)
@@ -41,7 +47,11 @@ async def update_version_baseline(
     body: UpdateVersionBaselineRequest,
     service: ReleaseService = Depends(release_service),
 ) -> VersionNumberingResponse:
-    return await service.set_baseline(body.baseline)
+    return await service.update_numbering(
+        enabled=body.enabled,
+        start_version=body.start_version,
+        baseline=body.baseline,
+    )
 
 
 @router.get("/settings/push-plan", response_model=PushPlanSettingsResponse)

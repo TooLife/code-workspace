@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { RepoCatalogEntry, WorkspaceRepoMount } from "../../runtime/index.ts";
 import type { SkillChatInvocation } from "../types.ts";
 
 export type ReleaseSummaryDto = {
@@ -132,4 +135,232 @@ export async function resolveTargetRepository(
   if (byMentionText) return { repository: byMentionText, candidates: repos };
 
   return { repository: null, candidates: repos };
+}
+
+type WorkspaceApiDto = {
+  id: string;
+  slug: string;
+  requirement_id?: string | null;
+  archived_at?: string | null;
+  repositories?: Array<{ repository_id: string; branch?: string }>;
+};
+
+type RequirementApiDto = {
+  id: string;
+  key: string;
+  title: string;
+  cancelled_at?: string | null;
+};
+
+export type ResolvedCodeSearchScope = {
+  scopeMode: "workspace" | "explicit" | "all";
+  repositories: RepoCatalogEntry[];
+  workspaceMounts: WorkspaceRepoMount[];
+  workspaceNames: string[];
+  requirementKeys?: string[];
+  missingRequestedAliases: string[];
+};
+
+function mountFolderPath(directory: string, repositoryId: string, alias: string): string {
+  if (directory && fs.existsSync(path.join(directory, repositoryId))) {
+    return path.join(directory, repositoryId);
+  }
+  return path.join(directory, alias);
+}
+
+function parseExplicitRepoParams(params?: Record<string, unknown>): string[] {
+  if (!params) return [];
+  const raw: string[] = [];
+  if (Array.isArray(params.repositories)) {
+    for (const item of params.repositories) {
+      const value = String(item || "").trim();
+      if (value) raw.push(value);
+    }
+  } else if (typeof params.repositories === "string") {
+    for (const item of params.repositories.split(/[,，、\s]+/)) {
+      const value = item.trim();
+      if (value) raw.push(value);
+    }
+  }
+  for (const key of ["repository", "repository_id", "alias"] as const) {
+    const value = typeof params[key] === "string" ? String(params[key]).trim() : "";
+    if (value) raw.push(value);
+  }
+  return [...new Set(raw)];
+}
+
+/**
+ * Resolves the per-turn repository scope for `/code-search`.
+ * Always resets scope per turn: uses explicit `@workspace` / `@repository` mentions or explicit
+ * `params.repositories` if provided; otherwise searches all registered repositories without
+ * inheriting previous turns' repository sets.
+ */
+export async function resolveCodeSearchScope(
+  ctx: SkillChatInvocation,
+): Promise<ResolvedCodeSearchScope> {
+  const catalog = await fetchAllSkillPages<RepositorySummaryDto>(
+    ctx.apiOrigin,
+    "/api/repositories",
+  );
+  const repoById = new Map(catalog.map((repo) => [repo.id, repo]));
+  const repoByLowerAlias = new Map(catalog.map((repo) => [repo.alias.toLowerCase(), repo]));
+  const toCatalogEntry = (repo: RepositorySummaryDto): RepoCatalogEntry => ({
+    id: repo.id,
+    alias: repo.alias,
+    remoteUrl: repo.remote_url,
+    subpath: repo.subpath || "",
+    commitCompareBranch: repo.commit_compare_branch || "production",
+    aiSummaryJson: repo.ai_summary_json || "",
+  });
+
+  const wsMentions = ctx.mentions.filter((item) => item.type === "workspace");
+  const reqMentions = ctx.mentions.filter((item) => item.type === "requirement");
+  const repoMentions = ctx.mentions.filter((item) => item.type === "repository");
+  const paramRepos = parseExplicitRepoParams(ctx.params);
+  const paramWorkspace =
+    typeof ctx.params?.workspace === "string" ? ctx.params.workspace.trim() : "";
+  const paramRequirement =
+    typeof ctx.params?.requirement === "string" ? ctx.params.requirement.trim() : "";
+
+  const selectedIds = new Set<string>();
+  const workspaceMounts: WorkspaceRepoMount[] = [];
+  const workspaceNames: string[] = [];
+  const requirementKeys: string[] = [];
+  const missingRequestedAliases: string[] = [];
+
+  const needWorkspaceLookup =
+    wsMentions.length > 0 ||
+    reqMentions.length > 0 ||
+    Boolean(paramWorkspace) ||
+    Boolean(paramRequirement);
+
+  if (needWorkspaceLookup) {
+    const state = ctx.loadState();
+    const [allWorkspaces, allRequirements] = await Promise.all([
+      fetchAllSkillPages<WorkspaceApiDto>(ctx.apiOrigin, "/api/workspaces?include_archived=true"),
+      reqMentions.length > 0 || paramRequirement
+        ? fetchAllSkillPages<RequirementApiDto>(
+            ctx.apiOrigin,
+            "/api/requirements?include_archived=true",
+          )
+        : Promise.resolve([] as RequirementApiDto[]),
+    ]);
+    const matchedWsMap = new Map<string, WorkspaceApiDto>();
+    const addWorkspace = (ws: WorkspaceApiDto | undefined) => {
+      if (ws && !ws.archived_at) matchedWsMap.set(ws.id, ws);
+    };
+
+    for (const mention of wsMentions) {
+      addWorkspace(
+        allWorkspaces.find((item) => item.id === mention.id) ||
+          allWorkspaces.find((item) => item.slug.toLowerCase() === mention.label.toLowerCase()),
+      );
+    }
+    if (paramWorkspace) {
+      const lower = paramWorkspace.toLowerCase();
+      addWorkspace(
+        allWorkspaces.find(
+          (item) => item.id.toLowerCase() === lower || item.slug.toLowerCase() === lower,
+        ),
+      );
+    }
+
+    const matchedReqIds = new Set<string>();
+    for (const mention of reqMentions) {
+      const req =
+        allRequirements.find((item) => item.id === mention.id) ||
+        allRequirements.find(
+          (item) =>
+            mention.label.toLowerCase().startsWith(item.key.toLowerCase()) ||
+            item.key.toLowerCase() === mention.label.toLowerCase(),
+        );
+      if (req) {
+        matchedReqIds.add(req.id);
+        requirementKeys.push(req.key);
+      }
+    }
+    if (paramRequirement) {
+      const lower = paramRequirement.toLowerCase();
+      const req = allRequirements.find(
+        (item) => item.id.toLowerCase() === lower || item.key.toLowerCase() === lower,
+      );
+      if (req) {
+        matchedReqIds.add(req.id);
+        requirementKeys.push(req.key);
+      }
+    }
+    if (matchedReqIds.size > 0) {
+      for (const ws of allWorkspaces) {
+        if (ws.requirement_id && matchedReqIds.has(ws.requirement_id)) {
+          addWorkspace(ws);
+        }
+      }
+    }
+
+    const seenMountKey = new Set<string>();
+    for (const ws of matchedWsMap.values()) {
+      workspaceNames.push(ws.slug);
+      const localMount = state.mounts[ws.id];
+      for (const entry of ws.repositories ?? []) {
+        const repo = repoById.get(entry.repository_id);
+        if (!repo) continue;
+        selectedIds.add(repo.id);
+        if (localMount?.directory) {
+          const dir = mountFolderPath(localMount.directory, repo.id, repo.alias);
+          const mountKey = `${repo.id}:${dir}`;
+          if (!seenMountKey.has(mountKey)) {
+            seenMountKey.add(mountKey);
+            workspaceMounts.push({
+              repositoryId: repo.id,
+              alias: repo.alias,
+              directory: dir,
+              branch: entry.branch || "",
+            });
+          }
+        }
+      }
+    }
+  }
+
+  for (const mention of repoMentions) {
+    const repo = repoById.get(mention.id) || repoByLowerAlias.get(mention.label.toLowerCase());
+    if (repo) selectedIds.add(repo.id);
+    else if (mention.label.trim()) missingRequestedAliases.push(mention.label.trim());
+  }
+
+  for (const token of paramRepos) {
+    const repo = repoById.get(token) || repoByLowerAlias.get(token.toLowerCase());
+    if (repo) selectedIds.add(repo.id);
+    else missingRequestedAliases.push(token);
+  }
+
+  const hasExplicitSelection =
+    wsMentions.length > 0 ||
+    reqMentions.length > 0 ||
+    repoMentions.length > 0 ||
+    paramRepos.length > 0 ||
+    Boolean(paramWorkspace) ||
+    Boolean(paramRequirement);
+  if (hasExplicitSelection) {
+    const repositories = [...selectedIds]
+      .map((id) => repoById.get(id))
+      .filter((item): item is RepositorySummaryDto => Boolean(item))
+      .map(toCatalogEntry);
+    return {
+      scopeMode: workspaceNames.length > 0 ? "workspace" : "explicit",
+      repositories,
+      workspaceMounts,
+      workspaceNames,
+      ...(requirementKeys.length ? { requirementKeys: [...new Set(requirementKeys)] } : {}),
+      missingRequestedAliases: [...new Set(missingRequestedAliases)],
+    };
+  }
+
+  return {
+    scopeMode: "all",
+    repositories: catalog.map(toCatalogEntry),
+    workspaceMounts: [],
+    workspaceNames: [],
+    missingRequestedAliases: [],
+  };
 }

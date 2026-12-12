@@ -43,8 +43,8 @@
 - **分类**：上下文与 Token 治理
 - **踩坑现象 / 风险**：列表查询或提交详情输出过长时，直接对序列化后的 JSON 字符串做 `.slice()` 会截出半截非法 JSON，模型读到残缺结果后难以定位目标，容易反复调用或猜参穷举。
 - **根因**：把长度上限直接裁在原始 JSON 字符串尾部，而不是包装成带截断元信息和收敛建议的结构化对象。
-- **正确模式**：主对话工具输出统一走 `serializeToolOutput()`，超限（`28_000` 字符）时包装为合法 JSON `{ truncated: true, original_chars, hint, preview }`；子循环 `runAgentLoop()` 同样应采用合法 JSON 截断包装（当前仍为 `JSON.stringify(result).slice(0, 6000)`，需后续收敛一致）。
-- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/chat-agent.ts`（`serializeToolOutput`）；`[已落地][单测]` `frontend/tests/client/agent.test.ts`（校验工具输出可 `JSON.parse`）；`[待补][代码+单测]` `frontend/client/runtime/ai/agent-loop.ts` 超 6000 字符截断改为合法 JSON 包装。
+- **正确模式**：主对话工具输出统一走 `serializeToolOutput()`，超限（`28_000` 字符）时包装为合法 JSON `{ truncated: true, original_chars, hint, preview }`；子循环 `runAgentLoop()` 统一走 `serializeLoopToolOutput()`，超限（`10_000` 字符）时同样包装为合法 JSON 截断对象。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/chat-agent.ts`（`serializeToolOutput`）、`frontend/client/runtime/ai/agent-loop.ts`（`serializeLoopToolOutput`）；`[已落地][单测]` `frontend/tests/client/agent.test.ts`、`frontend/tests/runtime/code-search.test.mjs`（校验主对话与子循环工具超长输出均可 `JSON.parse`）。
 
 #### [P-02] 多仓 diff / 源码扫描直接塞进主对话窗口，挤爆上下文
 
@@ -91,7 +91,7 @@
 - **分类**：工具设计与查询下推
 - **踩坑现象 / 风险**：模型单轮并发吐出大量细碎 `tool_calls`，或在参数持续报错时不断重试同一工具，导致快速触达网关超时或烧光 Token 预算。
 - **根因**：循环编排层缺少单轮调用上限、同轮重复调用去重、连续失败熔断和末轮强制收口机制。
-- **正确模式**：主对话设置 `MAX_AGENT_ROUNDS = 8`、`MAX_TOOL_CALLS_PER_ROUND = 8`（超限返回 `{ skipped: true, hint }`），末轮 `forceAnswer` 摘掉 `tools` 强制总结；审查子循环设置 `MAX_TOOL_ROUNDS = 200`、`MAX_TOOL_FAILURES = 6`、`MAX_TOKENS = 80_000`、`MAX_DURATION_MS = 300_000`，同轮相同 `(name, arguments)` 去重复用且参数被拒不消耗成功配额。
+- **正确模式**：主对话设置 `MAX_AGENT_ROUNDS = 30`、`MAX_TOOL_CALLS_PER_ROUND = 8`（超限返回 `{ skipped: true, hint }`），末轮 `forceAnswer` 摘掉 `tools` 强制总结；审查子循环设置 `MAX_TOOL_ROUNDS = 200`、`MAX_TOOL_FAILURES = 6`、`MAX_TOKENS = 80_000`、`MAX_DURATION_MS = 300_000`，同轮相同 `(name, arguments)` 去重复用且参数被拒不消耗成功配额。
 - **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/chat-agent.ts`、`frontend/client/runtime/ai/agent-loop.ts`；`[已落地][单测]` `frontend/tests/runtime/ai-branch-review.test.mjs`（校验达到 `MAX_TOOL_ROUNDS` 停止、重复调用去重与 `MAX_TOOL_FAILURES` 熔断）。
 
 ---
@@ -162,11 +162,43 @@
 - **正确模式**：后端只存共享定义，当前电脑的虚拟/本地状态与仓库克隆状态一律以本机 `state.json`（`/local/mounts`、`state.mounts[ws.id]`、`state.repositoryPaths[repo.id]`）实时覆盖计算；浏览器统一经 `effectiveWorkspaceKind()` 判定，Agent 工具与执行路由实时读取当前设备 `state.mounts`（本机无副本时自动切换提示）。
 - **护栏落地**：`[已落地][代码]` `frontend/client/state.ts`、`frontend/src/api/local.ts`（`effectiveWorkspaceKind`）、`frontend/client/agent-tools.ts`、`frontend/client/agent-routes.ts`；`[已落地][单测]` `frontend/tests/client/server.test.ts`（`/local/mounts`）、`frontend/tests/client/agent.test.ts`（按当前设备 `mounts` 区分虚拟与本地删除策略）。
 
+#### [P-14] 磁盘热读 Skill 索引与进程内存 `run_skill` 枚举/处理器脱节，诱发模型误选枚举首项
+
+- **分类**：架构边界与设备隔离
+- **踩坑现象 / 风险**：新落盘的 `mode: "isolated"` Skill（或旧客户端进程未重启时）被 `loadSkillRegistry()` 实时读进 System Prompt 索引，但内存中的 `run_skill` 硬编码枚举与 `BUILTIN_HANDLERS` 尚未包含该 Skill；模型在思考中正确命中新 Skill 后，受工具枚举约束被迫夹逼落入 `enum[0]`（如 `staging-review`）并反复重试。
+- **根因**：技能发现（实时扫盘 `SKILL.md`）与技能可执行列表（手写枚举 + 静态 `BUILTIN_HANDLERS`）维护了两套脱节数据源，未按当前进程实际可执行能力建立单一事实源。
+- **正确模式**：由 `runner.ts` 导出 `listActiveSkillSummaries()` 与 `listRunnableIsolatedSkillIds()` 作为唯一事实源——`inline` Skill 全量暴露，`isolated` Skill 仅在当前进程 `BUILTIN_HANDLERS` 已注册时暴露；`run_skill` 的 `skill_id.enum`、System Prompt 索引、`/local/skills` 与 `/local/agent/context-meta` 全部从该单一源派生；空态快捷引导卡片同步支持 `skillId` 直挂隔离 Skill。
+- **护栏落地**：`[已落地][代码]` `frontend/client/skills/runner.ts`（`listActiveSkillSummaries`、`listRunnableIsolatedSkillIds`）、`frontend/client/skills/skill-routes.ts`、`frontend/client/agent-routes.ts`、`frontend/src/pages/chat/ChatPage.tsx`；`[已落地][单测]` `frontend/tests/client/skills.test.ts`（无 handler 的 `isolated` Skill 不得进入 Prompt/枚举/`/local/skills`，同时校验 `inline` Skill 正例）、`frontend/tests/web/chat.test.tsx`。
+
+#### [P-15] 子循环按累计 Token 硬中断、或超时误把 `tool_call` 过场话当终稿并因非流式 30s 断尾
+
+- **分类**：长任务与生命周期
+- **踩坑现象 / 风险**：多仓 `code-search` 与仓级 Sub-Agent 在 `runAgentLoop()` 中反复重发全量历史，按每轮 `prompt_tokens` 累加很快触发上限；此前达 `maxTokens` 或 `deadline` 时直接 `return { content, stop }`，既会丢弃刚读完的真实源码证据，又会把上一轮 `tool_call` 伴随的“发起第二波：”过场话误当成最终报告；同时最终合成 1.5 万字长报告若走非流式 30s 超时会在最后一步断连。
+- **根因**：预算中断路径缺少“清零工具过场话 + 预留收口窗口（`reserveMs`）+ 携带完整工具历史的无工具流式收口”闭环，且混淆了主动优雅收口与硬超时中断。
+- **正确模式**：每当一轮产出 `toolCalls` 时清零 `content`；支持 `LoopBudget.reserveMs` 在接近 `deadline` 或触达 `maxTokens` 且已有工具证据时，保留完整 `messages` 历史、摘掉 `tools` 并以 120s 流式 `streamChatCompletion` 完成最终收口，实时透传 `onContentDelta` 到 SSE 且标记 `graceful: true` 区分主动收口与硬超时；多仓初始目录超过 8 仓自动裁剪精简，按需由 `list_repos` 补查。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/agent-loop.ts`、`frontend/client/skills/builtin/code-search/skill.ts`、`frontend/client/skills/builtin/code-search/repo-worker.ts`、`frontend/client/skills/runner.ts`、`frontend/client/agent-routes.ts`；`[已落地][单测]` `frontend/tests/runtime/code-search.test.mjs`（`maxTokens` 无工具收口、`reserveMs` 不返回过场话、`graceful` 标记与流式 `onContentDelta` 透传）、`frontend/tests/client/code-search-skill.test.ts`（Sub-Agent 预算优雅收口与多仓精简目录）。
+
+#### [P-16] 多仓聚合工具输出被默认上限截断、同仓换词重复派发，以及长路径 `...` 缩写诱发证据误报
+
+- **分类**：输出解析与防幻觉
+- **踩坑现象 / 风险**：4 仓并发的 `analyze_repos` 聚合 JSON 超过 10KB 默认单工具截断上限切掉第 4 仓成果，诱导协调器误判并重开新一波；仅按 `(repo, objective)` 去重容易被改写措辞绕过导致同一仓库重复跑两遍；模型在表格里把长 Java 包路径缩写为 `ms-service/.../Foo.java` 会被证据白名单误判为“本机仓库中不存在该文件”。
+- **根因**：单工具截断未区分单文件工具与多仓聚合工具；波次去重粒度绑定易变文案而非仓库实体；证据校验未区分路径省略号缩写与真实编造。
+- **正确模式**：`AgentTool` 支持按工具覆盖 `maxOutputChars`（`analyze_repos` 设为 `28_000`）并在总剩余时间不足 `55_000ms` 时拒绝再开新一波；同任务默认按仓库维度 `repoDispatchCount` 防重派（仅显式 `allow_revisit: true` 允许复查 1 次）；Prompt 严禁路径使用 `...` 省略号，同时 `EvidenceLedger.verifyMarkdownCitations()` 对含 `...` 的缩写坐标尝试唯一匹配本轮实读记录并归入 `abbreviatedRefs`，避免与真实编造混淆。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/agent-loop.ts`、`frontend/client/runtime/code-search/evidence.ts`、`frontend/client/skills/builtin/code-search/repo-worker.ts`、`frontend/client/skills/builtin/code-search/SKILL.md`、`frontend/client/skills/builtin/code-search/skill.ts`；`[已落地][单测]` `frontend/tests/runtime/code-search.test.mjs`（28KB 聚合输出不截断、缩写路径与假文件区分）、`frontend/tests/client/code-search-skill.test.ts`（按仓防重复派发）。
+
+#### [P-17] Agent 全链路内部状态（逐轮报文、Sub-Agent 内部、静默护栏与动作轨迹）默认隐身，排查与学习全链路成为黑盒
+
+- **分类**：架构边界与设备隔离
+- **踩坑现象 / 风险**：主对话没有落盘 Trace、Sub-Agent 内部不回传步骤、工具原始返回与截断后给模型的版本差异不可见、分支审查丢弃的幻觉项与 `$task:*` 绑定解析全在内存静默完成，导致无法直观排查多轮 Token 膨胀、护栏触发原因和 Multi-Agent 编排细节。
+- **根因**：此前仅面向最终用户渲染压缩后的步骤条，缺少独立于主 SSE 与业务数据库的本机全量事件飞行记录仪（Flight Recorder）。
+- **正确模式**：在 `frontend/client/runtime/ai/flight-recorder.ts` 实现本机无截断 JSONL 飞行记录仪（`~/.cwm-client/agent-runs/`，POSIX `0o600`，FIFO 保留最近 500 次运行，仅由 `127.0.0.1` 本机 `/local/agent/runs/*` 暴露，绝不进 FastAPI/PostgreSQL）；按用户 0 隐藏 0 过滤要求保留完整请求头、本机路径、逐轮 `messages[]`、双版本工具输出、Sub-Agent 内部全循环、`EvidenceLedger` 全量明细与 `ActionCard`/`TaskPlan` 执行轨迹，并通过独立 `/local/agent/runs/:runId/stream` SSE 与 5 视图前端透视台（执行树 / Wire 报文 / 原始流 / 护栏与账本 / 8 层知识图谱）按需呈现（关闭时零开销）。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/flight-recorder.ts`、`frontend/client/agent-run-routes.ts`、`frontend/client/runtime/ai/{llm-client,chat-agent,agent-loop}.ts`、`frontend/client/skills/builtin/{code-search,staging-review,branch-review,repo-summary,push-plan}/`、`frontend/client/agent-action-executor.ts`、`frontend/src/lib/agent-xray-concepts.ts`、`frontend/src/pages/chat/xray/`；`[已落地][单测]` `frontend/tests/client/xray.test.ts`（主对话、Sub-Agent、护栏、TaskPlan 及 `apiKey` 永不进后端断言）、`frontend/tests/web/xray.test.tsx`（5 视图与 0 隐藏交互断言）。
+
 ---
 
 ## 新增记录模板
 
-后续每次修完棘手 Agent 问题或做完风险预判，按下面 5 字段追加（编号顺延为 `[P-14]`、……）：
+后续每次修完棘手 Agent 问题或做完风险预判，按下面 5 字段追加（编号顺延为 `[P-17]`、……）：
 
 ```markdown
 #### [P-XX] 一句话说清问题或风险

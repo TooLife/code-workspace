@@ -17,8 +17,29 @@ export type ChatCompletion = {
   content: string;
   thinking?: string;
   toolCalls?: ChatToolCall[];
+  finishReason?: string;
   tokensIn?: number;
   tokensOut?: number;
+};
+
+export type LlmWireRequest = {
+  url: string;
+  method: "POST";
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+  timeoutMs: number;
+};
+
+export type LlmWireResponse = {
+  ok: boolean;
+  status: number;
+  contentType: string;
+  stream: boolean;
+  durationMs: number;
+  sseChunkCount?: number;
+  completion?: ChatCompletion;
+  rawJson?: unknown;
+  error?: string;
 };
 
 export type StreamChatOptions = {
@@ -29,6 +50,8 @@ export type StreamChatOptions = {
   tools?: unknown[];
   onThinkingDelta?: (delta: string) => void;
   onContentDelta?: (delta: string) => void;
+  onWireRequest?: (req: LlmWireRequest) => void;
+  onWireResponse?: (res: LlmWireResponse) => void;
 };
 
 const endpoint = (baseUrl: string, route: string) => {
@@ -40,6 +63,7 @@ type ToolCallAccumulator = { id: string; name: string; arguments: string };
 
 type JsonCompletionBody = {
   choices?: Array<{
+    finish_reason?: string | null;
     message?: {
       content?: string | null;
       reasoning_content?: string | null;
@@ -55,6 +79,7 @@ type JsonCompletionBody = {
 
 type SseChunk = {
   choices?: Array<{
+    finish_reason?: string | null;
     delta?: {
       content?: string | null;
       reasoning_content?: string | null;
@@ -73,7 +98,9 @@ function parseJsonCompletion(
   result: JsonCompletionBody,
   options?: StreamChatOptions,
 ): ChatCompletion {
-  const message = result.choices?.[0]?.message;
+  const choice = result.choices?.[0];
+  const message = choice?.message;
+  const finishReason = typeof choice?.finish_reason === "string" ? choice.finish_reason : "";
   const toolCalls: ChatToolCall[] = (message?.tool_calls || [])
     .filter((call) => call.id && call.function?.name)
     .map((call) => ({
@@ -94,6 +121,7 @@ function parseJsonCompletion(
     content,
     ...(thinking.trim() ? { thinking } : {}),
     ...(toolCalls.length ? { toolCalls } : {}),
+    ...(finishReason ? { finishReason } : {}),
     ...(typeof result.usage?.prompt_tokens === "number"
       ? { tokensIn: result.usage.prompt_tokens }
       : {}),
@@ -110,35 +138,84 @@ export async function completeChat(
   settings: AiSettings,
   messages: ChatMessage[],
   timeout = 90_000,
-  extra?: { temperature?: number; max_tokens?: number; tools?: unknown[]; signal?: AbortSignal },
+  extra?: {
+    temperature?: number;
+    max_tokens?: number;
+    tools?: unknown[];
+    signal?: AbortSignal;
+    onWireRequest?: (req: LlmWireRequest) => void;
+    onWireResponse?: (res: LlmWireResponse) => void;
+  },
 ): Promise<ChatCompletion> {
   if (!settings.baseUrl || !settings.model) throw new Error("请先配置 AI 模型");
   if (!settings.apiKey) throw new Error("请先配置 AI 模型密钥");
   const timeoutSignal = AbortSignal.timeout(timeout);
   const signal = extra?.signal ? AbortSignal.any([extra.signal, timeoutSignal]) : timeoutSignal;
-  const response = await fetch(endpoint(settings.baseUrl, "/chat/completions"), {
-    method: "POST",
-    headers: { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: settings.model,
-      messages,
+  const url = endpoint(settings.baseUrl, "/chat/completions");
+  const headers: Record<string, string> = {
+    Authorization: "Bearer " + settings.apiKey,
+    "Content-Type": "application/json",
+  };
+  const body: Record<string, unknown> = {
+    model: settings.model,
+    messages,
+    stream: false,
+    ...(extra?.temperature === undefined ? {} : { temperature: extra.temperature }),
+    ...(extra?.max_tokens === undefined ? {} : { max_tokens: extra.max_tokens }),
+    ...(extra?.tools?.length ? { tools: extra.tools } : {}),
+  };
+  const started = Date.now();
+  extra?.onWireRequest?.({ url, method: "POST", headers, body, timeoutMs: timeout });
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal,
+    });
+  } catch (failure) {
+    const errMsg = failure instanceof Error ? failure.message : "网络请求失败";
+    extra?.onWireResponse?.({
+      ok: false,
+      status: 0,
+      contentType: "",
       stream: false,
-      ...(extra?.temperature === undefined ? {} : { temperature: extra.temperature }),
-      ...(extra?.max_tokens === undefined ? {} : { max_tokens: extra.max_tokens }),
-      ...(extra?.tools?.length ? { tools: extra.tools } : {}),
-    }),
-    redirect: "error",
-    signal,
-  });
+      durationMs: Math.max(1, Date.now() - started),
+      error: errMsg,
+    });
+    throw failure;
+  }
+
+  const contentType = response.headers.get("content-type") || "";
   if (!response.ok) {
-    throw new Error(
+    const errMsg =
       "模型网关请求失败（HTTP " +
-        response.status +
-        "），请检查地址、密钥与模型权限是否兼容 Chat Completions 协议",
-    );
+      response.status +
+      "），请检查地址、密钥与模型权限是否兼容 Chat Completions 协议";
+    extra?.onWireResponse?.({
+      ok: false,
+      status: response.status,
+      contentType,
+      stream: false,
+      durationMs: Math.max(1, Date.now() - started),
+      error: errMsg,
+    });
+    throw new Error(errMsg);
   }
   const result = (await response.json()) as JsonCompletionBody;
   const parsed = parseJsonCompletion(result);
+  extra?.onWireResponse?.({
+    ok: true,
+    status: response.status,
+    contentType,
+    stream: false,
+    durationMs: Math.max(1, Date.now() - started),
+    completion: parsed,
+    rawJson: result,
+  });
   if (!parsed.toolCalls?.length && !parsed.content.trim()) {
     throw new Error("模型未返回有效文本，请确认网关兼容 Chat Completions 协议");
   }
@@ -155,37 +232,75 @@ export async function streamChatCompletion(
 ): Promise<ChatCompletion> {
   if (!settings.baseUrl || !settings.model) throw new Error("请先配置 AI 模型");
   if (!settings.apiKey) throw new Error("请先配置 AI 模型密钥");
-  const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 120_000);
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+  const url = endpoint(settings.baseUrl, "/chat/completions");
+  const headers: Record<string, string> = {
+    Authorization: "Bearer " + settings.apiKey,
+    "Content-Type": "application/json",
+  };
+  const body: Record<string, unknown> = {
+    model: settings.model,
+    messages,
+    stream: true,
+    ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
+    ...(options.maxTokens === undefined ? {} : { max_tokens: options.maxTokens }),
+    ...(options.tools?.length ? { tools: options.tools } : {}),
+  };
+  const started = Date.now();
+  options.onWireRequest?.({ url, method: "POST", headers, body, timeoutMs });
 
-  const response = await fetch(endpoint(settings.baseUrl, "/chat/completions"), {
-    method: "POST",
-    headers: {
-      Authorization: "Bearer " + settings.apiKey,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: settings.model,
-      messages,
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal,
+    });
+  } catch (failure) {
+    const errMsg = failure instanceof Error ? failure.message : "网络请求失败";
+    options.onWireResponse?.({
+      ok: false,
+      status: 0,
+      contentType: "",
       stream: true,
-      ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
-      ...(options.maxTokens === undefined ? {} : { max_tokens: options.maxTokens }),
-      ...(options.tools?.length ? { tools: options.tools } : {}),
-    }),
-    redirect: "error",
-    signal,
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `模型网关请求失败（HTTP ${response.status}），请检查地址、密钥与模型权限是否兼容 Chat Completions 协议`,
-    );
+      durationMs: Math.max(1, Date.now() - started),
+      error: errMsg,
+    });
+    throw failure;
   }
 
-  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  const rawContentType = response.headers.get("content-type") || "";
+  if (!response.ok) {
+    const errMsg = `模型网关请求失败（HTTP ${response.status}），请检查地址、密钥与模型权限是否兼容 Chat Completions 协议`;
+    options.onWireResponse?.({
+      ok: false,
+      status: response.status,
+      contentType: rawContentType,
+      stream: true,
+      durationMs: Math.max(1, Date.now() - started),
+      error: errMsg,
+    });
+    throw new Error(errMsg);
+  }
+
+  const contentType = rawContentType.toLowerCase();
   if (!contentType.includes("text/event-stream") || !response.body) {
     const json = (await response.json()) as JsonCompletionBody;
-    return parseJsonCompletion(json, options);
+    const parsed = parseJsonCompletion(json, options);
+    options.onWireResponse?.({
+      ok: true,
+      status: response.status,
+      contentType: rawContentType,
+      stream: false,
+      durationMs: Math.max(1, Date.now() - started),
+      completion: parsed,
+      rawJson: json,
+    });
+    return parsed;
   }
 
   const reader = response.body.getReader();
@@ -193,6 +308,8 @@ export async function streamChatCompletion(
   let buffer = "";
   let content = "";
   let thinking = "";
+  let finishReason = "";
+  let sseChunkCount = 0;
   let tokensIn: number | undefined;
   let tokensOut: number | undefined;
   const toolAcc = new Map<number, ToolCallAccumulator>();
@@ -208,11 +325,16 @@ export async function streamChatCompletion(
     } catch {
       return;
     }
+    sseChunkCount += 1;
     if (typeof chunk.usage?.prompt_tokens === "number") tokensIn = chunk.usage.prompt_tokens;
     if (typeof chunk.usage?.completion_tokens === "number") {
       tokensOut = chunk.usage.completion_tokens;
     }
-    const delta = chunk.choices?.[0]?.delta;
+    const choice = chunk.choices?.[0];
+    if (typeof choice?.finish_reason === "string" && choice.finish_reason) {
+      finishReason = choice.finish_reason;
+    }
+    const delta = choice?.delta;
     if (!delta) return;
     const reasoning =
       typeof delta.reasoning_content === "string"
@@ -263,11 +385,22 @@ export async function streamChatCompletion(
     }))
     .filter((item) => Boolean(item.name));
 
-  return {
+  const completion: ChatCompletion = {
     content,
     ...(thinking.trim() ? { thinking } : {}),
     ...(toolCalls.length ? { toolCalls } : {}),
+    ...(finishReason ? { finishReason } : {}),
     ...(tokensIn === undefined ? {} : { tokensIn }),
     ...(tokensOut === undefined ? {} : { tokensOut }),
   };
+  options.onWireResponse?.({
+    ok: true,
+    status: response.status,
+    contentType: rawContentType,
+    stream: true,
+    durationMs: Math.max(1, Date.now() - started),
+    sseChunkCount,
+    completion,
+  });
+  return completion;
 }

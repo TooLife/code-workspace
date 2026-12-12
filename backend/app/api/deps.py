@@ -8,6 +8,7 @@ from app.modules.archive.service import ArchiveService
 from app.modules.chats.service import ChatService
 from app.modules.notifications.service import NotificationService
 from app.modules.releases.service import ReleaseService
+from app.modules.repositories.group_service import RepositoryGroupService
 from app.modules.repositories.service import RepositoryService
 from app.modules.requirements.service import RequirementService
 from app.modules.reviews.service import ReviewService
@@ -24,6 +25,12 @@ def release_service(session: AsyncSession = Depends(get_db_session)) -> ReleaseS
 
 def repository_service(session: AsyncSession = Depends(get_db_session)) -> RepositoryService:
     return RepositoryService(session)
+
+
+def repository_group_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> RepositoryGroupService:
+    return RepositoryGroupService(session)
 
 
 def workspace_service(session: AsyncSession = Depends(get_db_session)) -> WorkspaceService:

@@ -22,6 +22,12 @@ import { useChatSessions, useDeleteChatSession, useRenameChatSession } from "../
 import { useReleases, useRepositories, useRequirements, useWorkspaces } from "../api/hooks.ts";
 import { useLocalSettings } from "../api/local.ts";
 import type { Release, WorkspaceDefinition } from "../api/types.ts";
+import {
+  hasDraftContent,
+  NEW_CHAT_DRAFT_KEY,
+  removeChatTab,
+  useChatWorkspaceState,
+} from "../lib/chat-draft-store.ts";
 import { ToastViewport } from "./Ui.tsx";
 
 const SIDEBAR_STORAGE_KEY = "cwm.sidebar.collapsed";
@@ -68,6 +74,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const chatSessions = useChatSessions(chatSearch);
   const renameSession = useRenameChatSession();
   const deleteSession = useDeleteChatSession();
+  const chatWorkspace = useChatWorkspaceState();
+  const hasNewChatDraft = hasDraftContent(chatWorkspace.drafts[NEW_CHAT_DRAFT_KEY]);
 
   const archivedRequirements = archivedRequirementIds(releases.data?.items);
   const openWorkspaceCount = (workspaces.data?.items ?? []).filter((item) =>
@@ -185,11 +193,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             className={
               "sidebar-nav-item sidebar-new-chat" + (onChat && !activeChatId ? " active" : "")
             }
-            title="新建对话"
-            onClick={() => navigate("/chat", { state: { fresh: Date.now() } })}
+            title={hasNewChatDraft ? "新对话（有未发送草稿）" : "新建对话"}
+            onClick={() => navigate("/chat")}
           >
             <SquarePen size={16} />
             {!collapsed ? <span>新建对话</span> : null}
+            {hasNewChatDraft ? <i className="sidebar-draft-dot" aria-label="有未发送草稿" /> : null}
           </button>
         </div>
 
@@ -330,6 +339,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                             onClick={() => {
                               deleteSession.mutate(session.id, {
                                 onSuccess: () => {
+                                  removeChatTab(session.id);
                                   if (isActive) navigate("/chat", { replace: true });
                                 },
                               });

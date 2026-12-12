@@ -11,11 +11,9 @@ from sqlalchemy.orm import selectinload
 from app.core.exceptions import AppError, ConflictError, NotFoundError
 from app.infra.db.base import utcnow
 from app.modules.releases.models import ReleaseModel, ReleaseRequirementModel
-from app.modules.repositories.models import RepositoryModel
 from app.modules.requirements.models import (
     AcceptanceItemModel,
     RequirementModel,
-    RequirementRepositoryModel,
 )
 from app.modules.requirements.schemas import (
     CreateAcceptanceItemRequest,
@@ -23,7 +21,6 @@ from app.modules.requirements.schemas import (
     ImportRequirementsRequest,
     ImportRequirementsResponse,
     NextDraftKeyResponse,
-    RequirementRepositoryInput,
     UpdateRequirementRequest,
 )
 from app.modules.workspaces.models import WorkspaceModel
@@ -61,10 +58,7 @@ class RequirementService:
         total = await self.session.scalar(select(func.count()).select_from(statement.subquery()))
         rows = (
             await self.session.scalars(
-                statement.options(
-                    selectinload(RequirementModel.acceptance_items),
-                    selectinload(RequirementModel.repositories),
-                )
+                statement.options(selectinload(RequirementModel.acceptance_items))
                 .order_by(RequirementModel.created_at.desc())
                 .offset((page - 1) * page_size)
                 .limit(page_size)
@@ -75,10 +69,7 @@ class RequirementService:
     async def get_requirement(self, requirement_id: uuid.UUID) -> RequirementModel:
         row = await self.session.scalar(
             select(RequirementModel)
-            .options(
-                selectinload(RequirementModel.acceptance_items),
-                selectinload(RequirementModel.repositories),
-            )
+            .options(selectinload(RequirementModel.acceptance_items))
             .where(RequirementModel.id == requirement_id)
         )
         if row is None:
@@ -111,27 +102,10 @@ class RequirementService:
         )
         if existing is not None:
             raise ConflictError("需求标识已存在", code="REQUIREMENT_KEY_TAKEN")
-        seen: set[uuid.UUID] = set()
-        for item in body.repositories:
-            if item.repository_id in seen:
-                raise ConflictError("同一仓库只能映射一次")
-            seen.add(item.repository_id)
-            if await self.session.get(RepositoryModel, item.repository_id) is None:
-                raise NotFoundError("仓库不存在")
         row = RequirementModel(key=key, title=body.title, content_md=body.content_md)
         self.session.add(row)
-        await self.session.flush()
-        await self.session.refresh(row, attribute_names=["repositories"])
-        for item in body.repositories:
-            row.repositories.append(
-                RequirementRepositoryModel(
-                    repository_id=item.repository_id,
-                    branch=item.branch,
-                    mode=item.mode,
-                )
-            )
         await self.session.commit()
-        await self.session.refresh(row, attribute_names=["acceptance_items", "repositories"])
+        await self.session.refresh(row, attribute_names=["acceptance_items"])
         return row
 
     async def update_requirement(
@@ -159,30 +133,33 @@ class RequirementService:
             if taken is not None:
                 raise ConflictError("需求标识已存在", code="REQUIREMENT_KEY_TAKEN")
             row.key = key
-        if "repositories" in body.model_fields_set:
-            await self._replace_repositories(row, body.repositories or [])
+        if "acceptance_items" in body.model_fields_set and body.acceptance_items is not None:
+            self._replace_acceptance_items(row, body.acceptance_items)
         row.updated_at = utcnow()
         await self.session.commit()
-        await self.session.refresh(row)
+        await self.session.refresh(row, attribute_names=["acceptance_items"])
         return row
 
-    async def _replace_repositories(
-        self, row: RequirementModel, items: list[RequirementRepositoryInput]
-    ) -> None:
-        seen: set[uuid.UUID] = set()
-        for item in items:
-            if item.repository_id in seen:
-                raise ConflictError("同一仓库只能映射一次")
-            seen.add(item.repository_id)
-            if await self.session.get(RepositoryModel, item.repository_id) is None:
-                raise NotFoundError("仓库不存在")
-        row.repositories.clear()
-        for item in items:
-            row.repositories.append(
-                RequirementRepositoryModel(
-                    repository_id=item.repository_id,
-                    branch=item.branch,
-                    mode=item.mode,
+    def _replace_acceptance_items(self, row: RequirementModel, items: list[str]) -> None:
+        normalized: list[str] = []
+        for raw in items:
+            content = raw.strip()
+            if not content:
+                continue
+            if len(content) > 500:
+                raise AppError("单条验收项不能超过 500 字")
+            normalized.append(content)
+        checked_by_content: dict[str, datetime | None] = {}
+        for existing in row.acceptance_items:
+            if existing.content not in checked_by_content:
+                checked_by_content[existing.content] = existing.checked_at
+        row.acceptance_items.clear()
+        for index, content in enumerate(normalized):
+            row.acceptance_items.append(
+                AcceptanceItemModel(
+                    content=content,
+                    checked_at=checked_by_content.get(content),
+                    sort_order=index,
                 )
             )
 

@@ -10,6 +10,7 @@ import {
   type AgentLoopStepEvent,
   type AiSettings,
   type ChatAgentStep,
+  type FlightRecorder,
   type LoopBudget,
   type ScriptChanges,
 } from "../../../runtime/index.ts";
@@ -41,6 +42,9 @@ export async function reviewSnapshot(options: {
   runId: string;
   settings: AiSettings;
   systemPrompt?: string;
+  recorder?: FlightRecorder;
+  parentAgentId?: string;
+  reusedAudit?: boolean;
   onStep?: (event: AgentLoopStepEvent) => void;
   signal?: AbortSignal;
 }) {
@@ -49,6 +53,27 @@ export async function reviewSnapshot(options: {
   const root = path.join(options.home, "reviews", options.releaseId, options.runId);
   const snapshot = JSON.parse(fs.readFileSync(path.join(root, "snapshot.json"), "utf8"));
   if ((snapshot.formatVersion || 1) < 5) throw new Error("旧审查口径，请重新审查");
+  const agentId = "skill:staging-review";
+  options.recorder?.emit({
+    agentId,
+    ...(options.parentAgentId ? { parentAgentId: options.parentAgentId } : {}),
+    kind: "context_assembled",
+    title: `staging-review 快照装载完成（版本 ${String(snapshot.version?.name || "")} · ${(snapshot.results || []).length} 仓）`,
+    source: {
+      file: "frontend/client/skills/builtin/staging-review/skill.ts",
+      fn: "reviewSnapshot",
+    },
+    data: {
+      releaseId: options.releaseId,
+      auditRunId: options.runId,
+      reusedAudit: Boolean(options.reusedAudit),
+      formatVersion: snapshot.formatVersion,
+      production: snapshot.production,
+      staging: snapshot.staging,
+      repositoriesCount: (snapshot.results || []).length,
+      snapshotPath: path.join(root, "snapshot.json"),
+    },
+  });
   const names = remoteBranchNames(snapshot);
   const trace = openTrace(path.join(root, "ai-trace.jsonl"), [
     options.home,
@@ -102,6 +127,11 @@ export async function reviewSnapshot(options: {
       tools,
       budget,
       trace: trace.write,
+      recorder: options.recorder,
+      agentMeta: {
+        agentId,
+        ...(options.parentAgentId ? { parentAgentId: options.parentAgentId } : {}),
+      },
       onStep: options.onStep,
       signal: options.signal,
     });
@@ -127,9 +157,28 @@ export async function reviewSnapshot(options: {
     trace.write({ type: "error", message: message.slice(0, 500) });
   }
   if (output) {
-    const split = splitScriptChangesOutput(output);
+    const rawOutput = output;
+    const split = splitScriptChangesOutput(rawOutput);
     output = split.summary;
     scriptChanges = split.scriptChanges;
+    options.recorder?.emit({
+      agentId,
+      kind: "guardrail_event",
+      title:
+        scriptChanges.status === "incomplete"
+          ? "Staging 输出缺失或无法解析 ---script-changes---，已降级为 incomplete"
+          : `Staging 分段解析完成（脚本变更状态：${scriptChanges.status}，${scriptChanges.items.length} 条）`,
+      source: {
+        file: "frontend/client/skills/builtin/staging-review/skill.ts",
+        fn: "splitScriptChangesOutput",
+      },
+      data: {
+        rule: "P-08_staging_script_changes_split",
+        rawOutput,
+        parsedSummary: output,
+        scriptChanges,
+      },
+    });
   }
   if (status !== "complete" && scriptChanges.status !== "incomplete") {
     scriptChanges = { status: "incomplete", items: scriptChanges.items };
@@ -269,6 +318,9 @@ export const stagingReviewSkillHandler: RegisteredSkillHandler = {
       runId: audit.runId,
       settings: ctx.settings,
       systemPrompt: doc.prompt,
+      recorder: ctx.recorder,
+      parentAgentId: ctx.parentAgentId,
+      reusedAudit: audit.reused,
       signal: ctx.signal,
       onStep: (event) => {
         if (event.kind === "tool_start") {

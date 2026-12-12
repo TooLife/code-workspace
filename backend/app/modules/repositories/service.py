@@ -4,7 +4,7 @@ import re
 import uuid
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, select, union
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError, ConflictError, NotFoundError
@@ -84,11 +84,8 @@ class RepositoryService:
 
     async def linked_requirements(self, repository_id: uuid.UUID) -> list[RequirementModel]:
         await self.get_repository(repository_id)
-        requirements_with_workspace = select(WorkspaceModel.requirement_id).where(
-            WorkspaceModel.requirement_id.is_not(None)
-        )
         from_workspace = (
-            select(WorkspaceModel.requirement_id.label("requirement_id"))
+            select(WorkspaceModel.requirement_id)
             .join(
                 WorkspaceRepositoryModel,
                 WorkspaceRepositoryModel.workspace_id == WorkspaceModel.id,
@@ -98,15 +95,10 @@ class RepositoryService:
                 WorkspaceModel.requirement_id.is_not(None),
             )
         )
-        from_mapping = select(RequirementRepositoryModel.requirement_id.label("requirement_id")).where(
-            RequirementRepositoryModel.repository_id == repository_id,
-            RequirementRepositoryModel.requirement_id.not_in(requirements_with_workspace),
-        )
-        linked = union(from_workspace, from_mapping).subquery()
         rows = (
             await self.session.scalars(
                 select(RequirementModel)
-                .where(RequirementModel.id.in_(select(linked.c.requirement_id)))
+                .where(RequirementModel.id.in_(from_workspace))
                 .order_by(RequirementModel.key)
             )
         ).all()
@@ -135,6 +127,16 @@ class RepositoryService:
         self, repository_id: uuid.UUID, body: UpdateRepositoryRequest
     ) -> RepositoryModel:
         row = await self.get_repository(repository_id)
+        if body.alias is not None and body.alias != row.alias:
+            existing = await self.session.scalar(
+                select(RepositoryModel).where(
+                    RepositoryModel.alias == body.alias,
+                    RepositoryModel.id != row.id,
+                )
+            )
+            if existing is not None:
+                raise ConflictError("仓库别名已存在", code="REPOSITORY_ALIAS_TAKEN")
+            row.alias = body.alias
         if body.remote_url is not None:
             row.remote_url = normalize_remote_url(body.remote_url)
         if body.subpath is not None:
@@ -166,12 +168,12 @@ class RepositoryService:
             .where(WorkspaceRepositoryModel.repository_id == repository_id)
             .limit(1)
         )
-        requirement_ref = await self.session.scalar(
-            select(RequirementRepositoryModel.repository_id)
-            .where(RequirementRepositoryModel.repository_id == repository_id)
-            .limit(1)
+        if workspace_ref is not None:
+            raise ConflictError("仓库仍有 Workspace 关联，请先解除关联")
+        await self.session.execute(
+            delete(RequirementRepositoryModel).where(
+                RequirementRepositoryModel.repository_id == repository_id
+            )
         )
-        if workspace_ref is not None or requirement_ref is not None:
-            raise ConflictError("仓库仍有需求或 Workspace 关联，请先解除关联")
         await self.session.delete(row)
         await self.session.commit()

@@ -7,6 +7,7 @@ import {
   type AgentLoopStepEvent,
   type AiSettings,
   type ChatAgentStep,
+  type FlightRecorder,
   type LoopBudget,
   type TraceDraft,
 } from "../../../runtime/index.ts";
@@ -290,6 +291,8 @@ export async function runRepoSummary(options: {
   prior?: RepoSummaryPrior;
   budget: LoopBudget;
   trace: (step: TraceDraft) => void;
+  recorder?: FlightRecorder;
+  parentAgentId?: string;
   systemPrompt?: string;
   onStep?: (event: AgentLoopStepEvent) => void;
   signal?: AbortSignal;
@@ -297,6 +300,28 @@ export async function runRepoSummary(options: {
   const systemPrompt = options.systemPrompt || getBuiltinSkillDocument("repo-summary").prompt;
   const scanned = scanRepositorySummaryInput(options.root, options.subpath || "");
   const tools = createRepoSummaryTools(options.root);
+  const agentId = `skill:repo-summary:${options.alias}`;
+  options.recorder?.emit({
+    agentId,
+    ...(options.parentAgentId ? { parentAgentId: options.parentAgentId } : {}),
+    kind: "context_assembled",
+    title: `repo-summary 确定性扫描完成（${options.alias} · ${scanned.entities.items.length} 实体 · 技术栈 ${scanned.techStack.items.join("/") || "无"}）`,
+    source: {
+      file: "frontend/client/skills/builtin/repo-summary/skill.ts",
+      fn: "runRepoSummary",
+    },
+    data: {
+      alias: options.alias,
+      rootPath: options.root,
+      subpath: options.subpath || "",
+      headSha: options.headSha,
+      techStack: scanned.techStack,
+      entitiesCount: scanned.entities.items.length,
+      structure: scanned.structure,
+      hasPriorRevision: Boolean(options.prior),
+      priorRevision: options.prior ?? null,
+    },
+  });
   let status: RepoSummaryPayload["status"] = "complete";
   let error = "";
   let profile = parseRepoSummaryModel("", scanned.entities);
@@ -315,13 +340,35 @@ export async function runRepoSummary(options: {
       tools,
       budget: options.budget,
       trace: options.trace,
+      recorder: options.recorder,
+      agentMeta: {
+        agentId,
+        ...(options.parentAgentId ? { parentAgentId: options.parentAgentId } : {}),
+      },
       onStep: options.onStep,
       signal: options.signal,
     });
-    profile = mergeRepoSummaryPrior(
-      parseRepoSummaryModel(outcome.content, scanned.entities),
-      options.prior,
-    );
+    const parsedModel = parseRepoSummaryModel(outcome.content, scanned.entities);
+    profile = mergeRepoSummaryPrior(parsedModel, options.prior);
+    options.recorder?.emit({
+      agentId,
+      ...(options.parentAgentId ? { parentAgentId: options.parentAgentId } : {}),
+      kind: "guardrail_event",
+      title: options.prior
+        ? "仓库摘要合并用户历史手工修订（保留自定义匹配词与业务说明）"
+        : `仓库摘要结构化解析完成（structured=${String(parsedModel.structured)}）`,
+      source: {
+        file: "frontend/client/skills/builtin/repo-summary/skill.ts",
+        fn: "mergeRepoSummaryPrior",
+      },
+      data: {
+        rule: "P-09_repo_summary_prior_merge",
+        rawModelOutput: outcome.content,
+        parsedBeforeMerge: parsedModel,
+        priorRevision: options.prior ?? null,
+        mergedFinal: profile,
+      },
+    });
     if (outcome.stop) {
       status = "incomplete";
       error =
@@ -435,6 +482,8 @@ export const repoSummarySkillHandler: RegisteredSkillHandler = {
       prior,
       budget,
       systemPrompt: doc.prompt,
+      recorder: ctx.recorder,
+      parentAgentId: ctx.parentAgentId,
       signal: ctx.signal,
       trace: () => undefined,
       onStep: (event) => {

@@ -1,10 +1,10 @@
 ---
 id: branch-review
-name: 版本分支代码审查
-description: 对照版本需求正文与各分支提交及净改动文件，识别不匹配、未覆盖、串需求污染与高危配置/SQL风险。
+name: 分支代码审查
+description: 对照需求正文、验收项与各分支提交及净改动文件，识别不匹配、未覆盖、串需求污染与高危配置/SQL风险；支持 @版本、单个 @Workspace 或 @需求 提测前自审。
 mode: isolated
 longRunning: true
-targetEntity: release
+targetEntity: none
 tools:
   - compare_staging
   - list_range_commits
@@ -15,6 +15,7 @@ tools:
 triggers:
   - 审查分支提交与需求是否一致
   - 检查版本分支风险和串需求
+  - 对照验收项自检当前 Workspace 或需求的代码改动
 budget:
   maxRounds: 200
   maxTokens: 80000

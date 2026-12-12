@@ -388,6 +388,21 @@ export function VirtualWorkspaceDialog({
             onSearch={setRepoSearch}
             onActive={setActiveId}
             onSelect={select}
+            onSelectMany={(reposToAdd) => {
+              const existingIds = new Set(drafts.map((d) => d.repositoryId));
+              const additions: Draft[] = reposToAdd
+                .filter((repo) => !existingIds.has(repo.id))
+                .map((repo) => ({
+                  repositoryId: repo.id,
+                  branch: "",
+                  fromRef: local ? repo.commit_compare_branch || "" : "",
+                  subpath: local ? repo.subpath || "" : "",
+                  mode: "worktree",
+                }));
+              if (!additions.length) return;
+              setDrafts((current) => [...current, ...additions]);
+              setActiveId(additions[0].repositoryId);
+            }}
             headingAction={
               local ? undefined : (
                 <button

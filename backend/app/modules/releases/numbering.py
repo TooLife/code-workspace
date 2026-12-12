@@ -42,6 +42,16 @@ def is_version_name(value: str) -> bool:
     return True
 
 
+def is_date_name(value: str) -> bool:
+    if _DATE.fullmatch(value.strip()) is None:
+        return False
+    try:
+        normalize_release_date(value.strip())
+    except AppError:
+        return False
+    return True
+
+
 def later_version(current: str, candidate: str) -> str:
     if version_parts(candidate) > version_parts(current):
         return normalize_version(candidate)

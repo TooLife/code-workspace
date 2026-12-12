@@ -90,10 +90,7 @@ class ArchiveService:
                         RequirementModel.id.in_(linked),
                     )
                 )
-                .options(
-                    selectinload(RequirementModel.acceptance_items),
-                    selectinload(RequirementModel.repositories),
-                )
+                .options(selectinload(RequirementModel.acceptance_items))
                 .order_by(RequirementModel.updated_at.desc())
             )
         ).all()

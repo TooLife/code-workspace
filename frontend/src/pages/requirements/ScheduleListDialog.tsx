@@ -1,8 +1,8 @@
 import { ApiClientError, apiFetch } from "../../api/client.ts";
-import { useScheduleRequirement } from "../../api/hooks.ts";
+import { useScheduleRequirement, useVersionNumbering } from "../../api/hooks.ts";
 import type { Release, Requirement } from "../../api/types.ts";
 import { ModalPortal, notify, ScheduleCalendar } from "../../components/Ui.tsx";
-import { batchName } from "../versions/release-calendar.ts";
+import { releaseDisplayName } from "../versions/release-calendar.ts";
 import { ReleaseDateField } from "../versions/ReleaseDateField.tsx";
 import { useState } from "react";
 
@@ -18,6 +18,13 @@ export function ScheduleListDialog({
   onScheduled?: (updated: Release) => void;
 }) {
   const schedule = useScheduleRequirement();
+  const numbering = useVersionNumbering();
+  const numberingEnabled = numbering.data?.enabled !== false;
+  const releaseLabel = release ? releaseDisplayName(release, numberingEnabled) : "";
+  const showReleaseVersion =
+    Boolean(release?.release_date) &&
+    Boolean(releaseLabel) &&
+    releaseLabel !== release?.release_date;
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState("");
   const [preview, setPreview] = useState<{ summary: string; token: string } | null>(null);
@@ -47,19 +54,16 @@ export function ScheduleListDialog({
         onClick={openDialog}
       >
         <ScheduleCalendar />
-        <span>
-          {release?.release_date ? (
-            <>
-              <strong>{release.release_date}</strong>
-              <small>{batchName(release.name)}</small>
-            </>
-          ) : (
-            <>
-              <strong>安排日期</strong>
-              <small>待排期</small>
-            </>
-          )}
-        </span>
+        {release?.release_date ? (
+          <span className="requirement-date-inline">
+            <strong>{release.release_date}</strong>
+            {showReleaseVersion ? <small>{releaseLabel}</small> : null}
+          </span>
+        ) : (
+          <span className="requirement-date-inline">
+            <strong>安排日期</strong>
+          </span>
+        )}
       </button>
       {open ? (
         <ModalPortal>
@@ -72,7 +76,8 @@ export function ScheduleListDialog({
               <strong>{requirement.title}</strong>
               {release ? (
                 <span>
-                  当前排期：{release.release_date || "日期待定"} · {batchName(release.name)}
+                  当前排期：{release.release_date || "日期待定"}
+                  {showReleaseVersion ? ` · ${releaseLabel}` : ""}
                 </span>
               ) : null}
             </div>
@@ -115,7 +120,7 @@ export function ScheduleListDialog({
                 <ReleaseDateField
                   value={date}
                   disabled={busy}
-                  plan={{ moveFrom: release?.release_date || "" }}
+                  plan={{ moveFrom: release?.release_date || "", allowExistingActive: true }}
                   onChange={(next) => {
                     setDate(next);
                     setPreview(null);

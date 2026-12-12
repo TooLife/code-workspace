@@ -9,6 +9,8 @@ export interface WorkbenchSettings {
   tools: {
     vscode: string;
     cursor: string;
+    grokBuild: string;
+    grokCli: string;
     idea: string;
     claude: string;
     codex: string;
@@ -29,7 +31,17 @@ export function loadWorkbenchSettings(
     parentFolder: path.resolve(fallbackParent),
     catalogFile: path.join(path.resolve(fallbackParent), "repos.yaml"),
     workspaceSources: [],
-    tools: { vscode: "", cursor: "", idea: "", claude: "", codex: "", cursorCli: "", opencode: "" },
+    tools: {
+      vscode: "",
+      cursor: "",
+      grokBuild: "",
+      grokCli: "",
+      idea: "",
+      claude: "",
+      codex: "",
+      cursorCli: "",
+      opencode: "",
+    },
   };
   try {
     const parsed = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as Partial<WorkbenchSettings>;

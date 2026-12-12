@@ -45,12 +45,25 @@ test("AI 密钥只提交给客户端，页面不回显密钥", async () => {
   expect(await screen.findByText("AI 密钥已保存在本机")).toBeTruthy();
   expect(document.body.textContent).not.toContain("secret-key");
   fireEvent.change(screen.getByLabelText("Cursor 命令"), { target: { value: "/tmp/cwm-tool.sh" } });
+  fireEvent.change(screen.getByLabelText("Grok Build 命令"), {
+    target: { value: "/usr/local/bin/grok-build" },
+  });
+  fireEvent.change(screen.getByLabelText("Grok Build CLI"), {
+    target: { value: "/Users/test/.grok/bin/grok" },
+  });
+  fireEvent.change(screen.getByLabelText("Cursor CLI"), {
+    target: { value: "/Users/test/.local/bin/cursor-agent" },
+  });
   fireEvent.change(screen.getByLabelText("AI 密钥"), { target: { value: "secret-key" } });
   fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
   await waitFor(() => {
     const posted = calls.find((call) => call.startsWith("PATCH /local/settings"));
     expect(posted).toContain("secret-key");
     expect(posted).toContain("/tmp/cwm-tool.sh");
+    expect(posted).toContain('"grokBuild":"/usr/local/bin/grok-build"');
+    expect(posted).toContain('"grokCli":"/Users/test/.grok/bin/grok"');
+    expect(posted).toContain('"cursorCli":"/Users/test/.local/bin/cursor-agent"');
+    expect(posted).not.toContain('"cursor-agent"');
   });
   expect(
     calls.filter((call) => call.includes("/api/")).some((call) => call.includes("secret-key")),

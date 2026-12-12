@@ -7,15 +7,35 @@ import { fileURLToPath } from "node:url";
 const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const compact = (source) => source.replace(/\s+/g, " ");
 
-test("Cursor Agent and Antigravity runtime launch contracts stay clean", () => {
+test("Cursor Agent, Grok Build, and Antigravity runtime launch contracts stay clean", () => {
   const launch = compact(
     fs.readFileSync(path.join(frontendDir, "client/runtime/tools/launch.ts"), "utf8"),
   );
   const commands = compact(
     fs.readFileSync(path.join(frontendDir, "client/runtime/tools/commands.ts"), "utf8"),
   );
+  const routes = compact(fs.readFileSync(path.join(frontendDir, "client/local-routes.ts"), "utf8"));
+  const settings = compact(
+    fs.readFileSync(path.join(frontendDir, "src/pages/settings/SettingsPage.tsx"), "utf8"),
+  );
+  const detail = compact(
+    fs.readFileSync(path.join(frontendDir, "src/pages/workbench/WorkspaceDetailPage.tsx"), "utf8"),
+  );
   assert.doesNotMatch(commands, /Antigravity IDE\.app|antigravity-ide/);
-  assert.match(launch, /ide === "cursor-agent" \? \[workingDirectory\]/);
+  assert.match(commands, /"cursor-agent": "cursor"/);
+  assert.match(commands, /"grok-build": "grokBuild"/);
+  assert.match(commands, /"grok-cli": "grokCli"/);
+  assert.match(
+    launch,
+    /ide === "cursor-agent" \|\| ide === "grok-build" \? \["--classic", workingDirectory\]/,
+  );
+  assert.match(launch, /"grok-cli": "grok"/);
   assert.doesNotMatch(launch, /"--chat"/);
   assert.doesNotMatch(launch, /"cursor-agent": "cursor-agent"/);
+  assert.match(routes, /resolveToolCommandForIde\(body\.ide, state\.tools\)/);
+  assert.doesNotMatch(routes, /state\.tools\[body\.ide\]/);
+  assert.doesNotMatch(settings, /"cursor-agent"\s*:/);
+  assert.match(detail, /id: "cursor-agent", label: "Cursor Agent"/);
+  assert.match(detail, /id: "grok-build", label: "Grok Build"/);
+  assert.match(detail, /id: "grok-cli", label: "Grok Build 终端"/);
 });

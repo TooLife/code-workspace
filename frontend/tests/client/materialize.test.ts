@@ -217,3 +217,128 @@ test("没有本机目录时按远程地址克隆，挂载目录使用仓库别�
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("仓库修改别名后不影响已挂载的 Workspace 目录、同步状态与提交读取", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-alias-rename-"));
+  const bare = path.join(root, "origin.git");
+  const seed = path.join(root, "seed");
+  const parent = path.join(root, "parent");
+  const home = path.join(root, "home");
+  fs.mkdirSync(parent);
+  await exec("git", ["init", "--bare", "-b", "main", bare]);
+  await exec("git", ["clone", bare, seed]);
+  await exec("git", ["-C", seed, "config", "user.email", "t@example.com"]);
+  await exec("git", ["-C", seed, "config", "user.name", "t"]);
+  fs.writeFileSync(path.join(seed, "README"), "hi\n");
+  await exec("git", ["-C", seed, "add", "README"]);
+  await exec("git", ["-C", seed, "commit", "-m", "init"]);
+  await exec("git", ["-C", seed, "push", "origin", "main"]);
+
+  const repositoryId = "22222222-2222-2222-2222-222222222222";
+  const workspaceId = "ws-alias-rename";
+  let currentAlias = "billing-old";
+
+  const api = http.createServer((request, response) => {
+    const url = request.url || "";
+    if (request.method === "GET" && url === "/api/workspaces/" + workspaceId) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          id: workspaceId,
+          slug: "renamecheck",
+          description: "alias rename",
+          repositories: [
+            {
+              repository_id: repositoryId,
+              branch: "feature-rename",
+              from_ref: "main",
+              mode: "worktree",
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (request.method === "GET" && url === "/api/repositories/" + repositoryId) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          id: repositoryId,
+          alias: currentAlias,
+          remote_url: bare,
+          subpath: "",
+          commit_compare_branch: "main",
+        }),
+      );
+      return;
+    }
+    if (request.method === "POST" && url.endsWith("/mount-receipts")) {
+      response.writeHead(201, { "content-type": "application/json" });
+      response.end("{}");
+      return;
+    }
+    response.writeHead(500);
+    response.end("unexpected " + url);
+  });
+  await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
+  const address = api.address();
+  if (!address || typeof address === "string") throw new Error("测试端口无效");
+  const client = await buildClient({
+    apiOrigin: "http://127.0.0.1:" + address.port,
+    home,
+    staticDir: path.join(home, "missing-dist"),
+  });
+  const port = await client.listen({ host: "127.0.0.1", port: 0 });
+  const origin = typeof port === "string" ? port : "http://127.0.0.1:" + port;
+  try {
+    assert.equal(
+      (
+        await fetch(origin + "/local/settings", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ root: parent }),
+        })
+      ).status,
+      200,
+    );
+    const created = await fetch(origin + "/local/workspaces/" + workspaceId + "/materialize", {
+      method: "POST",
+    });
+    const createdBody = (await created.json()) as { path: string };
+    assert.equal(created.status, 200);
+    assert.equal(fs.existsSync(path.join(createdBody.path, "billing-old")), true);
+
+    // 模拟重命名仓库别名，并且清掉 state.json 中新加的 repositoryFolders 以验证历史老挂载也能无损识别
+    currentAlias = "billing-renamed";
+    const stateFile = path.join(home, "state.json");
+    const savedState = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
+      mounts: Record<
+        string,
+        { directory: string; workspaceFile: string; repositoryFolders?: unknown }
+      >;
+    };
+    delete savedState.mounts[workspaceId].repositoryFolders;
+    fs.writeFileSync(stateFile, JSON.stringify(savedState, null, 2));
+
+    const foldersRes = await fetch(origin + "/local/workspaces/" + workspaceId + "/folders");
+    const foldersBody = (await foldersRes.json()) as {
+      needsSync?: boolean;
+      folders: Array<{ repositoryId: string; exists: boolean }>;
+    };
+    assert.equal(foldersRes.status, 200);
+    assert.equal(foldersBody.needsSync, false);
+    assert.deepEqual(foldersBody.folders, [{ repositoryId, exists: true }]);
+
+    const commitsRes = await fetch(
+      origin + `/local/workspaces/${workspaceId}/repositories/${repositoryId}/commits?compare=main`,
+    );
+    const commitsBody = (await commitsRes.json()) as { unavailable?: string; branch?: string };
+    assert.equal(commitsRes.status, 200);
+    assert.equal(commitsBody.unavailable, undefined);
+    assert.equal(commitsBody.branch, "feature-rename");
+  } finally {
+    await client.close();
+    api.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -320,7 +320,7 @@ export async function auditLocalVersion(
       2,
     ),
   );
-  if (!results.length) throw new Error("所有关联分支相对对比分支均无改动，无可审查的仓库");
+  if (!results.length) throw new Error("所有关联分支相对基线分支均无改动，无可审查的仓库");
   const snapshot = {
     type: "release-integrity",
     formatVersion: 5,

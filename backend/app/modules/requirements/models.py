@@ -23,10 +23,6 @@ class RequirementModel(TimestampMixin, Base):
         cascade="all, delete-orphan",
         order_by="AcceptanceItemModel.sort_order",
     )
-    repositories: Mapped[list[RequirementRepositoryModel]] = relationship(
-        back_populates="requirement",
-        cascade="all, delete-orphan",
-    )
 
 
 class AcceptanceItemModel(Base):
@@ -44,6 +40,8 @@ class AcceptanceItemModel(Base):
 
 
 class RequirementRepositoryModel(Base):
+    """Legacy table retained for historical data safety; no longer written by domain logic."""
+
     __tablename__ = "requirement_repositories"
 
     requirement_id: Mapped[uuid.UUID] = mapped_column(
@@ -55,5 +53,3 @@ class RequirementRepositoryModel(Base):
     branch: Mapped[str] = mapped_column(String(200))
     from_ref: Mapped[str] = mapped_column(String(200), default="")
     mode: Mapped[str] = mapped_column(String(16), default="worktree")
-
-    requirement: Mapped[RequirementModel] = relationship(back_populates="repositories")

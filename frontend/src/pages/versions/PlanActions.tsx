@@ -153,12 +153,14 @@ export function PlanActions({
   requirements: Requirement[];
 }) {
   const [mode, setMode] = useState<"edit" | "split" | null>(null);
-  if (release.archived_at || release.published_at) return null;
+  if (release.archived_at) return null;
   return (
     <>
-      <button type="button" onClick={() => setMode("edit")}>
-        调整发布计划
-      </button>
+      {release.published_at ? null : (
+        <button type="button" onClick={() => setMode("edit")}>
+          调整发布计划
+        </button>
+      )}
       <button type="button" disabled={!requirements.length} onClick={() => setMode("split")}>
         调整排期
       </button>
@@ -294,7 +296,11 @@ function PlanDialog({
                   <ReleaseDateField
                     value={date}
                     disabled={busy}
-                    plan={mode === "edit" ? { moveFrom: release.release_date || "" } : {}}
+                    plan={
+                      mode === "edit"
+                        ? { moveFrom: release.release_date || "" }
+                        : { allowExistingActive: true }
+                    }
                     onChange={(next) => {
                       setDate(next);
                       setPreview(null);

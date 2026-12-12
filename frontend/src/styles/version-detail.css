@@ -494,8 +494,7 @@
   )
   button,
 :root body :is(.button-link, .secondary-link),
-:root body button.primary,
-:root body .open-control .open-split button {
+:root body button.primary {
   box-sizing: border-box;
   height: var(--action-height);
   min-height: var(--action-height);

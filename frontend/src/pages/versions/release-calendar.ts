@@ -59,7 +59,15 @@ export function daysUntilRelease(date?: string | null) {
 }
 
 export function batchName(name?: string) {
-  return name?.startsWith("待定版本") ? "未编号" : name || "未编号";
+  return !name || name.startsWith("待定") ? "未编号" : name;
+}
+
+export function releaseDisplayName(
+  release: { name?: string | null; release_date?: string | null },
+  numberingEnabled = true,
+) {
+  if (!numberingEnabled) return release.release_date || "日期待定";
+  return batchName(release.name || undefined);
 }
 
 export function nextReleaseName(name: string) {

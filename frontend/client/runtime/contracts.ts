@@ -1,16 +1,21 @@
-export type Ide =
-  | "vscode"
-  | "cursor"
-  | "cursor-agent"
-  | "idea"
-  | "codex"
-  | "claude"
-  | "opencode"
-  | "antigravity"
-  | "codex-cli"
-  | "cursor-cli"
-  | "opencode-cli"
-  | "claudecode-cli";
+export const VALID_IDES = [
+  "vscode",
+  "cursor",
+  "cursor-agent",
+  "grok-build",
+  "grok-cli",
+  "idea",
+  "codex",
+  "claude",
+  "opencode",
+  "antigravity",
+  "codex-cli",
+  "cursor-cli",
+  "opencode-cli",
+  "claudecode-cli",
+] as const;
+
+export type Ide = (typeof VALID_IDES)[number];
 
 export type Agent = "none" | "claude" | "codex";
 

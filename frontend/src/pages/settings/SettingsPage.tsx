@@ -16,115 +16,268 @@ import {
   useSelectDirectory,
   useTestAiModel,
 } from "../../api/local.ts";
-import type { NotificationChannel } from "../../api/types.ts";
+import type {
+  NotificationChannel,
+  VersionNumbering,
+  VersionNumberingItemPreview,
+  VersionNumberingPreview,
+} from "../../api/types.ts";
+import { ArrowRight, Lock } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { SettingsSymbol, SoftPath, ToastMessage } from "../../components/Ui.tsx";
 import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
 
-function BaselineDialog({
-  open,
-  baseline,
+const VERSION_INPUT_PATTERN = /^V?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/i;
+
+function numberingStatusLabel(item: VersionNumberingItemPreview) {
+  if (item.status === "archived") return "已归档";
+  if (item.status === "published") return "已发布";
+  if (item.status === "planned") return "待发布";
+  return "待定";
+}
+
+function VersionNumberingPanel({
+  data,
   pending,
+  saved,
   error,
-  onChange,
-  onClose,
   onSave,
 }: {
-  open: boolean;
-  baseline: string;
+  data: VersionNumbering;
   pending: boolean;
+  saved: boolean;
   error: string;
-  onChange: (value: string) => void;
-  onClose: () => void;
-  onSave: (onSuccess: () => void) => void;
+  onSave: (body: { enabled: boolean; start_version?: string }) => void;
 }) {
-  const [preview, setPreview] = useState("");
+  const [enabled, setEnabled] = useState(data.enabled !== false);
+  const [startVersion, setStartVersion] = useState(
+    data.start_version || data.baseline || "V1.9.13",
+  );
+  const [preview, setPreview] = useState<VersionNumberingPreview | null>(null);
   const [previewError, setPreviewError] = useState("");
   const [previewing, setPreviewing] = useState(false);
-  const busy = pending || previewing;
+
+  const serverEnabled = data.enabled !== false;
+  const serverStart = data.start_version || data.baseline || "V1.9.13";
+
   useEffect(() => {
-    if (!open) {
-      setPreview("");
+    setEnabled(serverEnabled);
+    setStartVersion(serverStart);
+    setPreview(null);
+    setPreviewError("");
+  }, [serverEnabled, serverStart]);
+
+  const trimmedStart = startVersion.trim();
+  const dirty =
+    enabled !== serverEnabled ||
+    (enabled && trimmedStart.toUpperCase() !== serverStart.toUpperCase());
+
+  useEffect(() => {
+    if (!dirty) {
+      setPreview(null);
       setPreviewError("");
+      return;
     }
-  }, [open]);
-  if (!open) return null;
+    if (enabled && !VERSION_INPUT_PATTERN.test(trimmedStart)) {
+      setPreview(null);
+      setPreviewError(
+        trimmedStart ? "版本号格式应为 V1.9.26（三段数字，末段 0~99）" : "请填写开始版本号",
+      );
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setPreviewing(true);
+      setPreviewError("");
+      const params = new URLSearchParams({ enabled: String(enabled) });
+      if (enabled) params.set("start_version", trimmedStart);
+      void apiFetch<VersionNumberingPreview>(
+        "/api/settings/version-numbering/preview?" + params.toString(),
+      )
+        .then((result) => {
+          if (!cancelled) setPreview(result);
+        })
+        .catch((reason: unknown) => {
+          if (!cancelled) {
+            setPreview(null);
+            setPreviewError(reason instanceof Error ? reason.message : "无法生成预览");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setPreviewing(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [dirty, enabled, trimmedStart]);
+
+  const rows = [...(preview?.items ?? data.items ?? [])].reverse();
+  const changedCount = rows.filter((item) => item.changed).length;
+  const frozenCount = rows.filter((item) => item.frozen).length;
+  const canSave =
+    dirty && !pending && !previewing && !previewError && (!enabled || Boolean(trimmedStart));
+
   return (
-    <>
-      <div className="dialog-overlay" onClick={() => !busy && onClose()} />
-      <div className="dialog-content release-plan-dialog" role="dialog" aria-label="版本编号设置">
-        <h2>版本编号设置</h2>
-        <p>设置最近已发布版本作为初始基准，未发布版本按日期顺延编号。</p>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!preview) {
-              setPreviewing(true);
-              setPreviewError("");
-              void apiFetch<{ summary: string }>(
-                "/api/settings/version-numbering/preview?baseline=" + encodeURIComponent(baseline),
-              )
-                .then((result) => setPreview(result.summary))
-                .catch((reason: unknown) => {
-                  setPreviewError(reason instanceof Error ? reason.message : "无法预览");
-                })
-                .finally(() => setPreviewing(false));
-              return;
-            }
-            onSave(() => {
-              setPreview("");
-              onClose();
-            });
-          }}
+    <div className="vn-panel">
+      <div className="vn-switch-row">
+        <div className="vn-switch-copy">
+          <strong>开启版本号功能</strong>
+          <small>
+            {enabled
+              ? "未发布版本将按「开始版本号」顺延编号（末段满 99 进位），已归档版本保持冻结不变。"
+              : "已关闭版本号功能：系统默认使用发布日期作为版本名称；历史已归档版本号保留在记录中，重新开启即可恢复。"}
+          </small>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label="开启版本号功能"
+          className={"vn-switch" + (enabled ? " is-on" : "")}
+          disabled={pending}
+          onClick={() => setEnabled((value) => !value)}
         >
-          {preview ? (
-            <div className="release-preview">
-              <h3>编号变更预览</h3>
-              <p>{preview}</p>
-              <small>仅更新编号基准与未发布版本编号，需求和 Workspace 的稳定关联保持不变。</small>
-            </div>
-          ) : (
-            <label>
-              最近已发布版本
-              <input
-                aria-label="版本基准"
-                value={baseline}
-                required
-                onChange={(event) => {
-                  onChange(event.target.value);
-                  setPreview("");
-                }}
-              />
-              <small>首次基准 V1.9.12；下一个版本 V1.9.13。V1.9.99 后为 V1.10.0。</small>
-            </label>
-          )}
-          {previewError ? <p role="alert">{previewError}</p> : null}
-          {error ? <p role="alert">{error}</p> : null}
-          <div className="dialog-actions">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => (preview ? setPreview("") : onClose())}
-            >
-              {preview ? "返回调整" : "取消"}
-            </button>
-            <button className="primary" type="submit" disabled={busy || !baseline.trim()}>
-              {busy ? "处理中…" : preview ? "确认保存" : "预览"}
-            </button>
-          </div>
-        </form>
+          <span className="vn-switch-thumb" />
+        </button>
       </div>
-    </>
+
+      {enabled ? (
+        <div className="vn-start-row">
+          <label>
+            开始版本号
+            <input
+              aria-label="开始版本号"
+              value={startVersion}
+              disabled={pending}
+              placeholder="例如 V1.9.26"
+              onChange={(event) => setStartVersion(event.target.value)}
+            />
+            <small>
+              首个未发布且有日期的版本将从该版本号起顺延；如与已归档版本重复将自动顺延跳过。
+            </small>
+          </label>
+          <div className="vn-meta-pills">
+            <span>
+              最近已发布 <strong>{data.latest || "—"}</strong>
+            </span>
+            <span>
+              已归档冻结 <strong>{frozenCount}</strong>
+            </span>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="vn-preview-box">
+        <div className="vn-preview-head">
+          <span>
+            全部当前版本预览 <small>{rows.length}</small>
+          </span>
+          <span className="vn-preview-summary">
+            {previewing
+              ? "计算预览中…"
+              : changedCount > 0
+                ? `将变更 ${changedCount} 项`
+                : "当前无变更"}
+          </span>
+        </div>
+        {preview?.summary ? <p className="vn-preview-caption">{preview.summary}</p> : null}
+        {rows.length ? (
+          <div className="vn-preview-table-wrap">
+            <table className="vn-preview-table">
+              <thead>
+                <tr>
+                  <th>发布日期</th>
+                  <th>状态</th>
+                  <th>当前展示</th>
+                  <th>生效后</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((item) => (
+                  <tr
+                    key={item.id}
+                    className={
+                      (item.changed ? "is-changed " : "") + (item.frozen ? "is-frozen" : "")
+                    }
+                  >
+                    <td className="vn-col-date">{item.release_date || "待定"}</td>
+                    <td>
+                      <span className={"vn-status-pill is-" + item.status}>
+                        {item.frozen ? <Lock size={10} /> : null}
+                        {numberingStatusLabel(item)}
+                      </span>
+                    </td>
+                    <td>
+                      <code>{item.current_name}</code>
+                    </td>
+                    <td>
+                      {item.changed ? (
+                        <span className="vn-change-cell">
+                          <ArrowRight size={12} />
+                          <code className="is-next">{item.next_name}</code>
+                        </span>
+                      ) : (
+                        <code className="is-same">{item.next_name}</code>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="vn-preview-empty">暂无发布版本记录。</p>
+        )}
+      </div>
+
+      {previewError ? <p role="alert">{previewError}</p> : null}
+      {error ? <p role="alert">{error}</p> : null}
+      {saved && !dirty ? <ToastMessage>版本号设置已保存</ToastMessage> : null}
+
+      <div className="workspace-actions settings-card-actions">
+        <button
+          type="button"
+          className="primary"
+          disabled={!canSave}
+          onClick={() =>
+            onSave({
+              enabled,
+              ...(enabled ? { start_version: trimmedStart } : {}),
+            })
+          }
+        >
+          {pending ? "保存中…" : "保存版本号设置"}
+        </button>
+        {dirty ? (
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => {
+              setEnabled(serverEnabled);
+              setStartVersion(serverStart);
+              setPreview(null);
+              setPreviewError("");
+            }}
+          >
+            撤销修改
+          </button>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
 const TOOLS = [
   ["vscode", "VS Code", "VS Code", "code"],
-  ["cursor", "Cursor", "Cursor 命令", "cursor"],
+  ["cursor", "Cursor / Cursor Agent", "Cursor 命令", "cursor"],
+  ["grokBuild", "Grok Build", "Grok Build 命令", "grok-build"],
   ["idea", "IntelliJ IDEA", "IntelliJ IDEA", "idea"],
+  ["grokCli", "Grok Build CLI", "Grok Build CLI", "grok"],
   ["claude", "Claude Code CLI", "Claude Code CLI", "claude"],
   ["codex", "Codex", "Codex", "codex"],
-  ["cursorCli", "Cursor CLI / Agent", "Cursor CLI / Agent", "cursor-agent"],
+  ["cursorCli", "Cursor CLI", "Cursor CLI", "cursor-agent"],
   ["opencode", "OpenCode CLI", "OpenCode CLI", "opencode"],
 ] as const;
 
@@ -285,8 +438,6 @@ export function SettingsPage() {
   const saveBaseline = useSaveVersionBaseline();
   const pushPlanSettings = usePushPlanSettings();
   const savePushPlanSettings = useSavePushPlanSettings();
-  const [baseline, setBaseline] = useState("");
-  const [baselineOpen, setBaselineOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
   const [versionType, setVersionType] = useState("");
   const [tools, setTools] = useState<Record<string, string>>({});
@@ -314,9 +465,6 @@ export function SettingsPage() {
     pushPlanSettings.data && typeof pushPlanSettings.data.project_name === "string"
       ? pushPlanSettings.data
       : null;
-  useEffect(() => {
-    if (numberingData) setBaseline(numberingData.baseline);
-  }, [numberingData]);
   useEffect(() => {
     if (!pushDefaults) return;
     setProjectName(pushDefaults.project_name);
@@ -353,13 +501,11 @@ export function SettingsPage() {
               className="settings-form"
               onSubmit={(event) => {
                 event.preventDefault();
+                const nextTools = Object.fromEntries(TOOLS.map(([key]) => [key, tools[key] || ""]));
                 save.mutate(
                   {
                     git,
-                    tools: {
-                      ...tools,
-                      "cursor-agent": tools.cursorCli || tools["cursor-agent"] || "",
-                    },
+                    tools: nextTools,
                     ai: { baseUrl, model, ...(apiKey ? { apiKey } : {}) },
                   },
                   {
@@ -549,26 +695,21 @@ export function SettingsPage() {
               <article id="settings-version-numbering" className="settings-section">
                 <div className="settings-copy">
                   <h2>版本编号</h2>
-                  <p>以发布日期组织版本，版本号自动顺延。</p>
+                  <p>控制是否启用自动版本号；关闭时默认使用发布日期作为版本名称。</p>
                 </div>
                 <div className="settings-fields">
                   {numberingData ? (
-                    <>
-                      <p>
-                        初始基准 <strong>{numberingData.baseline}</strong>
-                      </p>
-                      <p>
-                        最近已发布 <strong>{numberingData.latest}</strong>
-                      </p>
-                      <small>末段达到 99 后进位；发布记录产生后基准锁定。</small>
-                      {numberingData.published_count ? null : (
-                        <div className="workspace-actions settings-card-actions">
-                          <button type="button" onClick={() => setBaselineOpen(true)}>
-                            版本编号设置
-                          </button>
-                        </div>
-                      )}
-                    </>
+                    <VersionNumberingPanel
+                      data={numberingData}
+                      pending={saveBaseline.isPending}
+                      saved={saveBaseline.isSuccess}
+                      error={
+                        saveBaseline.error instanceof ApiClientError
+                          ? saveBaseline.error.message
+                          : ""
+                      }
+                      onSave={(body) => saveBaseline.mutate(body)}
+                    />
                   ) : (
                     <p className="muted">{numbering.isError ? "版本编号加载失败" : "加载中…"}</p>
                   )}
@@ -688,15 +829,6 @@ export function SettingsPage() {
             </form>
           </div>
         )}
-        <BaselineDialog
-          open={baselineOpen}
-          baseline={baseline}
-          pending={saveBaseline.isPending}
-          error={saveBaseline.error instanceof ApiClientError ? saveBaseline.error.message : ""}
-          onChange={setBaseline}
-          onClose={() => setBaselineOpen(false)}
-          onSave={(onDone) => saveBaseline.mutate(baseline.trim(), { onSuccess: onDone })}
-        />
       </section>
     </WorkbenchFrame>
   );

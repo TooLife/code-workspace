@@ -91,16 +91,16 @@ export function RegisterRepositoryButton({ disabled = false }: { disabled?: bool
                     />
                   </label>
                   <label>
-                    Commit 对比分支
+                    基线分支
                     <input
-                      aria-label="Commit 对比分支"
+                      aria-label="基线分支"
                       value={compare}
                       required
                       maxLength={200}
                       placeholder="production 或 origin/main"
                       onChange={(event) => setCompare(event.target.value)}
                     />
-                    <small>Workspace 提交记录将拉取此远端分支的最新提交进行对比。</small>
+                    <small>新建分支的默认来源，同时作为提交记录与版本审查的对比基线。</small>
                   </label>
                   <label className="repository-review-toggle">
                     <input

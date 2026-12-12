@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertTriangle,
   Calendar,
   Clock,
@@ -8,6 +9,7 @@ import {
   GitBranchPlus,
   MoreHorizontal,
   Plus,
+  SearchCode,
   Sparkles,
   Trash2,
   X,
@@ -33,6 +35,17 @@ import {
 import { ApiClientError } from "../../api/client.ts";
 import { useLocalSettings } from "../../api/local.ts";
 import type { ChatHandoffState } from "../../lib/agent-handoff.ts";
+import {
+  clearChatDraft,
+  EMPTY_CHAT_DRAFT,
+  ensureChatTab,
+  hasDraftContent,
+  NEW_CHAT_DRAFT_KEY,
+  removeChatTab,
+  replaceChatTab,
+  setChatDraft,
+  useChatWorkspaceState,
+} from "../../lib/chat-draft-store.ts";
 import { buildContextUsageSnapshot } from "../../lib/context-usage.ts";
 import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
 import { ChatActionCardView } from "./ChatActionCard.tsx";
@@ -44,8 +57,25 @@ import {
 } from "./ChatContextUsage.tsx";
 import { ChatMarkdown, CopyMessageButton } from "./ChatMarkdown.tsx";
 import { ChatStepTimeline } from "./ChatStepTimeline.tsx";
+import { AgentXRayDrawer } from "./xray/AgentXRayDrawer.tsx";
 
-const STARTER_PROMPTS = [
+const XRAY_OPEN_STORAGE_KEY = "cwm.chat.xray.open";
+
+function readInitialXRayOpen(): boolean {
+  try {
+    return window.localStorage?.getItem(XRAY_OPEN_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+const STARTER_PROMPTS: Array<{
+  icon: typeof FilePlus2;
+  title: string;
+  desc: string;
+  prompt: string;
+  skillId?: string;
+}> = [
   {
     icon: FilePlus2,
     title: "创建需求",
@@ -64,6 +94,13 @@ const STARTER_PROMPTS = [
     title: "需求排期",
     desc: "自动预览版本号顺延变化，确认后安排发布日期",
     prompt: "帮我查一下当前待排期的需求，并预览安排到下周五的版本号变化",
+  },
+  {
+    icon: SearchCode,
+    title: "全链路代码检索",
+    desc: "跨本机仓库追踪业务流转、接口契约与源码坐标",
+    prompt: "帮我检索并梳理预包装商品在 ERP 系统中不同模块间的全链路流程",
+    skillId: "code-search",
   },
   {
     icon: GitBranchPlus,
@@ -102,11 +139,16 @@ export function ChatPage() {
   const renameSession = useRenameChatSession();
   const deleteSession = useDeleteChatSession();
 
-  const [openTabs, setOpenTabs] = useState<string[]>(() => (paramId ? [paramId] : []));
-  const [input, setInput] = useState("");
-  const [mentions, setMentions] = useState<ChatMention[]>([]);
-  const [selectedSkill, setSelectedSkill] = useState<AgentSkillSummary | null>(null);
-  const [pendingSkillId, setPendingSkillId] = useState("");
+  const workspaceState = useChatWorkspaceState();
+  const draftKey = paramId || NEW_CHAT_DRAFT_KEY;
+  const activeDraft = workspaceState.drafts[draftKey] ?? EMPTY_CHAT_DRAFT;
+  const openTabs = workspaceState.openTabs;
+  const input = activeDraft.input;
+  const mentions = activeDraft.mentions;
+  const selectedSkill: AgentSkillSummary | null = useMemo(() => {
+    if (!activeDraft.skillId) return null;
+    return (skillsQuery.data?.items ?? []).find((item) => item.id === activeDraft.skillId) ?? null;
+  }, [activeDraft.skillId, skillsQuery.data]);
   const [streaming, setStreaming] = useState(false);
   const [live, setLive] = useState<LiveDraft | null>(null);
   const [liveSkillJob, setLiveSkillJob] = useState<{
@@ -121,13 +163,29 @@ export function ChatPage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
+  const [xrayOpen, setXrayOpen] = useState<boolean>(readInitialXRayOpen);
+  const [selectedXRayRunId, setSelectedXRayRunId] = useState("");
+  const [liveXRayRunId, setLiveXRayRunId] = useState("");
+  const [focusXRayMessageId, setFocusXRayMessageId] = useState("");
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
+  function setInput(next: string) {
+    setChatDraft(draftKey, (prev) => ({ ...prev, input: next }));
+  }
+
+  function setMentions(next: ChatMention[]) {
+    setChatDraft(draftKey, (prev) => ({ ...prev, mentions: next }));
+  }
+
+  function setSelectedSkill(skill: AgentSkillSummary | null) {
+    setChatDraft(draftKey, (prev) => ({ ...prev, skillId: skill?.id || "" }));
+  }
+
   useEffect(() => {
     if (paramId) {
-      setOpenTabs((current) => (current.includes(paramId) ? current : [...current, paramId]));
+      ensureChatTab(paramId);
     }
   }, [paramId]);
 
@@ -136,7 +194,18 @@ export function ChatPage() {
     setMenuOpen(false);
     setRenaming(false);
     setLiveUsage(null);
+    setSelectedXRayRunId("");
+    setFocusXRayMessageId("");
   }, [paramId, location.key]);
+
+  function updateXRayOpen(next: boolean) {
+    setXrayOpen(next);
+    try {
+      window.localStorage?.setItem(XRAY_OPEN_STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   useEffect(() => {
     const handoff = location.state as ChatHandoffState | null;
@@ -146,41 +215,19 @@ export function ChatPage() {
     ) {
       return;
     }
-    if (handoff.prefillMentions?.length) {
-      const seen = new Set<string>();
-      const nextMentions = handoff.prefillMentions.filter((item) => {
-        const key = `${item.type}:${item.id}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      setMentions(nextMentions);
-    }
-    if (handoff.prefillInput !== undefined) {
-      setInput(handoff.prefillInput);
-    }
-    if (handoff.prefillSkillId) {
-      const matched = (skillsQuery.data?.items ?? []).find(
-        (item) => item.id === handoff.prefillSkillId,
-      );
-      if (matched) {
-        setSelectedSkill(matched);
-        setPendingSkillId("");
-      } else {
-        setPendingSkillId(handoff.prefillSkillId);
-      }
-    }
+    const nextMentions = handoff.prefillMentions?.length
+      ? handoff.prefillMentions.filter((item, idx, arr) => {
+          const key = `${item.type}:${item.id}`;
+          return arr.findIndex((other) => `${other.type}:${other.id}` === key) === idx;
+        })
+      : null;
+    setChatDraft(draftKey, (prev) => ({
+      input: handoff.prefillInput !== undefined ? handoff.prefillInput : prev.input,
+      mentions: nextMentions ?? prev.mentions,
+      skillId: handoff.prefillSkillId || prev.skillId,
+    }));
     navigate(location.pathname, { replace: true, state: null });
-  }, [location.pathname, location.state, navigate, skillsQuery.data]);
-
-  useEffect(() => {
-    if (!pendingSkillId) return;
-    const matched = (skillsQuery.data?.items ?? []).find((item) => item.id === pendingSkillId);
-    if (matched) {
-      setSelectedSkill(matched);
-      setPendingSkillId("");
-    }
-  }, [pendingSkillId, skillsQuery.data]);
+  }, [draftKey, location.pathname, location.state, navigate]);
 
   useEffect(() => {
     if (!contextOpen || reportOpen) return;
@@ -225,29 +272,46 @@ export function ChatPage() {
   );
 
   function closeTab(tabId: string) {
-    const next = openTabs.filter((id) => id !== tabId);
-    setOpenTabs(next);
+    const remainingPersisted = openTabs.filter((id) => id !== tabId && id !== NEW_CHAT_DRAFT_KEY);
+    removeChatTab(tabId);
+    if (tabId === NEW_CHAT_DRAFT_KEY) {
+      if (!paramId && remainingPersisted.length > 0) {
+        navigate(`/chat/${remainingPersisted[remainingPersisted.length - 1]}`, { replace: true });
+      }
+      return;
+    }
     if (tabId === paramId) {
-      const fallback = next[next.length - 1];
+      const fallback = remainingPersisted[remainingPersisted.length - 1];
       navigate(fallback ? `/chat/${fallback}` : "/chat", { replace: true });
     }
   }
 
-  async function handleSend(overrideText?: string) {
+  async function handleSend(
+    overrideText?: string,
+    options?: {
+      preserveMentions?: boolean;
+      skillId?: string | null;
+      skill?: AgentSkillSummary | null;
+    },
+  ) {
     const rawContent = (overrideText ?? input).trim();
-    const activeSkill = overrideText ? null : selectedSkill;
-    if ((!rawContent && !activeSkill) || streaming) return;
-    const content = activeSkill
-      ? rawContent.startsWith(`/${activeSkill.id}`)
+    const activeSkillId =
+      options && ("skillId" in options || "skill" in options)
+        ? (options.skillId ?? options.skill?.id ?? "")
+        : overrideText !== undefined
+          ? ""
+          : (selectedSkill?.id ?? "");
+    if ((!rawContent && !activeSkillId) || streaming) return;
+    const content = activeSkillId
+      ? rawContent.startsWith(`/${activeSkillId}`)
         ? rawContent
         : rawContent
-          ? `/${activeSkill.id} ${rawContent}`
-          : `/${activeSkill.id}`
+          ? `/${activeSkillId} ${rawContent}`
+          : `/${activeSkillId}`
       : rawContent;
-    const currentMentions = overrideText ? [] : mentions;
-    setInput("");
-    setMentions([]);
-    setSelectedSkill(null);
+    const currentMentions =
+      overrideText !== undefined && !options?.preserveMentions ? [] : mentions;
+    clearChatDraft(draftKey);
     setLiveSkillJob(null);
     setStreaming(true);
     setLive({
@@ -267,9 +331,7 @@ export function ChatPage() {
       if (!sessionId) {
         const created = await createSession.mutateAsync("新对话");
         sessionId = created.id;
-        setOpenTabs((current) =>
-          current.includes(created.id) ? current : [...current, created.id],
-        );
+        replaceChatTab(NEW_CHAT_DRAFT_KEY, created.id);
         navigate(`/chat/${created.id}`, { replace: true });
       }
 
@@ -278,11 +340,16 @@ export function ChatPage() {
         {
           content,
           mentions: currentMentions,
-          ...(activeSkill ? { skill: { id: activeSkill.id } } : {}),
+          ...(activeSkillId ? { skill: { id: activeSkillId } } : {}),
         },
         {
           onTitleUpdated: () => {
             void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+          },
+          onXRayRun: (runId) => {
+            setLiveXRayRunId(runId);
+            setSelectedXRayRunId(runId);
+            setFocusXRayMessageId("");
           },
           onSkillJob: (job) => {
             setLiveSkillJob(job);
@@ -327,6 +394,8 @@ export function ChatPage() {
             void queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
             void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
             void queryClient.invalidateQueries({ queryKey: ["agent-context-meta", sessionId] });
+            void queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
+            void queryClient.invalidateQueries({ queryKey: ["agent-xray-run"] });
           },
           onError: (message) => {
             setLive((prev) => (prev ? { ...prev, error: message } : prev));
@@ -364,13 +433,12 @@ export function ChatPage() {
   function startNewTab() {
     setLive(null);
     setLiveSkillJob(null);
-    setInput("");
-    setMentions([]);
-    setSelectedSkill(null);
     navigate("/chat");
   }
 
+  const hasNewDraft = hasDraftContent(workspaceState.drafts[NEW_CHAT_DRAFT_KEY]);
   const tabItems = openTabs
+    .filter((id) => id !== NEW_CHAT_DRAFT_KEY)
     .map((id) => {
       const summary = allSessions.find((item) => item.id === id);
       if (summary) return summary;
@@ -385,56 +453,89 @@ export function ChatPage() {
       };
     })
     .filter((item, idx, arr) => arr.findIndex((other) => other.id === item.id) === idx);
+  const showNewDraftTab = !paramId || hasNewDraft;
 
   return (
     <WorkbenchFrame>
       <section className="chat-page">
         <header className="chat-topbar">
           <div className="chat-tabs" role="tablist" aria-label="已打开的对话">
-            {tabItems.length === 0 ? (
-              <span className="chat-tab active" role="tab" aria-selected="true">
-                新对话
-              </span>
-            ) : (
-              tabItems.map((tab) => {
-                const isActive = tab.id === paramId;
-                return (
-                  <div
-                    key={tab.id}
-                    className={"chat-tab" + (isActive ? " active" : "")}
-                    role="tab"
-                    aria-selected={isActive}
+            {tabItems.map((tab) => {
+              const isActive = tab.id === paramId;
+              return (
+                <div
+                  key={tab.id}
+                  className={"chat-tab" + (isActive ? " active" : "")}
+                  role="tab"
+                  aria-selected={isActive}
+                >
+                  <button
+                    type="button"
+                    className="chat-tab-trigger"
+                    title={tab.title}
+                    onClick={() => navigate(`/chat/${tab.id}`)}
                   >
+                    <span>{tab.title}</span>
+                  </button>
+                  {tabItems.length > 1 || hasNewDraft ? (
                     <button
                       type="button"
-                      className="chat-tab-trigger"
-                      title={tab.title}
-                      onClick={() => navigate(`/chat/${tab.id}`)}
+                      className="chat-tab-close"
+                      aria-label={"关闭标签 " + tab.title}
+                      onClick={() => closeTab(tab.id)}
                     >
-                      <span>{tab.title}</span>
+                      <X size={12} />
                     </button>
-                    {tabItems.length > 1 ? (
-                      <button
-                        type="button"
-                        className="chat-tab-close"
-                        aria-label={"关闭标签 " + tab.title}
-                        onClick={() => closeTab(tab.id)}
-                      >
-                        <X size={12} />
-                      </button>
-                    ) : null}
-                  </div>
-                );
-              })
-            )}
-            {!paramId && tabItems.length > 0 ? (
-              <span className="chat-tab active" role="tab" aria-selected="true">
-                新对话
-              </span>
+                  ) : null}
+                </div>
+              );
+            })}
+            {showNewDraftTab ? (
+              <div
+                className={
+                  "chat-tab" + (!paramId ? " active" : "") + (hasNewDraft ? " has-draft" : "")
+                }
+                role="tab"
+                aria-selected={!paramId}
+              >
+                <button
+                  type="button"
+                  className="chat-tab-trigger"
+                  title={hasNewDraft ? "新对话（含未发送内容）" : "新对话"}
+                  onClick={() => navigate("/chat")}
+                >
+                  <span>新对话</span>
+                  {hasNewDraft ? (
+                    <i className="chat-tab-draft-dot" aria-label="未发送草稿" />
+                  ) : null}
+                </button>
+                {hasNewDraft ? (
+                  <button
+                    type="button"
+                    className="chat-tab-close"
+                    aria-label="关闭标签 新对话"
+                    title="清空未发送的新对话草稿"
+                    onClick={() => closeTab(NEW_CHAT_DRAFT_KEY)}
+                  >
+                    <X size={12} />
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
 
           <div className="chat-topbar-actions">
+            <button
+              type="button"
+              className={"chat-xray-toggle" + (xrayOpen ? " is-open" : "")}
+              aria-label="打开或关闭 Agent 全量透视台"
+              aria-pressed={xrayOpen}
+              title="Agent 全量透视台（0 隐藏 · 0 过滤）"
+              onClick={() => updateXRayOpen(!xrayOpen)}
+            >
+              <Activity size={14} />
+              <span>透视台</span>
+            </button>
             <button
               type="button"
               className="chat-icon-btn"
@@ -564,161 +665,209 @@ export function ChatPage() {
           </div>
         ) : null}
 
-        <div className="chat-scroll" ref={scrollRef}>
-          <div className="chat-stream">
-            {messages.length === 0 && !live ? (
-              <div className="chat-welcome">
-                <div className="chat-welcome-badge">
-                  <Sparkles size={15} />
-                  <span>Code Workspace Agent</span>
-                </div>
-                <h1>用对话驱动需求、工作台与发布排期</h1>
-                <p>
-                  描述你的研发任务或输入 <code>@</code>{" "}
-                  引用已有实体。查询自动完成，写操作会先给出可编辑确认卡片，确认后再落库或挂载本机目录。
-                </p>
-                <div className="chat-starter-grid">
-                  {STARTER_PROMPTS.map((item) => {
-                    const StarterIcon = item.icon;
-                    return (
-                      <button
-                        key={item.title}
-                        type="button"
-                        className="chat-starter-card"
-                        onClick={() => setInput(item.prompt)}
-                      >
-                        <div className="chat-starter-head">
-                          <StarterIcon size={15} />
-                          <strong>{item.title}</strong>
-                        </div>
-                        <span>{item.desc}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
+        <div className="chat-workspace-split">
+          <div className="chat-main-pane">
+            <div className="chat-scroll" ref={scrollRef}>
+              <div className="chat-stream">
+                {messages.length === 0 && !live ? (
+                  <div className="chat-welcome">
+                    <div className="chat-welcome-badge">
+                      <Sparkles size={15} />
+                      <span>Code Workspace Agent</span>
+                    </div>
+                    <h1>用对话驱动需求、工作台与发布排期</h1>
+                    <p>
+                      描述你的研发任务或输入 <code>@</code>{" "}
+                      引用已有实体。查询自动完成，写操作会先给出可编辑确认卡片，确认后再落库或挂载本机目录。
+                    </p>
+                    <div className="chat-starter-grid">
+                      {STARTER_PROMPTS.map((item) => {
+                        const StarterIcon = item.icon;
+                        return (
+                          <button
+                            key={item.title}
+                            type="button"
+                            className="chat-starter-card"
+                            onClick={() => {
+                              setChatDraft(draftKey, (prev) => ({
+                                ...prev,
+                                input: item.prompt,
+                                skillId: item.skillId || prev.skillId,
+                              }));
+                            }}
+                          >
+                            <div className="chat-starter-head">
+                              <StarterIcon size={15} />
+                              <strong>{item.title}</strong>
+                            </div>
+                            <span>{item.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
 
-            {messages.map((msg) => (
-              <div key={msg.id} className={`chat-turn is-${msg.role}`}>
-                {msg.role === "user" ? (
-                  <div className="chat-user-bubble">
-                    {msg.mentions?.length ? (
-                      <div className="chat-user-mentions">
-                        {msg.mentions.map((item) => (
-                          <span className="chat-mention-tag-inline" key={`${item.type}-${item.id}`}>
-                            @{item.label}
-                          </span>
+                {messages.map((msg) => (
+                  <div key={msg.id} className={`chat-turn is-${msg.role}`}>
+                    {msg.role === "user" ? (
+                      <div className="chat-user-bubble">
+                        {msg.mentions?.length ? (
+                          <div className="chat-user-mentions">
+                            {msg.mentions.map((item) => (
+                              <span
+                                className="chat-mention-tag-inline"
+                                key={`${item.type}-${item.id}`}
+                              >
+                                @{item.label}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                        <p>{msg.content_md}</p>
+                      </div>
+                    ) : (
+                      <div className="chat-assistant-block">
+                        <ChatStepTimeline steps={msg.steps || []} />
+                        {msg.content_md ? (
+                          <>
+                            <ChatMarkdown content={msg.content_md} />
+                            <div className="chat-msg-actions">
+                              <CopyMessageButton content={msg.content_md} />
+                              <button
+                                type="button"
+                                className="chat-msg-xray-btn"
+                                aria-label="透视该条回复的完整运行档案"
+                                onClick={() => {
+                                  setSelectedXRayRunId("");
+                                  setFocusXRayMessageId(msg.id);
+                                  updateXRayOpen(true);
+                                }}
+                              >
+                                <Activity size={12} />
+                                <span>透视</span>
+                              </button>
+                            </div>
+                          </>
+                        ) : null}
+                        {msg.error_message ? (
+                          <p className="chat-turn-error" role="alert">
+                            {msg.error_message}
+                          </p>
+                        ) : null}
+                        {(msg.action_cards ?? []).map((card) => (
+                          <ChatActionCardView key={card.id} card={card} />
                         ))}
                       </div>
-                    ) : null}
-                    <p>{msg.content_md}</p>
+                    )}
                   </div>
-                ) : (
-                  <div className="chat-assistant-block">
-                    <ChatStepTimeline steps={msg.steps || []} />
-                    {msg.content_md ? (
-                      <>
-                        <ChatMarkdown content={msg.content_md} />
-                        <div className="chat-msg-actions">
-                          <CopyMessageButton content={msg.content_md} />
-                        </div>
-                      </>
-                    ) : null}
-                    {msg.error_message ? (
-                      <p className="chat-turn-error" role="alert">
-                        {msg.error_message}
-                      </p>
-                    ) : null}
-                    {(msg.action_cards ?? []).map((card) => (
-                      <ChatActionCardView key={card.id} card={card} />
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+                ))}
 
-            {live ? (
-              <>
-                <div className="chat-turn is-user">
-                  <div className="chat-user-bubble">
-                    {live.userMentions.length ? (
-                      <div className="chat-user-mentions">
-                        {live.userMentions.map((item) => (
-                          <span className="chat-mention-tag-inline" key={`${item.type}-${item.id}`}>
-                            @{item.label}
-                          </span>
+                {live ? (
+                  <>
+                    <div className="chat-turn is-user">
+                      <div className="chat-user-bubble">
+                        {live.userMentions.length ? (
+                          <div className="chat-user-mentions">
+                            {live.userMentions.map((item) => (
+                              <span
+                                className="chat-mention-tag-inline"
+                                key={`${item.type}-${item.id}`}
+                              >
+                                @{item.label}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                        <p>{live.userContent}</p>
+                      </div>
+                    </div>
+                    <div className="chat-turn is-assistant">
+                      <div className="chat-assistant-block">
+                        <ChatStepTimeline steps={live.steps} streaming={streaming} />
+                        {liveSkillJob?.longRunning ? (
+                          <p className="chat-skill-job-note" role="status">
+                            正在后台执行 <code>/{liveSkillJob.skillId}</code>
+                            （长耗时独立任务，切换页面不会中断，完成后结果会自动落库）
+                          </p>
+                        ) : null}
+                        {live.assistantContent ? (
+                          <ChatMarkdown content={live.assistantContent} />
+                        ) : !live.steps.length && !live.error ? (
+                          <p className="chat-thinking-placeholder">正在思考…</p>
+                        ) : null}
+                        {live.pendingProposals.map((proposal, idx) => (
+                          <div key={idx} className="chat-action-card is-pending is-preview-live">
+                            <header className="chat-action-card-header">
+                              <strong>{proposal.title}</strong>
+                              <span className="chat-action-status is-pending">
+                                {proposal.intent === "task_plan" ? "任务计划生成中…" : "生成中…"}
+                              </span>
+                            </header>
+                          </div>
                         ))}
+                        {live.error ? (
+                          <p className="chat-turn-error" role="alert">
+                            {live.error}
+                          </p>
+                        ) : null}
                       </div>
-                    ) : null}
-                    <p>{live.userContent}</p>
-                  </div>
-                </div>
-                <div className="chat-turn is-assistant">
-                  <div className="chat-assistant-block">
-                    <ChatStepTimeline steps={live.steps} streaming={streaming} />
-                    {liveSkillJob?.longRunning ? (
-                      <p className="chat-skill-job-note" role="status">
-                        正在后台执行 <code>/{liveSkillJob.skillId}</code>
-                        （长耗时独立任务，切换页面不会中断，完成后结果会自动落库）
-                      </p>
-                    ) : null}
-                    {live.assistantContent ? (
-                      <ChatMarkdown content={live.assistantContent} />
-                    ) : !live.steps.length && !live.error ? (
-                      <p className="chat-thinking-placeholder">正在思考…</p>
-                    ) : null}
-                    {live.pendingProposals.map((proposal, idx) => (
-                      <div key={idx} className="chat-action-card is-pending is-preview-live">
-                        <header className="chat-action-card-header">
-                          <strong>{proposal.title}</strong>
-                          <span className="chat-action-status is-pending">生成中…</span>
-                        </header>
-                      </div>
-                    ))}
-                    {live.error ? (
-                      <p className="chat-turn-error" role="alert">
-                        {live.error}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-              </>
-            ) : null}
-          </div>
-        </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            </div>
 
-        <footer className="chat-footer">
-          <ChatComposer
-            value={input}
-            mentions={mentions}
-            selectedSkill={selectedSkill}
-            streaming={streaming}
-            disabled={createSession.isPending}
-            contextTrigger={
-              <ContextUsageTrigger
-                snapshot={contextSnapshot}
-                open={contextOpen}
-                onToggle={() => setContextOpen((v) => !v)}
+            <footer className="chat-footer">
+              <ChatComposer
+                value={input}
+                mentions={mentions}
+                selectedSkill={selectedSkill}
+                streaming={streaming}
+                disabled={createSession.isPending}
+                contextTrigger={
+                  <ContextUsageTrigger
+                    snapshot={contextSnapshot}
+                    open={contextOpen}
+                    onToggle={() => setContextOpen((v) => !v)}
+                  />
+                }
+                contextPopover={
+                  contextOpen ? (
+                    <ChatContextUsageCard
+                      snapshot={contextSnapshot}
+                      onCollapse={() => setContextOpen(false)}
+                      onOpenReport={() => setReportOpen(true)}
+                    />
+                  ) : null
+                }
+                onDismissContext={
+                  contextOpen && !reportOpen ? () => setContextOpen(false) : undefined
+                }
+                onChange={setInput}
+                onMentionsChange={setMentions}
+                onSkillChange={setSelectedSkill}
+                onQuickAction={({ text, skillId, skill }) =>
+                  void handleSend(text, { preserveMentions: true, skillId, skill })
+                }
+                onSend={() => void handleSend()}
+                onStop={handleStop}
               />
-            }
-            contextPopover={
-              contextOpen ? (
-                <ChatContextUsageCard
-                  snapshot={contextSnapshot}
-                  onCollapse={() => setContextOpen(false)}
-                  onOpenReport={() => setReportOpen(true)}
-                />
-              ) : null
-            }
-            onDismissContext={contextOpen && !reportOpen ? () => setContextOpen(false) : undefined}
-            onChange={setInput}
-            onMentionsChange={setMentions}
-            onSkillChange={setSelectedSkill}
-            onSend={() => void handleSend()}
-            onStop={handleStop}
+            </footer>
+          </div>
+          <AgentXRayDrawer
+            open={xrayOpen}
+            sessionId={paramId}
+            selectedRunId={selectedXRayRunId}
+            liveRunId={liveXRayRunId}
+            focusMessageId={focusXRayMessageId}
+            onSelectRunId={(runId) => {
+              setFocusXRayMessageId("");
+              setSelectedXRayRunId(runId);
+            }}
+            onClose={() => updateXRayOpen(false)}
           />
-        </footer>
+        </div>
         <ContextUsageReportModal
           open={reportOpen}
           snapshot={contextSnapshot}

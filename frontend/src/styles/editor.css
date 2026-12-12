@@ -353,6 +353,8 @@
 }
 .tool-cursor,
 .tool-cursor-agent,
+.tool-grok-build,
+.tool-grok-cli,
 .tool-codex,
 .tool-opencode {
   color: var(--color-neutral-light-3);

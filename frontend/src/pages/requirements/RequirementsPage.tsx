@@ -7,6 +7,7 @@ import {
   useRequirements,
   useUpdateRequirement,
   useRestoreRequirement,
+  useVersionNumbering,
   useWorkspaces,
 } from "../../api/hooks.ts";
 import {
@@ -19,156 +20,313 @@ import {
   useMaterializeWorkspace,
   useOpenAgentSession,
 } from "../../api/local.ts";
-import { Sparkles } from "lucide-react";
+import {
+  ArrowRight,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  FileText,
+  FolderGit2,
+  GitBranch,
+  Sparkles,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import remarkGfm from "remark-gfm";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { isTemporaryRequirementKey } from "../../lib/requirement-key.ts";
+import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
+import { releaseDisplayName } from "../versions/release-calendar.ts";
 import { AssociateWorkspaceDialog } from "./BindDialogs.tsx";
 import { ScheduleListDialog } from "./ScheduleListDialog.tsx";
-import { ImportRequirementsDialog } from "./ImportRequirementsDialog.tsx";
 import { VirtualWorkspaceDialog } from "./VirtualWorkspaceDialog.tsx";
-import { ArchivedNotice, Empty, Icon, ModalPortal, Search } from "../../components/Ui.tsx";
+import { ArchivedNotice, Empty, ModalPortal, notify, Search } from "../../components/Ui.tsx";
 import { archivedRequirementIds, WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
+
+type RequirementFilter = "all" | "unscheduled" | "scheduled" | "unlinked" | "draft";
 
 export function RequirementsPage() {
   const requirements = useRequirements(100);
   const releases = useReleases(100);
   const workspaces = useWorkspaces(100);
+  const repositories = useRepositories(100);
   const mounts = useLocalMounts();
   const create = useCreateRequirement();
   const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<RequirementFilter>("all");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
   const keyword = search.trim().toLowerCase();
-  const links = useMemo(() => {
-    const grouped = new Map<string, string[]>();
+  const repoAliases = useMemo(
+    () => new Map((repositories.data?.items ?? []).map((repo) => [repo.id, repo.alias])),
+    [repositories.data],
+  );
+  const workspacesByReqId = useMemo(() => {
+    const grouped = new Map<string, NonNullable<typeof workspaces.data>["items"]>();
     for (const workspace of workspaces.data?.items ?? []) {
       if (!workspace.requirement_id) continue;
-      const names = grouped.get(workspace.requirement_id) ?? [];
-      names.push(workspace.slug);
-      grouped.set(workspace.requirement_id, names);
+      const list = grouped.get(workspace.requirement_id) ?? [];
+      list.push(workspace);
+      grouped.set(workspace.requirement_id, list);
     }
     return grouped;
   }, [workspaces.data]);
+  const releaseByReqId = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof releases.data>["items"][number]>();
+    for (const release of releases.data?.items ?? []) {
+      if (release.archived_at) continue;
+      for (const reqId of release.requirement_ids ?? []) {
+        map.set(reqId, release);
+      }
+    }
+    return map;
+  }, [releases.data]);
   const archivedRequirements = useMemo(
     () => archivedRequirementIds(releases.data?.items),
     [releases.data?.items],
   );
-  const items = (requirements.data?.items ?? []).filter((item) => {
-    if (archivedRequirements.has(item.id) || item.cancelled_at) return false;
-    const names = links.get(item.id)?.join(" ") ?? "";
-    const versions = (releases.data?.items ?? [])
-      .filter((release) => (release.requirement_ids ?? []).includes(item.id))
-      .map((release) => `${release.name} ${release.release_date || ""}`)
+  const openItems = useMemo(
+    () =>
+      (requirements.data?.items ?? []).filter(
+        (item) => !archivedRequirements.has(item.id) && !item.cancelled_at,
+      ),
+    [requirements.data, archivedRequirements],
+  );
+  const filterCounts = useMemo(() => {
+    let unscheduled = 0;
+    let scheduled = 0;
+    let unlinked = 0;
+    let draft = 0;
+    for (const item of openItems) {
+      if (releaseByReqId.has(item.id)) scheduled += 1;
+      else unscheduled += 1;
+      if (!(workspacesByReqId.get(item.id)?.length ?? 0)) unlinked += 1;
+      if (isTemporaryRequirementKey(item.key)) draft += 1;
+    }
+    return { all: openItems.length, unscheduled, scheduled, unlinked, draft };
+  }, [openItems, releaseByReqId, workspacesByReqId]);
+
+  const items = openItems.filter((item) => {
+    const release = releaseByReqId.get(item.id);
+    const related = workspacesByReqId.get(item.id) ?? [];
+    if (filter === "unscheduled" && release) return false;
+    if (filter === "scheduled" && !release) return false;
+    if (filter === "unlinked" && related.length > 0) return false;
+    if (filter === "draft" && !isTemporaryRequirementKey(item.key)) return false;
+    if (!keyword) return true;
+    const names = related.map((ws) => `${ws.slug} ${ws.description || ""}`).join(" ");
+    const repoNames = related
+      .flatMap((ws) => (ws.repositories ?? []).map((entry) => repoAliases.get(entry.repository_id)))
+      .filter(Boolean)
       .join(" ");
-    return `${item.key} ${item.title} ${names} ${versions}`.toLowerCase().includes(keyword);
+    const versionText = release ? `${release.name} ${release.release_date || ""}` : "";
+    return `${item.key} ${item.title} ${names} ${repoNames} ${versionText}`
+      .toLowerCase()
+      .includes(keyword);
   });
 
   return (
     <WorkbenchFrame>
-      <section className="page enter requirement-list-page">
+      <section className="page enter rq-page">
         <header className="agent-page-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">需求</h1>
-            <span className="agent-count-pill">{items.length}</span>
+            <span className="agent-count-pill">{openItems.length}</span>
           </div>
           <div className="agent-page-actions">
             <Search
               ariaLabel="搜索需求"
               value={search}
-              placeholder="搜索编号、标题或 Workspace"
+              placeholder="搜索编号、标题、Workspace、排期或仓库"
               onChange={setSearch}
             />
-            <ImportRequirementsDialog />
             <button type="button" className="primary" onClick={() => setCreating(true)}>
               新建需求
             </button>
           </div>
         </header>
+        {openItems.length > 0 ? (
+          <div className="wb-toolbar">
+            <div className="wb-filter-tabs" role="tablist" aria-label="需求筛选">
+              {(
+                [
+                  ["all", "全部", filterCounts.all],
+                  ["unscheduled", "待排期", filterCounts.unscheduled],
+                  ["scheduled", "已排期", filterCounts.scheduled],
+                  ["unlinked", "待建 Workspace", filterCounts.unlinked],
+                  ["draft", "临时编号", filterCounts.draft],
+                ] as const
+              ).map(([key, label, count]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === key}
+                  className={"wb-filter-tab" + (filter === key ? " is-active" : "")}
+                  onClick={() => setFilter(key)}
+                >
+                  <span>{label}</span>
+                  <small>{count}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         {requirements.isError ? <div className="error-box">需求加载失败</div> : null}
-        <div className="list-panel">
-          {items.length ? (
-            items.map((item) => {
-              const related = (workspaces.data?.items ?? []).filter(
-                (workspace) => workspace.requirement_id === item.id,
-              );
+        {requirements.isLoading ? (
+          <p className="muted">正在加载需求…</p>
+        ) : items.length ? (
+          <div className="rq-table">
+            <div className="rq-table-head">
+              <span>需求</span>
+              <span>Workspace / 仓库</span>
+              <span>发布排期</span>
+              <span />
+            </div>
+            {items.map((item) => {
+              const related = workspacesByReqId.get(item.id) ?? [];
               const names = related.map((workspace) => workspace.slug);
               const virtualOnly =
                 related.length === 1 &&
                 related[0] != null &&
                 effectiveWorkspaceKind(related[0], mounts.data?.items) === "virtual";
-              const repositoryCount = related.length
-                ? new Set(
-                    related.flatMap((workspace) =>
-                      (workspace.repositories ?? []).map((repository) => repository.repository_id),
+              const mountedRepos = [
+                ...new Set(
+                  related.flatMap((workspace) =>
+                    (workspace.repositories ?? []).map(
+                      (repository) =>
+                        repoAliases.get(repository.repository_id) || repository.repository_id,
                     ),
-                  ).size
-                : (item.repositories ?? []).length;
-              const release = (releases.data?.items ?? []).find((row) =>
-                (row.requirement_ids ?? []).includes(item.id),
-              );
+                  ),
+                ),
+              ];
+              const shownRepos = mountedRepos.slice(0, 2);
+              const extraRepos = mountedRepos.length - shownRepos.length;
+              const release = releaseByReqId.get(item.id);
+              const acceptanceTotal = item.acceptance_items?.length ?? 0;
+              const acceptanceDone = (item.acceptance_items ?? []).filter((entry) =>
+                Boolean(entry.checked_at),
+              ).length;
               return (
-                <div className="requirement-list-entry" key={item.id}>
-                  <div className="list-row">
-                    <Link className="key" to={"/requirements/" + item.id}>
+                <div className="rq-table-row" key={item.id}>
+                  <div className="rq-col-main">
+                    <Link className="vd-req-key rq-key-link" to={"/requirements/" + item.id}>
                       {item.key}
                     </Link>
-                    <div>
-                      <Link className="requirement-title-link" to={"/requirements/" + item.id}>
+                    <div className="rq-title-block">
+                      <Link
+                        className="rq-title-link"
+                        to={"/requirements/" + item.id}
+                        title={item.title}
+                      >
                         <strong>{item.title}</strong>
                       </Link>
-                      <span className="requirement-workspace-meta">
-                        {!item.cancelled_at && (!related.length || virtualOnly) ? (
-                          <VirtualWorkspaceDialog
-                            requirementId={item.id}
-                            requirement={item}
-                            workspace={virtualOnly ? related[0] : undefined}
-                            compact
-                          />
-                        ) : related.length ? (
-                          <span className="workspace-link-status linked">已关联</span>
+                      {acceptanceTotal > 0 ? (
+                        <span
+                          className="rq-accept-chip"
+                          title={`验收项 ${acceptanceDone}/${acceptanceTotal}`}
+                        >
+                          <CheckCircle2 size={11} />
+                          {acceptanceDone}/{acceptanceTotal}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div
+                    className="rq-col-ws"
+                    title={
+                      names.length
+                        ? `${names.join("、")}${mountedRepos.length ? ` (${mountedRepos.join(", ")})` : ""}`
+                        : "尚未关联 Workspace"
+                    }
+                  >
+                    {!related.length || virtualOnly ? (
+                      <>
+                        <VirtualWorkspaceDialog
+                          requirementId={item.id}
+                          requirement={item}
+                          workspace={virtualOnly ? related[0] : undefined}
+                          compact
+                        />
+                        {virtualOnly && shownRepos.length ? (
+                          <>
+                            {shownRepos.map((alias) => (
+                              <span className="wb-repo-pill" key={alias}>
+                                <FolderGit2 size={11} />
+                                <span>{alias}</span>
+                              </span>
+                            ))}
+                            {extraRepos > 0 ? (
+                              <span className="wb-repo-more">+{extraRepos}</span>
+                            ) : null}
+                          </>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        <span className="rq-local-pill">本地</span>
+                        {shownRepos.length ? (
+                          <>
+                            {shownRepos.map((alias) => (
+                              <span className="wb-repo-pill" key={alias}>
+                                <FolderGit2 size={11} />
+                                <span>{alias}</span>
+                              </span>
+                            ))}
+                            {extraRepos > 0 ? (
+                              <span className="wb-repo-more">+{extraRepos}</span>
+                            ) : null}
+                          </>
                         ) : (
-                          <span className="workspace-link-status unlinked">未关联</span>
+                          <code className="wb-slug-code">{names.join("、")}</code>
                         )}
-                        <small className="requirement-workspace-name">
-                          {names.length ? names.join("、") : "待创建或绑定 Workspace"}
-                        </small>
-                        <small className="requirement-repository-count">
-                          · {repositoryCount} 仓库
-                        </small>
-                        {item.cancelled_at ? <span className="archive-label">已取消</span> : null}
-                      </span>
-                    </div>
-                    <div className="requirement-schedule-actions">
-                      {item.cancelled_at ? null : (
-                        <ScheduleListDialog requirement={item} release={release} />
-                      )}
-                    </div>
+                      </>
+                    )}
+                  </div>
+                  <div className="rq-col-schedule">
+                    <ScheduleListDialog requirement={item} release={release} />
+                  </div>
+                  <div className="rq-col-actions">
                     <Link
-                      className="requirement-detail-arrow"
+                      className="wb-chat-quick"
+                      to="/chat"
+                      state={buildChatHandoffState({
+                        prefillMentions: [
+                          {
+                            type: "requirement",
+                            id: item.id,
+                            label: `${item.key} ${item.title}`,
+                          },
+                        ],
+                      })}
+                      title={"在对话中引用 " + item.key}
+                    >
+                      <Sparkles size={11} />
+                      <span>对话</span>
+                    </Link>
+                    <Link
+                      className="wb-table-enter"
                       aria-label={"查看需求 " + item.key}
                       to={"/requirements/" + item.id}
                     >
-                      <Icon name="arrow" />
+                      <ArrowRight size={14} />
                     </Link>
                   </div>
                 </div>
               );
-            })
-          ) : (
-            <Empty
-              title={keyword ? "没有匹配的需求" : "还没有需求"}
-              detail={
-                keyword
-                  ? "试试编号、标题、Workspace 或发布日期。"
-                  : "创建或导入需求后，可以快速绑定团队仓库与分支。"
-              }
-            />
-          )}
-        </div>
+            })}
+          </div>
+        ) : (
+          <Empty
+            title={keyword || filter !== "all" ? "没有匹配的需求" : "还没有需求"}
+            detail={
+              keyword || filter !== "all"
+                ? "试试切换筛选条件，或按编号、标题、Workspace、排期或仓库名搜索。"
+                : "点击「新建需求」录入标题与验收项，再关联 Workspace 挂载代码仓库。"
+            }
+          />
+        )}
         {creating ? (
           <NewRequirementDialog
             pending={create.isPending}
@@ -186,7 +344,6 @@ export function RequirementsPage() {
                   ...(body.key ? { key: body.key } : {}),
                   title: body.title,
                   content_md: body.content,
-                  repositories: body.repositories,
                 });
                 for (const content of body.acceptance) {
                   await apiFetch(`/api/requirements/${created.id}/acceptance-items`, {
@@ -215,26 +372,18 @@ function NewRequirementDialog({
   pending: boolean;
   error?: string;
   onClose: () => void;
-  onCreate: (body: {
-    key: string;
-    title: string;
-    content: string;
-    acceptance: string[];
-    repositories: Array<{ repository_id: string; branch: string; mode: "worktree" }>;
-  }) => void;
+  onCreate: (body: { key: string; title: string; content: string; acceptance: string[] }) => void;
 }) {
-  const repositories = useRepositories(100);
   const [key, setKey] = useState("");
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [acceptance, setAcceptance] = useState("");
-  const [selected, setSelected] = useState<Record<string, string>>({});
   return (
     <ModalPortal>
       <div className="dialog-overlay" onClick={() => !pending && onClose()} />
       <div className="dialog-content" role="dialog" aria-label="创建需求">
         <h2>创建需求</h2>
-        <p>需求只描述内容、验收和仓库映射，不包含优先级或进度。</p>
+        <p>需求只管理编号、标题、正文与验收项；代码仓库统一在关联的 Workspace 中挂载。</p>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -246,11 +395,6 @@ function NewRequirementDialog({
                 .split("\n")
                 .map((line) => line.trim())
                 .filter(Boolean),
-              repositories: Object.entries(selected).map(([repositoryId, branch]) => ({
-                repository_id: repositoryId,
-                branch: branch.trim() || "main",
-                mode: "worktree" as const,
-              })),
             });
           }}
         >
@@ -293,34 +437,6 @@ function NewRequirementDialog({
               onChange={(event) => setAcceptance(event.target.value)}
             />
           </label>
-          <fieldset>
-            <legend>关联仓库</legend>
-            {(repositories.data?.items ?? []).map((repository) => (
-              <label key={repository.id}>
-                <input
-                  type="checkbox"
-                  checked={repository.id in selected}
-                  onChange={(event) =>
-                    setSelected((current) => {
-                      const next = { ...current };
-                      if (event.target.checked)
-                        next[repository.id] = current[repository.id] || "main";
-                      else delete next[repository.id];
-                      return next;
-                    })
-                  }
-                />
-                {repository.alias}
-                <input
-                  aria-label={`${repository.alias} 分支`}
-                  value={selected[repository.id] || "main"}
-                  onChange={(event) =>
-                    setSelected((current) => ({ ...current, [repository.id]: event.target.value }))
-                  }
-                />
-              </label>
-            ))}
-          </fieldset>
           {error ? <p role="alert">{error}</p> : null}
           <div className="dialog-actions">
             <button type="button" disabled={pending} onClick={onClose}>
@@ -386,6 +502,8 @@ export function RequirementDetailPage() {
   const releases = useReleases(100, true);
   const repositories = useRepositories(100);
   const workspaces = useWorkspaces(100, true);
+  const numbering = useVersionNumbering();
+  const numberingEnabled = numbering.data?.enabled !== false;
   const mounts = useLocalMounts();
   const cancel = useCancelRequirement();
   const restore = useRestoreRequirement();
@@ -404,9 +522,31 @@ export function RequirementDetailPage() {
   );
   const archivedRelease = linkedReleases.find((release) => release.archived_at);
   const readOnly = Boolean(archivedRelease);
+  const repoAliases = new Map(
+    (repositories.data?.items ?? []).map((repo) => [repo.id, repo.alias]),
+  );
+  const uniqueRepoCount = new Set(
+    linked.flatMap((ws) => (ws.repositories ?? []).map((entry) => entry.repository_id)),
+  ).size;
+  const acceptanceItems = item?.acceptance_items ?? [];
+  const statusTone = item?.cancelled_at
+    ? "archived"
+    : archivedRelease
+      ? "archived"
+      : linkedReleases.length
+        ? "published"
+        : "planned";
+  const statusLabel = item?.cancelled_at
+    ? "已取消"
+    : archivedRelease
+      ? "已归档"
+      : linkedReleases.length
+        ? "已排期"
+        : "待排期";
+
   return (
     <WorkbenchFrame>
-      <section className="page enter unified-detail requirement-detail requirement-focused">
+      <section className="page enter vd-page rd-page">
         {item ? (
           <ArchivedNotice
             archivedAt={archivedRelease?.archived_at}
@@ -419,65 +559,63 @@ export function RequirementDetailPage() {
           <span>/</span>
           <span>{item?.key || "需求"}</span>
         </div>
-        {!item && requirements.data ? <p>找不到需求</p> : null}
+        {!item && requirements.isLoading ? <div className="skeleton detail" /> : null}
+        {!item && !requirements.isLoading && requirements.data ? <p>找不到需求</p> : null}
         {item ? (
           <>
-            <div className="detail-hero">
-              <div>
-                <div className="eyebrow">
-                  {item.key}
+            <header className="vd-header">
+              <div className="vd-header-main">
+                <div className="rd-eyebrow-row">
+                  <span className="vd-version-pill">{item.key}</span>
+                  <span className={"vd-status-pill is-" + statusTone}>{statusLabel}</span>
                   {isTemporaryRequirementKey(item.key) && !item.cancelled_at && !readOnly ? (
                     <AssignNumberButton requirementId={item.id} />
                   ) : null}
                 </div>
-                <h1>{item.title}</h1>
-                <div className="requirement-release-meta">
+                <h1 className="rd-title">{item.title}</h1>
+                <div className="rd-meta-row">
                   {linkedReleases.length ? (
-                    linkedReleases.map((release) => (
-                      <Link
-                        className="requirement-release-badge"
-                        key={release.id}
-                        to={"/versions/" + release.id}
-                      >
-                        <Icon name="tag" />
-                        <strong>{release.name}</strong>
-                        <span>
-                          {release.release_date ? "发布 " + release.release_date : "发布日期待定"}
-                        </span>
-                      </Link>
-                    ))
+                    linkedReleases.map((release) => {
+                      const display = releaseDisplayName(release, numberingEnabled);
+                      const showSeparateDate =
+                        Boolean(release.release_date) && display !== release.release_date;
+                      return (
+                        <Link
+                          className="rd-release-chip"
+                          key={release.id}
+                          to={"/versions/" + release.id}
+                        >
+                          <Calendar size={12} />
+                          <strong>{display}</strong>
+                          {showSeparateDate || !release.release_date ? (
+                            <span>
+                              {release.release_date
+                                ? "发布 " + release.release_date
+                                : "发布日期待定"}
+                            </span>
+                          ) : (
+                            <span>发布</span>
+                          )}
+                        </Link>
+                      );
+                    })
                   ) : (
-                    <Link className="requirement-release-unlinked" to="/versions/unscheduled">
-                      待排期
+                    <Link className="rd-release-chip is-unscheduled" to="/versions/unscheduled">
+                      <Calendar size={12} />
+                      <span>待排期</span>
                     </Link>
                   )}
                   {item.updated_at ? (
-                    <span className="requirement-updated-at">
+                    <span className="rd-updated-at">
+                      <Clock size={12} />
                       更新于 {formatStamp(item.updated_at)}
                     </span>
                   ) : null}
                 </div>
               </div>
               {!readOnly ? (
-                <div className="workspace-actions">
-                  {!item.cancelled_at ? (
-                    <Link
-                      className="agent-handoff-btn"
-                      to="/chat"
-                      state={buildChatHandoffState({
-                        prefillMentions: [
-                          {
-                            type: "requirement",
-                            id: item.id,
-                            label: `${item.key} ${item.title}`,
-                          },
-                        ],
-                      })}
-                    >
-                      <Sparkles size={13} />
-                      <span>带入对话</span>
-                    </Link>
-                  ) : null}
+                <div className="vd-header-actions">
+                  {!item.cancelled_at ? <EditRequirementDialog requirement={item} /> : null}
                   {!item.cancelled_at ? (
                     <AssociateWorkspaceDialog
                       requirementId={item.id}
@@ -505,47 +643,93 @@ export function RequirementDetailPage() {
                   )}
                 </div>
               ) : null}
+            </header>
+
+            <div className="vd-command-bar">
+              <div className="vd-metrics">
+                <div className="vd-metric">
+                  <span>关联 Workspace</span>
+                  <strong>{linked.length}</strong>
+                </div>
+                <span className="vd-metric-sep" />
+                <div className="vd-metric">
+                  <span>涉及仓库</span>
+                  <strong>{uniqueRepoCount}</strong>
+                </div>
+                <span className="vd-metric-sep" />
+                <div className="vd-metric">
+                  <span>验收项</span>
+                  <strong>{acceptanceItems.length}</strong>
+                </div>
+              </div>
+              {!readOnly && !item.cancelled_at ? (
+                <div className="vd-agent-actions">
+                  <ScheduleListDialog
+                    requirement={item}
+                    release={linkedReleases[0]}
+                    compactTrigger
+                  />
+                  <Link
+                    className="vd-skill-pill"
+                    to="/chat"
+                    state={buildChatHandoffState({
+                      prefillMentions: [
+                        {
+                          type: "requirement",
+                          id: item.id,
+                          label: `${item.key} ${item.title}`,
+                        },
+                      ],
+                    })}
+                  >
+                    <Sparkles size={13} />
+                    <span>带入对话</span>
+                  </Link>
+                </div>
+              ) : null}
             </div>
-            <div className="unified-main">
-              <article className="panel prose">
-                <div className="panel-heading">
-                  <h3>需求内容</h3>
+
+            <div className="vd-grid rd-grid">
+              <section className="vd-panel">
+                <div className="vd-panel-head">
+                  <div className="vd-panel-title">
+                    <FileText size={15} />
+                    <h2>需求内容</h2>
+                  </div>
                 </div>
                 {item.content_md ? (
-                  <div className="markdown-body">
+                  <div className="markdown-body rd-markdown">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.content_md}</ReactMarkdown>
                   </div>
                 ) : (
-                  <p className="muted">尚未填写需求内容。</p>
+                  <p className="vd-empty-copy">尚未填写需求内容。</p>
                 )}
-                {(item.acceptance_items ?? []).length ? (
-                  <div className="requirement-acceptance">
-                    <h4>验收项</h4>
-                    <ul>
-                      {(item.acceptance_items ?? []).map((entry) => (
-                        <li key={entry.id}>{entry.content}</li>
+                {acceptanceItems.length ? (
+                  <div className="rd-acceptance">
+                    <div className="rd-acceptance-head">
+                      <CheckCircle2 size={14} />
+                      <h3>验收项</h3>
+                      <span className="agent-count-pill">{acceptanceItems.length}</span>
+                    </div>
+                    <ul className="rd-acceptance-list">
+                      {acceptanceItems.map((entry) => (
+                        <li key={entry.id}>
+                          <span className="rd-acceptance-dot" />
+                          <span>{entry.content}</span>
+                        </li>
                       ))}
                     </ul>
                   </div>
                 ) : null}
-              </article>
-              <article className="panel requirement-workspace-panel">
-                <div className="panel-heading">
-                  <h3>
-                    {linked.length
-                      ? "关联 Workspace"
-                      : item.repositories?.length
-                        ? "预期仓库映射"
-                        : "关联 Workspace"}{" "}
-                    <small>{linked.length || item.repositories?.length || ""}</small>
-                  </h3>
-                  {item.cancelled_at || readOnly ? null : (
-                    <RequirementRepositoryEditor
-                      requirementId={item.id}
-                      current={item.repositories ?? []}
-                      repositories={repositories.data?.items ?? []}
-                    />
-                  )}
+              </section>
+
+              <section className="vd-panel">
+                <div className="vd-panel-head">
+                  <div className="vd-panel-title">
+                    <FolderGit2 size={15} />
+                    <h2>关联 Workspace</h2>
+                    <span className="agent-count-pill">{linked.length}</span>
+                  </div>
                 </div>
                 {creatingWorkspace ? (
                   <WorkspaceCreateJob
@@ -562,24 +746,39 @@ export function RequirementDetailPage() {
                   />
                 ) : null}
                 {linked.length ? (
-                  <div className="requirement-workspace-list">
+                  <div className="rd-ws-list">
                     {linked.map((workspace) => {
                       const effectiveKind = effectiveWorkspaceKind(workspace, mounts.data?.items);
                       const isVirtual = effectiveKind === "virtual";
+                      const wsTitle = workspaceDisplayTitle(workspace, item.title);
+                      const wsSlug = workspaceSecondarySlug(workspace, item.title);
                       return (
-                        <section className="requirement-workspace-item" key={workspace.id}>
-                          <div className="requirement-workspace-row">
-                            <div className="requirement-workspace-title">
-                              <strong title={workspace.slug}>{workspace.slug}</strong>
-                              <span
-                                className={
-                                  "workspace-kind-pill " + (isVirtual ? "virtual" : "local")
-                                }
-                              >
-                                {isVirtual ? "虚拟" : "本地"}
-                              </span>
+                        <article className="rd-ws-card" key={workspace.id}>
+                          <div className="rd-ws-head">
+                            <div className="rd-ws-identity">
+                              <div className="rd-ws-title-row">
+                                <Link
+                                  className="rd-ws-title-link"
+                                  to={"/workspaces/" + workspace.id}
+                                  title={wsTitle}
+                                >
+                                  <strong>{wsTitle}</strong>
+                                </Link>
+                                <span
+                                  className={
+                                    "workspace-kind-pill " + (isVirtual ? "virtual" : "local")
+                                  }
+                                >
+                                  {isVirtual ? "虚拟" : "本地"}
+                                </span>
+                              </div>
+                              {wsSlug ? (
+                                <code className="wb-slug-code" title={wsSlug}>
+                                  {wsSlug}
+                                </code>
+                              ) : null}
                             </div>
-                            <div className="workspace-actions">
+                            <div className="rd-ws-actions">
                               {isVirtual && !item.cancelled_at && !readOnly ? (
                                 <VirtualWorkspaceDialog
                                   requirementId={item.id}
@@ -587,78 +786,66 @@ export function RequirementDetailPage() {
                                   workspace={workspace}
                                 />
                               ) : null}
-                              <Link to={"/workspaces/" + workspace.id}>
-                                查看 <Icon name="arrow" />
+                              <Link
+                                className="wb-chat-quick"
+                                to="/chat"
+                                state={buildChatHandoffState({
+                                  prefillMentions: [
+                                    { type: "workspace", id: workspace.id, label: workspace.slug },
+                                  ],
+                                })}
+                                title={"在对话中引用 " + workspace.slug}
+                              >
+                                <Sparkles size={11} />
+                                <span>对话</span>
+                              </Link>
+                              <Link className="vr-enter-link" to={"/workspaces/" + workspace.id}>
+                                <span>查看</span>
+                                <ArrowRight size={13} />
                               </Link>
                             </div>
                           </div>
-                          <p
-                            className="requirement-workspace-path"
-                            title={workspace.description?.trim() || "未添加说明"}
-                          >
-                            {workspace.description?.trim() || "未添加说明"}
-                          </p>
                           {(workspace.repositories ?? []).length ? (
-                            <ul className="requirement-mount-list">
-                              {(workspace.repositories ?? []).map((mount) => (
-                                <li key={mount.repository_id + (mount.branch || "")}>
-                                  <strong>
-                                    {repositories.data?.items.find(
-                                      (row) => row.id === mount.repository_id,
-                                    )?.alias || mount.repository_id}
-                                  </strong>
-                                  <code>{mount.branch || "未记录分支"}</code>
-                                  <span className="repo-mode-pill">
-                                    {isVirtual ? "虚拟" : mount.mode || "未记录模式"}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
+                            <div className="rd-mount-list">
+                              {(workspace.repositories ?? []).map((mount) => {
+                                const alias =
+                                  repoAliases.get(mount.repository_id) || mount.repository_id;
+                                return (
+                                  <div
+                                    className="rd-mount-row"
+                                    key={mount.repository_id + (mount.branch || "")}
+                                  >
+                                    <span className="rd-mount-repo">
+                                      <GitBranch size={13} />
+                                      <Link to={"/repositories/" + mount.repository_id}>
+                                        {alias}
+                                      </Link>
+                                    </span>
+                                    <code className="rd-mount-branch">
+                                      {mount.branch || "未记录分支"}
+                                    </code>
+                                    <span className="rd-mount-mode">
+                                      {isVirtual ? "虚拟" : mount.mode || "未记录模式"}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
                           ) : (
-                            <p className="requirement-workspace-empty">暂无仓库挂载</p>
+                            <p className="vd-empty-copy">暂无仓库挂载</p>
                           )}
                           <RequirementSessions workspaceId={workspace.id} virtual={isVirtual} />
-                        </section>
+                        </article>
                       );
                     })}
                   </div>
-                ) : item.repositories?.length ? null : (
-                  <p>尚未关联 Workspace。可以从右上角关联已有 Workspace，或新建一个。</p>
+                ) : (
+                  <p className="vd-empty-copy">
+                    尚未关联 Workspace。可以从右上角「关联
+                    Workspace」绑定已有目录，或新建一个并挂载仓库。
+                  </p>
                 )}
-                {linked.length && (item.repositories ?? []).length ? (
-                  <details className="expected-repositories">
-                    <summary>
-                      预期仓库映射 <span>{item.repositories?.length}</span>
-                    </summary>
-                    <ul className="requirement-mount-list">
-                      {(item.repositories ?? []).map((mapping) => (
-                        <li key={mapping.repository_id}>
-                          <strong>
-                            {repositories.data?.items.find(
-                              (row) => row.id === mapping.repository_id,
-                            )?.alias || mapping.repository_id}
-                          </strong>
-                          <code>{mapping.branch || "未记录分支"}</code>
-                          <span className="repo-mode-pill">{mapping.mode || "未记录模式"}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                ) : !linked.length && (item.repositories ?? []).length ? (
-                  <ul className="requirement-mount-list">
-                    {(item.repositories ?? []).map((mapping) => (
-                      <li key={mapping.repository_id}>
-                        <strong>
-                          {repositories.data?.items.find((row) => row.id === mapping.repository_id)
-                            ?.alias || mapping.repository_id}
-                        </strong>
-                        <code>{mapping.branch || "未记录分支"}</code>
-                        <span className="repo-mode-pill">{mapping.mode || "未记录模式"}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </article>
+              </section>
             </div>
           </>
         ) : null}
@@ -745,19 +932,135 @@ function formatStamp(value?: string | null) {
   }).format(date);
 }
 
+function EditRequirementDialog({
+  requirement,
+}: {
+  requirement: {
+    id: string;
+    key: string;
+    title: string;
+    content_md: string;
+    acceptance_items?: Array<{ id: string; content: string }>;
+  };
+}) {
+  const update = useUpdateRequirement();
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState(requirement.title);
+  const [content, setContent] = useState(requirement.content_md || "");
+  const [acceptance, setAcceptance] = useState("");
+
+  function openDialog() {
+    setTitle(requirement.title);
+    setContent(requirement.content_md || "");
+    setAcceptance((requirement.acceptance_items ?? []).map((item) => item.content).join("\n"));
+    update.reset();
+    setOpen(true);
+  }
+
+  return (
+    <>
+      <button type="button" onClick={openDialog}>
+        编辑需求
+      </button>
+      {open ? (
+        <ModalPortal>
+          <div className="dialog-overlay" onClick={() => !update.isPending && setOpen(false)} />
+          <div
+            className="dialog-content requirement-edit-dialog"
+            role="dialog"
+            aria-label="编辑需求"
+          >
+            <h2>编辑需求</h2>
+            <p>修改需求标题、Markdown 正文与验收项，保存后即时生效。</p>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                const trimmedTitle = title.trim();
+                if (!trimmedTitle) return;
+                update.mutate(
+                  {
+                    id: requirement.id,
+                    title: trimmedTitle,
+                    content_md: content,
+                    acceptance_items: acceptance
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean),
+                  },
+                  {
+                    onSuccess: () => {
+                      setOpen(false);
+                      notify("需求已更新", "success");
+                    },
+                  },
+                );
+              }}
+            >
+              <label>
+                标题
+                <input
+                  aria-label="需求标题"
+                  value={title}
+                  required
+                  maxLength={200}
+                  disabled={update.isPending}
+                  onChange={(event) => setTitle(event.target.value)}
+                />
+              </label>
+              <label>
+                需求内容
+                <textarea
+                  aria-label="需求内容"
+                  rows={7}
+                  value={content}
+                  placeholder="支持 Markdown"
+                  disabled={update.isPending}
+                  onChange={(event) => setContent(event.target.value)}
+                />
+              </label>
+              <label>
+                验收项
+                <textarea
+                  aria-label="验收项"
+                  rows={4}
+                  value={acceptance}
+                  placeholder="每行一项，留空表示清空"
+                  disabled={update.isPending}
+                  onChange={(event) => setAcceptance(event.target.value)}
+                />
+              </label>
+              {update.error instanceof ApiClientError ? (
+                <p role="alert">{update.error.message}</p>
+              ) : null}
+              <div className="dialog-actions">
+                <button type="button" disabled={update.isPending} onClick={() => setOpen(false)}>
+                  取消
+                </button>
+                <button className="primary" disabled={update.isPending || !title.trim()}>
+                  {update.isPending ? "保存中…" : "保存修改"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </ModalPortal>
+      ) : null}
+    </>
+  );
+}
+
 function AssignNumberButton({ requirementId }: { requirementId: string }) {
   const update = useUpdateRequirement();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   if (!open) {
     return (
-      <button type="button" onClick={() => setOpen(true)}>
+      <button type="button" className="rd-assign-btn" onClick={() => setOpen(true)}>
         补录编号
       </button>
     );
   }
   return (
-    <>
+    <ModalPortal>
       <div className="dialog-overlay" onClick={() => !update.isPending && setOpen(false)} />
       <div className="dialog-content" role="dialog" aria-label="补录需求编号">
         <h2>补录需求编号</h2>
@@ -795,7 +1098,7 @@ function AssignNumberButton({ requirementId }: { requirementId: string }) {
           </div>
         </form>
       </div>
-    </>
+    </ModalPortal>
   );
 }
 
@@ -816,7 +1119,7 @@ function CancelRequirementButton({
         取消需求
       </button>
       {open ? (
-        <>
+        <ModalPortal>
           <div className="dialog-overlay" onClick={() => !pending && setOpen(false)} />
           <div className="dialog-content" role="dialog" aria-label="取消需求">
             <h2>取消需求</h2>
@@ -848,87 +1151,8 @@ function CancelRequirementButton({
               </button>
             </div>
           </div>
-        </>
+        </ModalPortal>
       ) : null}
     </>
-  );
-}
-
-function RequirementRepositoryEditor({
-  requirementId,
-  current,
-  repositories,
-}: {
-  requirementId: string;
-  current: Array<{ repository_id: string; branch: string }>;
-  repositories: Array<{ id: string; alias: string }>;
-}) {
-  const update = useUpdateRequirement();
-  const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState<Record<string, string>>({});
-  return open ? (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        update.mutate(
-          {
-            id: requirementId,
-            repositories: Object.entries(selected).map(([id, branch]) => ({
-              repository_id: id,
-              branch: branch.trim() || "main",
-              mode: "worktree" as const,
-            })),
-          },
-          { onSuccess: () => setOpen(false) },
-        );
-      }}
-    >
-      <fieldset>
-        <legend>编辑仓库映射</legend>
-        {repositories.map((repository) => (
-          <label key={repository.id}>
-            <input
-              type="checkbox"
-              checked={repository.id in selected}
-              onChange={(event) =>
-                setSelected((items) => {
-                  const next = { ...items };
-                  if (event.target.checked) next[repository.id] = items[repository.id] || "main";
-                  else delete next[repository.id];
-                  return next;
-                })
-              }
-            />
-            {repository.alias}
-            <input
-              aria-label={`${repository.alias} 分支`}
-              value={selected[repository.id] || "main"}
-              onChange={(event) =>
-                setSelected((items) => ({ ...items, [repository.id]: event.target.value }))
-              }
-            />
-          </label>
-        ))}
-      </fieldset>
-      {update.error instanceof ApiClientError ? <p>{update.error.message}</p> : null}
-      <button type="submit" disabled={update.isPending}>
-        {update.isPending ? "保存中" : "保存仓库映射"}
-      </button>
-      <button type="button" disabled={update.isPending} onClick={() => setOpen(false)}>
-        取消
-      </button>
-    </form>
-  ) : (
-    <button
-      type="button"
-      onClick={() => {
-        setSelected(
-          Object.fromEntries(current.map((item) => [item.repository_id, item.branch || "main"])),
-        );
-        setOpen(true);
-      }}
-    >
-      编辑仓库映射
-    </button>
   );
 }

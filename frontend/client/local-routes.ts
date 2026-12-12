@@ -7,7 +7,9 @@ import {
   readWorkspaceCommits,
   auditLocalVersion,
   detectToolCommands,
+  isValidIde,
   launchIde,
+  resolveToolCommandForIde,
   completeChat,
   agentSessionTarget,
   listAgentSessions,
@@ -24,9 +26,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { publicState, readState, writeState, type ClientState } from "./state.ts";
+import {
+  publicState,
+  readState,
+  writeState,
+  type ClientState,
+  type WorkspaceMountState,
+} from "./state.ts";
 
-type LaunchIde = Parameters<typeof launchIde>[1];
 const exec = promisify(execFile);
 const materializeLogs = new Map<string, { state: string; logs: string[]; error: string }>();
 
@@ -76,11 +83,157 @@ function validAiBaseUrl(value: string): string {
   return url.toString().replace(/\/+$/, "");
 }
 
-function mountFolder(directory: string, repositoryId: string, alias: string) {
-  if (directory && fs.existsSync(path.join(directory, repositoryId))) {
-    return path.join(directory, repositoryId);
+function normalizeGitRemote(value?: string | null): string {
+  const raw = (value || "").trim();
+  if (!raw) return "";
+  if (fs.existsSync(raw)) {
+    try {
+      return "path:" + fs.realpathSync(raw);
+    } catch {
+      return "path:" + path.resolve(raw);
+    }
   }
-  return path.join(directory, alias);
+  const scp = /^[^@\s]+@([^:\s/]+):(.+)$/.exec(raw);
+  if (scp) {
+    return `${scp[1].toLowerCase()}/${scp[2]
+      .replace(/^\/+/, "")
+      .replace(/\.git$/i, "")
+      .replace(/\/+$/, "")
+      .toLowerCase()}`;
+  }
+  try {
+    const parsed = new URL(raw);
+    const cleanedPath = parsed.pathname
+      .replace(/^\/+/, "")
+      .replace(/\.git$/i, "")
+      .replace(/\/+$/, "")
+      .toLowerCase();
+    return `${parsed.host.toLowerCase()}/${cleanedPath}`;
+  } catch {
+    return raw
+      .replace(/\.git$/i, "")
+      .replace(/\/+$/, "")
+      .toLowerCase();
+  }
+}
+
+async function gitCommonDir(gitBinary: string, dir: string): Promise<string> {
+  if (!dir || !fs.existsSync(dir)) return "";
+  try {
+    const out = String(
+      (
+        await exec(gitBinary || "git", ["-C", dir, "rev-parse", "--git-common-dir"], {
+          timeout: 3000,
+          encoding: "utf8",
+        })
+      ).stdout,
+    ).trim();
+    if (!out) return "";
+    const resolved = path.resolve(dir, out);
+    return fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+  } catch {
+    return "";
+  }
+}
+
+async function gitOriginRemote(gitBinary: string, dir: string): Promise<string> {
+  if (!dir || !fs.existsSync(dir)) return "";
+  try {
+    const out = String(
+      (
+        await exec(gitBinary || "git", ["-C", dir, "config", "--get", "remote.origin.url"], {
+          timeout: 3000,
+          encoding: "utf8",
+        })
+      ).stdout,
+    ).trim();
+    return normalizeGitRemote(out);
+  } catch {
+    return "";
+  }
+}
+
+async function resolveMountedRepository(
+  mount: WorkspaceMountState | undefined,
+  repositoryId: string,
+  info: { alias: string; remoteUrl?: string },
+  state: Pick<ClientState, "git" | "repositoryPaths">,
+): Promise<{ folderPath: string; folderName: string }> {
+  const directory = mount?.directory || "";
+  if (!directory) {
+    return { folderPath: path.join("", info.alias), folderName: info.alias };
+  }
+  const recordedName = mount?.repositoryFolders?.[repositoryId];
+  if (recordedName) {
+    const recordedPath = path.join(directory, recordedName);
+    if (fs.existsSync(recordedPath)) {
+      return { folderPath: recordedPath, folderName: recordedName };
+    }
+  }
+  const byId = path.join(directory, repositoryId);
+  if (fs.existsSync(byId)) {
+    return { folderPath: byId, folderName: repositoryId };
+  }
+  const byAlias = path.join(directory, info.alias);
+  if (fs.existsSync(byAlias)) {
+    return { folderPath: byAlias, folderName: info.alias };
+  }
+
+  // Fallback for workspaces mounted before a repository alias was renamed:
+  // match existing Git directories inside mount.directory by git common-dir or normalized origin remote.
+  const candidates: Array<{ folderName: string; folderPath: string }> = [];
+  const seenPaths = new Set<string>();
+  const recordedWorkspace = mount?.workspaceFile ? parseWorkspaceFile(mount.workspaceFile) : null;
+  for (const repo of recordedWorkspace?.repositories ?? []) {
+    if (!repo.folderPath || !fs.existsSync(repo.folderPath)) continue;
+    const real = fs.realpathSync(repo.folderPath);
+    if (seenPaths.has(real)) continue;
+    seenPaths.add(real);
+    const direct = path.join(directory, repo.alias);
+    candidates.push({
+      folderName: repo.alias,
+      folderPath: fs.existsSync(direct) ? direct : repo.folderPath,
+    });
+  }
+  if (fs.existsSync(directory)) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (
+        entry.name === ".git" ||
+        entry.name === ".workbench" ||
+        entry.name === ".workbench-mounts"
+      )
+        continue;
+      const full = path.join(directory, entry.name);
+      const real = fs.realpathSync(full);
+      if (seenPaths.has(real)) continue;
+      seenPaths.add(real);
+      candidates.push({ folderName: entry.name, folderPath: full });
+    }
+  }
+
+  if (candidates.length > 0) {
+    const gitBinary = state.git || "git";
+    const sourcePath = state.repositoryPaths?.[repositoryId] || "";
+    const targetCommon = sourcePath ? await gitCommonDir(gitBinary, sourcePath) : "";
+    const targetRemote = normalizeGitRemote(info.remoteUrl);
+    for (const candidate of candidates) {
+      if (targetCommon) {
+        const candCommon = await gitCommonDir(gitBinary, candidate.folderPath);
+        if (candCommon && candCommon === targetCommon) {
+          return candidate;
+        }
+      }
+      if (targetRemote) {
+        const candRemote = await gitOriginRemote(gitBinary, candidate.folderPath);
+        if (candRemote && candRemote === targetRemote) {
+          return candidate;
+        }
+      }
+    }
+  }
+
+  return { folderPath: byAlias, folderName: info.alias };
 }
 
 export function registerLocalRoutes(
@@ -176,7 +329,11 @@ export function registerLocalRoutes(
       state.root = nextRoot;
     }
     if (body.git !== undefined) state.git = body.git;
-    if (body.tools) state.tools = { ...state.tools, ...body.tools };
+    if (body.tools) {
+      const nextTools = { ...state.tools, ...body.tools };
+      delete nextTools["cursor-agent"];
+      state.tools = nextTools;
+    }
     if (body.ai) {
       const baseUrl =
         body.ai.baseUrl === undefined
@@ -287,11 +444,11 @@ export function registerLocalRoutes(
   app.post("/local/tools/launch", async (request, reply) => {
     const body = request.body as {
       workspaceId?: string;
-      ide?: LaunchIde;
+      ide?: string;
       directory?: string;
       repositoryId?: string;
     };
-    if (!body.ide) throw new Error("工具类型无效");
+    if (!isValidIde(body.ide)) throw new Error("工具类型无效");
     const state = load();
     const mount = body.workspaceId ? state.mounts[body.workspaceId] : undefined;
     let target = body.directory || mount?.directory;
@@ -299,11 +456,13 @@ export function registerLocalRoutes(
       if (!mount) throw new Error("请先在当前电脑创建本地副本");
       if (path.basename(body.repositoryId) !== body.repositoryId) throw new Error("仓库标识无效");
       const info = await repositoryMountInfo(body.repositoryId);
-      target = mountFolder(mount.directory, body.repositoryId, info.alias);
+      const resolved = await resolveMountedRepository(mount, body.repositoryId, info, state);
+      target = resolved.folderPath;
       if (!fs.existsSync(target)) throw new Error("该仓库还没有在本机创建目录");
     }
     if (!target) throw new Error("请先在当前电脑创建本地副本");
-    await launchIde(target, body.ide, state.tools[body.ide] || "", "directory");
+    const configured = resolveToolCommandForIde(body.ide, state.tools);
+    await launchIde(target, body.ide, configured, "directory");
     return reply.code(202).send({ opened: true, ide: body.ide });
   });
 
@@ -462,13 +621,28 @@ export function registerLocalRoutes(
       }
       return { id: matchedExisting.id, directory: path.resolve(directory), adopted: true };
     }
-    const listed = await readAllPages<{ id: string; alias: string }>(
+    const listed = await readAllPages<{ id: string; alias: string; remote_url?: string | null }>(
       apiOrigin,
       "/api/repositories",
     );
     const byAlias = new Map(listed.map((item) => [item.alias, item.id]));
-    const missing = found.repositories.find((repository) => !byAlias.has(repository.alias));
-    if (missing) throw new Error(missing.alias + " 不是已登记仓库");
+    const byRemote = new Map<string, string>();
+    for (const item of listed) {
+      const normalized = normalizeGitRemote(item.remote_url);
+      if (normalized && !byRemote.has(normalized)) byRemote.set(normalized, item.id);
+    }
+    const resolvedRecognized = await Promise.all(
+      found.repositories.map(async (repository) => {
+        let repoId = byAlias.get(repository.alias);
+        if (!repoId && repository.folderPath && fs.existsSync(repository.folderPath)) {
+          const remote = await gitOriginRemote(state.git || "git", repository.folderPath);
+          if (remote) repoId = byRemote.get(remote);
+        }
+        return { repository, repoId };
+      }),
+    );
+    const missing = resolvedRecognized.find((entry) => !entry.repoId);
+    if (missing) throw new Error(missing.repository.alias + " 不是已登记仓库");
     const created = await fetch(apiOrigin + "/api/workspaces", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -476,8 +650,8 @@ export function registerLocalRoutes(
         slug: found.slug,
         description: found.description,
         kind: "local",
-        repositories: found.repositories.map((repository) => ({
-          repository_id: byAlias.get(repository.alias),
+        repositories: resolvedRecognized.map(({ repository, repoId }) => ({
+          repository_id: repoId,
           branch: repository.branch || "main",
           from_ref: repository.fromBranch || "",
           mode: repository.fromMode === "checkout" ? "checkout" : "worktree",
@@ -492,6 +666,9 @@ export function registerLocalRoutes(
     state.mounts[workspace.id] = {
       directory: path.resolve(directory),
       workspaceFile: found.filePath,
+      repositoryFolders: Object.fromEntries(
+        resolvedRecognized.map(({ repository, repoId }) => [repoId!, repository.alias]),
+      ),
     };
     save(state);
     const receipt = await fetch(apiOrigin + "/api/workspaces/" + workspace.id + "/mount-receipts", {
@@ -521,13 +698,15 @@ export function registerLocalRoutes(
     const state = load();
     if (!state.root) throw new Error("请先选择工作目录");
     const mount = state.mounts[workspaceId];
+    const repositoryFolders: Record<string, string> = { ...(mount?.repositoryFolders || {}) };
     const repositories = await Promise.all(
       definition.repositories.map(async (item) => {
         const info = await repositoryMountInfo(item.repository_id);
         const sourcePath = await ensureRepositorySource(state, item.repository_id, info);
-        const folder = mountFolder(mount?.directory || "", item.repository_id, info.alias);
+        const resolved = await resolveMountedRepository(mount, item.repository_id, info, state);
+        repositoryFolders[item.repository_id] = resolved.folderName;
         return {
-          alias: path.basename(folder),
+          alias: resolved.folderName,
           sourcePath,
           branch: item.branch,
           fromBranch: item.from_ref || undefined,
@@ -572,7 +751,11 @@ export function registerLocalRoutes(
       logs: materializeLogs.get(workspaceId)?.logs || [],
       error: "",
     });
-    state.mounts[workspaceId] = { directory: created.path, workspaceFile: created.workspace };
+    state.mounts[workspaceId] = {
+      directory: created.path,
+      workspaceFile: created.workspace,
+      repositoryFolders,
+    };
     save(state);
     const receipt = await fetch(apiOrigin + "/api/workspaces/" + workspaceId + "/mount-receipts", {
       method: "POST",
@@ -590,7 +773,8 @@ export function registerLocalRoutes(
 
   app.get("/local/workspaces/:id/folders", async (request) => {
     const workspaceId = (request.params as { id: string }).id;
-    const mount = load().mounts[workspaceId];
+    const state = load();
+    const mount = state.mounts[workspaceId];
     if (!mount?.directory) return { folders: [] };
     const response = await fetch(apiOrigin + "/api/workspaces/" + workspaceId);
     if (!response.ok) return { folders: [] };
@@ -612,9 +796,16 @@ export function registerLocalRoutes(
     const defined = await Promise.all(
       (definition.repositories || []).map(async (repository) => {
         const info = await repositoryMountInfo(repository.repository_id);
+        const resolved = await resolveMountedRepository(
+          mount,
+          repository.repository_id,
+          info,
+          state,
+        );
         return {
           ...repository,
-          name: path.basename(mountFolder(mount.directory, repository.repository_id, info.alias)),
+          name: resolved.folderName,
+          folderPath: resolved.folderPath,
           defaultSubpath: info.subpath || "",
         };
       }),
@@ -646,7 +837,7 @@ export function registerLocalRoutes(
       directory: mount.directory,
       folders: defined.map((repository) => ({
         repositoryId: repository.repository_id,
-        exists: fs.existsSync(path.join(mount.directory, repository.name)),
+        exists: fs.existsSync(repository.folderPath),
       })),
     };
   });
@@ -682,6 +873,26 @@ export function registerLocalRoutes(
         item.branch_action || "existing",
       ]),
     );
+    const nextRepositoryFolders: Record<string, string> = {};
+    const resolvedRepositories = await Promise.all(
+      definition.repositories.map(async (item) => {
+        const info = await repositoryMountInfo(item.repository_id);
+        const sourcePath = await ensureRepositorySource(state, item.repository_id, info);
+        state.repositoryPaths[item.repository_id] = sourcePath;
+        const resolved = await resolveMountedRepository(mount, item.repository_id, info, state);
+        nextRepositoryFolders[item.repository_id] = resolved.folderName;
+        return {
+          repositoryId: item.repository_id,
+          alias: resolved.folderName,
+          remoteUrl: info.remoteUrl,
+          branch: item.branch,
+          branchAction: actions.get(item.repository_id) || "existing",
+          fromRef: item.from_ref,
+          mode: item.mode,
+          subpath: item.subpath || info.subpath,
+        };
+      }),
+    );
     await editLocalWorkspace({
       id: workspaceId,
       parent: state.root,
@@ -691,27 +902,13 @@ export function registerLocalRoutes(
         slug: definition.slug,
         description: definition.description,
         revision: 0,
-        repositories: await Promise.all(
-          definition.repositories.map(async (item) => {
-            const info = await repositoryMountInfo(item.repository_id);
-            const sourcePath = await ensureRepositorySource(state, item.repository_id, info);
-            state.repositoryPaths[item.repository_id] = sourcePath;
-            return {
-              repositoryId: item.repository_id,
-              alias: path.basename(mountFolder(mount.directory, item.repository_id, info.alias)),
-              remoteUrl: info.remoteUrl,
-              branch: item.branch,
-              branchAction: actions.get(item.repository_id) || "existing",
-              fromRef: item.from_ref,
-              mode: item.mode,
-              subpath: item.subpath || info.subpath,
-            };
-          }),
-        ),
+        repositories: resolvedRepositories,
       },
       sources: state.repositoryPaths,
       log: () => undefined,
     });
+    state.mounts[workspaceId] = { ...mount, repositoryFolders: nextRepositoryFolders };
+    save(state);
     return { updated: true };
   });
 
@@ -724,12 +921,14 @@ export function registerLocalRoutes(
       branch?: string;
     };
     const state = load();
-    const directory = state.mounts[id]?.directory || "";
+    const mount = state.mounts[id];
     const info = await repositoryMountInfo(repositoryId);
     const compare = query.compare || info.compareBranch || "production";
     const offset = Number(query.offset || 0);
     const refresh = query.refresh === "true";
-    const folder = directory ? mountFolder(directory, repositoryId, info.alias) : "";
+    const folder = mount?.directory
+      ? (await resolveMountedRepository(mount, repositoryId, info, state)).folderPath
+      : "";
     if (folder && fs.existsSync(folder)) {
       return readWorkspaceCommits(
         {
@@ -770,10 +969,11 @@ export function registerLocalRoutes(
     const body = request.body as { target?: string; branch?: string };
     if (body.target !== "test" && body.target !== "staging")
       throw new Error("只能合入 test 或 staging");
-    const directory = load().mounts[id]?.directory;
-    if (!directory) throw new Error("请先在当前电脑创建本地副本");
+    const state = load();
+    const mount = state.mounts[id];
+    if (!mount?.directory) throw new Error("请先在当前电脑创建本地副本");
     const info = await repositoryMountInfo(repositoryId);
-    const folder = mountFolder(directory, repositoryId, info.alias);
+    const folder = (await resolveMountedRepository(mount, repositoryId, info, state)).folderPath;
     if (!fs.existsSync(folder)) throw new Error("挂载路径不存在");
     return mergeMountedBranch(folder, body.branch || "", body.target);
   });
@@ -956,10 +1156,7 @@ function hashAuditInput(snapshot: unknown) {
 async function loadAuditInput(
   apiOrigin: string,
   releaseId: string,
-  state: {
-    mounts: Record<string, { directory?: string }>;
-    repositoryPaths: Record<string, string>;
-  },
+  state: Pick<ClientState, "git" | "mounts" | "repositoryPaths">,
 ) {
   const release = await readApi<{
     id: string;
@@ -971,6 +1168,7 @@ async function loadAuditInput(
     readAllPages<{
       id: string;
       key: string;
+      cancelled_at?: string | null;
       repositories?: Array<{ repository_id: string; branch: string }>;
     }>(apiOrigin, "/api/requirements?include_archived=true"),
     readAllPages<{
@@ -988,59 +1186,54 @@ async function loadAuditInput(
     }>(apiOrigin, "/api/repositories"),
   ]);
   const requirementIds = new Set(release.requirement_ids || []);
+  const linkedRequirements = requirementItems.filter(
+    (item) => !item.cancelled_at && requirementIds.has(item.id),
+  );
+  const activeRequirementIds = new Set(linkedRequirements.map((item) => item.id));
   const repositoriesById = new Map(repositoryItems.map((item) => [item.id, item]));
-  const mounts = workspaceItems
-    .filter((workspace) => workspace.requirement_id && requirementIds.has(workspace.requirement_id))
+  const mountEntries = workspaceItems
+    .filter(
+      (workspace) => workspace.requirement_id && activeRequirementIds.has(workspace.requirement_id),
+    )
     .filter((workspace) => !workspace.archived_at)
     .flatMap((workspace) =>
       (workspace.repositories || []).flatMap((mount) => {
         const repository = repositoriesById.get(mount.repository_id);
         if (!repository) return [];
-        const directory = state.mounts[workspace.id]?.directory;
-        const mounted = directory
-          ? mountFolder(directory, mount.repository_id, repository.alias)
-          : "";
-        const canonical =
-          mounted && fs.existsSync(mounted) ? mounted : state.repositoryPaths[repository.id] || "";
-        return [
-          {
-            repository_id: repository.id,
-            requirement_id: workspace.requirement_id || "",
-            alias: repository.alias,
-            branch: mount.branch,
-            canonical_path: canonical,
-            remote_url: repository.remote_url,
-            review_enabled: repository.review_enabled === false ? 0 : 1,
-            compare_branch: repository.commit_compare_branch || "production",
-          },
-        ];
+        return [{ workspace, mount, repository }];
       }),
     );
-  const linkedRequirements = requirementItems.filter((item) => requirementIds.has(item.id));
-  const covered = new Set(mounts.map((mount) => mount.requirement_id));
-  const mapped = linkedRequirements.flatMap((requirement) => {
-    if (covered.has(requirement.id)) return [];
-    return (requirement.repositories || []).flatMap((mapping) => {
-      const repository = repositoriesById.get(mapping.repository_id);
-      if (!repository) return [];
-      return [
-        {
-          repository_id: repository.id,
-          requirement_id: requirement.id,
-          alias: repository.alias,
-          branch: mapping.branch,
-          canonical_path: state.repositoryPaths[repository.id] || "",
-          remote_url: repository.remote_url,
-          review_enabled: repository.review_enabled === false ? 0 : 1,
-          compare_branch: repository.commit_compare_branch || "production",
-        },
-      ];
-    });
-  });
+  const mounts = await Promise.all(
+    mountEntries.map(async ({ workspace, mount, repository }) => {
+      const wsMount = state.mounts[workspace.id];
+      const mounted = wsMount?.directory
+        ? (
+            await resolveMountedRepository(
+              wsMount,
+              mount.repository_id,
+              { alias: repository.alias, remoteUrl: repository.remote_url || "" },
+              state,
+            )
+          ).folderPath
+        : "";
+      const canonical =
+        mounted && fs.existsSync(mounted) ? mounted : state.repositoryPaths[repository.id] || "";
+      return {
+        repository_id: repository.id,
+        requirement_id: workspace.requirement_id || "",
+        alias: repository.alias,
+        branch: mount.branch,
+        canonical_path: canonical,
+        remote_url: repository.remote_url,
+        review_enabled: repository.review_enabled === false ? 0 : 1,
+        compare_branch: repository.commit_compare_branch || "production",
+      };
+    }),
+  );
   return {
     version: { id: release.id, name: release.name, archived_at: release.archived_at },
     requirements: linkedRequirements.map((item) => ({ id: item.id, key: item.key })),
-    mounts: [...mounts, ...mapped],
+    mounts,
   };
 }
 

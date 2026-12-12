@@ -8,6 +8,7 @@ import {
   FolderGit2,
   GitBranchPlus,
   Loader2,
+  Pencil,
   RotateCcw,
   Trash2,
   XCircle,
@@ -17,6 +18,9 @@ import { Link } from "react-router-dom";
 import { useCancelActionCard, useExecuteActionCard, type ChatActionCard } from "../../api/chat.ts";
 import { apiFetch } from "../../api/client.ts";
 import { useRepositories } from "../../api/hooks.ts";
+import { ChatTaskPlanCard } from "./ChatTaskPlanCard.tsx";
+import { ChatUpdateActionForms } from "./ChatUpdateActionForms.tsx";
+import { ChatWorkflowActionForms, WorkflowIntentIcon } from "./ChatWorkflowActionForms.tsx";
 
 type ScheduleChange = {
   release_date?: string | null;
@@ -32,6 +36,7 @@ type RepoEntry = {
   from_ref?: string;
   mode: "worktree" | "checkout";
   subpath?: string;
+  branch_action?: "existing" | "create";
 };
 
 const STATUS_LABEL: Record<ChatActionCard["status"], string> = {
@@ -48,6 +53,22 @@ function IntentIcon({ intent }: { intent: ChatActionCard["intent"] }) {
   if (intent === "create_workspace") return <FolderGit2 size={15} />;
   if (intent === "schedule_requirement") return <Calendar size={15} />;
   if (intent === "delete_requirement" || intent === "delete_workspace") return <Trash2 size={15} />;
+  if (
+    intent === "update_requirement" ||
+    intent === "update_workspace" ||
+    intent === "update_release" ||
+    intent === "update_repository"
+  ) {
+    return <Pencil size={15} />;
+  }
+  if (
+    intent === "open_workspace_tool" ||
+    intent === "archive_release" ||
+    intent === "send_notification" ||
+    intent === "manage_repository_group"
+  ) {
+    return <WorkflowIntentIcon intent={intent} />;
+  }
   return <GitBranchPlus size={15} />;
 }
 
@@ -65,6 +86,13 @@ type LinkedWorkspacePreview = {
 };
 
 export function ChatActionCardView({ card }: { card: ChatActionCard }) {
+  if (card.intent === "task_plan") {
+    return <ChatTaskPlanCard card={card} />;
+  }
+  return <SingleActionCardView card={card} />;
+}
+
+function SingleActionCardView({ card }: { card: ChatActionCard }) {
   const execute = useExecuteActionCard();
   const cancel = useCancelActionCard();
   const repositories = useRepositories(100);
@@ -102,6 +130,38 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
     }
   }
 
+  async function refreshReleasePlanPreview(nextDate: string) {
+    const releaseId = String(payload.release_id || "");
+    setPayload((current) => ({ ...current, release_date: nextDate, token: "" }));
+    setPreviewError("");
+    if (!releaseId || (nextDate && !/^\d{4}-\d{2}-\d{2}$/.test(nextDate))) return;
+    setPreviewLoading(true);
+    try {
+      const url =
+        `/api/releases/${encodeURIComponent(releaseId)}/plan-preview?operation=edit` +
+        (nextDate ? `&release_date=${encodeURIComponent(nextDate)}` : "");
+      const next = await apiFetch<{
+        summary: string;
+        token: string;
+        merged: boolean;
+        name: string;
+        changes: ScheduleChange[];
+      }>(url);
+      setPayload((current) => ({ ...current, release_date: nextDate, token: next.token }));
+      setPreview((current) => ({
+        ...current,
+        summary: next.summary,
+        merged: Boolean(next.merged),
+        target_name: next.name || "",
+        rename_changes: next.changes || [],
+      }));
+    } catch (failure) {
+      setPreviewError(failure instanceof Error ? failure.message : "预览版本计划失败");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
   const repoEntries: RepoEntry[] = Array.isArray(payload.repositories)
     ? (payload.repositories as RepoEntry[])
     : [];
@@ -133,6 +193,7 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
           from_ref: repo.commit_compare_branch || "",
           mode: "worktree" as const,
           subpath: repo.subpath || "",
+          branch_action: "existing" as const,
         },
       ],
     }));
@@ -155,19 +216,38 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
     : [];
   const isDeleteRequirement = card.intent === "delete_requirement";
   const isDeleteWorkspace = card.intent === "delete_workspace";
+  const isUpdateIntent =
+    card.intent === "update_requirement" ||
+    card.intent === "update_workspace" ||
+    card.intent === "update_release" ||
+    card.intent === "update_repository";
+  const isReleaseMerge = card.intent === "update_release" && Boolean(preview.merged);
   const isSaveRepoSummary = card.intent === "save_repo_summary";
   const isSavePushPlan = card.intent === "save_push_plan";
+  const isOpenTool = card.intent === "open_workspace_tool";
+  const isArchiveRelease = card.intent === "archive_release";
+  const isSendNotification = card.intent === "send_notification";
+  const isManageRepoGroup = card.intent === "manage_repository_group";
+  const isDeleteRepoGroup = isManageRepoGroup && payload.action === "delete";
+  const notifyNeedsStaleConfirm = isSendNotification && Boolean(preview.stale);
+  const notifyNeedsRepeatConfirm = isSendNotification && Boolean(preview.already_sent);
   const reqDeleteMode = payload.mode === "permanent" ? "permanent" : "cancel";
   const alreadyCancelled = Boolean(preview.already_cancelled);
   const wsMountedHere = Boolean(preview.mounted_here);
   const wsRequiresConfirmation =
     Boolean(preview.requires_confirmation) && deleteWarnings.length > 0;
   const isDangerousAction =
-    (isDeleteRequirement && reqDeleteMode === "permanent") || isDeleteWorkspace;
+    (isDeleteRequirement && reqDeleteMode === "permanent") ||
+    isDeleteWorkspace ||
+    isReleaseMerge ||
+    isArchiveRelease ||
+    isDeleteRepoGroup;
   const confirmDisabled =
     busy ||
     previewLoading ||
-    (isDeleteWorkspace && wsRequiresConfirmation && !Boolean(payload.discard_changes));
+    (isDeleteWorkspace && wsRequiresConfirmation && !Boolean(payload.discard_changes)) ||
+    (notifyNeedsStaleConfirm && !Boolean(payload.confirm_stale)) ||
+    (notifyNeedsRepeatConfirm && !Boolean(payload.confirm_repeat));
 
   const confirmLabel = (() => {
     if (busy) return "执行中…";
@@ -184,8 +264,17 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
       }
       return "确认删除 Workspace";
     }
+    if (isReleaseMerge) return card.status === "failed" ? "重试合并版本" : "确认合并版本";
+    if (isUpdateIntent) return card.status === "failed" ? "重试保存修改" : "确认保存修改";
     if (isSaveRepoSummary) return card.status === "failed" ? "重试保存摘要" : "确认保存摘要";
     if (isSavePushPlan) return card.status === "failed" ? "重试保存推送计划" : "确认保存推送计划";
+    if (isOpenTool) return card.status === "failed" ? "重试打开工具" : "确认打开工具";
+    if (isArchiveRelease) return card.status === "failed" ? "重试归档版本" : "确认归档版本";
+    if (isSendNotification) return card.status === "failed" ? "重试发送通知" : "确认发送通知";
+    if (isManageRepoGroup) {
+      if (isDeleteRepoGroup) return card.status === "failed" ? "重试删除分组" : "确认删除分组";
+      return card.status === "failed" ? "重试保存分组" : "确认保存分组";
+    }
     return card.status === "failed" ? "重试执行" : "确认执行";
   })();
 
@@ -258,37 +347,6 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
                 }
               />
             </label>
-            {repoEntries.length > 0 ? (
-              <div className="chat-card-repos">
-                <span>关联仓库映射</span>
-                <ul>
-                  {repoEntries.map((entry, idx) => (
-                    <li key={`${entry.repository_id}-${idx}`}>
-                      <strong>
-                        {entry.alias ||
-                          allRepos.find((r) => r.id === entry.repository_id)?.alias ||
-                          entry.repository_id}
-                      </strong>
-                      <input
-                        aria-label="分支"
-                        value={entry.branch}
-                        disabled={!editable || busy}
-                        onChange={(event) => updateRepoEntry(idx, { branch: event.target.value })}
-                      />
-                      {editable ? (
-                        <button
-                          type="button"
-                          className="chat-card-mini-btn"
-                          onClick={() => removeRepoEntry(idx)}
-                        >
-                          移除
-                        </button>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
           </div>
         ) : null}
 
@@ -481,7 +539,7 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
                 />
               </label>
               <label>
-                Commit 对比分支
+                基线分支
                 <input
                   value={String(payload.commit_compare_branch || "production")}
                   disabled={!editable || busy}
@@ -689,6 +747,26 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
           </div>
         ) : null}
 
+        {isUpdateIntent ? (
+          <ChatUpdateActionForms
+            intent={card.intent}
+            payload={payload}
+            preview={preview}
+            setPayload={setPayload}
+            setPreview={setPreview}
+            editable={editable}
+            busy={busy}
+            allRepos={allRepos}
+            repoEntries={repoEntries}
+            addRepoEntry={addRepoEntry}
+            updateRepoEntry={updateRepoEntry}
+            removeRepoEntry={removeRepoEntry}
+            previewLoading={previewLoading}
+            previewError={previewError}
+            refreshReleasePlanPreview={refreshReleasePlanPreview}
+          />
+        ) : null}
+
         {card.intent === "save_repo_summary" ? (
           <div className="chat-card-form">
             <p className="chat-card-meta">
@@ -822,6 +900,17 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
           </div>
         ) : null}
 
+        {isOpenTool || isArchiveRelease || isSendNotification || isManageRepoGroup ? (
+          <ChatWorkflowActionForms
+            intent={card.intent}
+            payload={payload}
+            preview={preview}
+            editable={editable}
+            busy={busy}
+            setPayload={setPayload}
+          />
+        ) : null}
+
         {card.error_message ? (
           <p className="chat-card-error" role="alert">
             {card.error_message}
@@ -870,6 +959,7 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
                   retryMaterialize: card.intent === "create_workspace",
                   retryClone: card.intent === "create_repository",
                   retryDeleteDefinition: card.intent === "delete_workspace",
+                  retryApply: card.intent === "update_workspace",
                 })
               }
             >
@@ -878,7 +968,9 @@ export function ChatActionCardView({ card }: { card: ChatActionCard }) {
                 ? "重试挂载到本机"
                 : card.intent === "delete_workspace"
                   ? "重试删除定义记录"
-                  : "重试克隆到本机"}
+                  : card.intent === "update_workspace"
+                    ? "重试同步本机"
+                    : "重试克隆到本机"}
             </button>
           </>
         ) : null}

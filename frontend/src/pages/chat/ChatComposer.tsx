@@ -43,6 +43,123 @@ const TARGET_HINT: Record<AgentSkillSummary["targetEntity"], string> = {
   none: "",
 };
 
+type EntityQuickAction = {
+  id: string;
+  label: string;
+  mode: "send" | "prefill";
+  prompt: string;
+  skillId?: string;
+};
+
+const ENTITY_QUICK_ACTIONS: Record<ChatMention["type"], EntityQuickAction[]> = {
+  workspace: [
+    {
+      id: "ws-git-status",
+      label: "检查代码改动与风险",
+      mode: "send",
+      prompt: "检查当前 Workspace 的本机 Git 状态、未推送提交与相对基线分支的改动风险",
+    },
+    {
+      id: "ws-branch-review",
+      label: "提测前分支自审",
+      mode: "send",
+      skillId: "branch-review",
+      prompt: "对当前 Workspace 挂载分支执行提测前代码自审，核对改动与风险",
+    },
+    {
+      id: "ws-sessions",
+      label: "回顾 Agent 会话",
+      mode: "send",
+      prompt: "读取并总结当前 Workspace 的本地 Agent 历史会话记录",
+    },
+    {
+      id: "ws-open-tool",
+      label: "打开本地开发工具",
+      mode: "prefill",
+      prompt: "用 Cursor Agent 打开当前 Workspace",
+    },
+  ],
+  requirement: [
+    {
+      id: "req-branch-review",
+      label: "对照验收项自检代码",
+      mode: "send",
+      skillId: "branch-review",
+      prompt: "对照需求正文与验收项逐条自检当前关联分支的代码改动与遗漏风险",
+    },
+    {
+      id: "req-code-search",
+      label: "检索相关代码链路",
+      mode: "prefill",
+      skillId: "code-search",
+      prompt: "",
+    },
+    {
+      id: "req-create-ws",
+      label: "生成本地 Workspace",
+      mode: "send",
+      prompt: "基于这个需求规划生成本地 Workspace 并挂载相关仓库",
+    },
+    {
+      id: "req-schedule",
+      label: "安排发布排期",
+      mode: "prefill",
+      prompt: "把这个需求排期到 ",
+    },
+  ],
+  release: [
+    {
+      id: "rel-staging-review",
+      label: "Staging 内容审查",
+      mode: "send",
+      skillId: "staging-review",
+      prompt: "",
+    },
+    {
+      id: "rel-branch-review",
+      label: "版本分支审查",
+      mode: "send",
+      skillId: "branch-review",
+      prompt: "",
+    },
+    {
+      id: "rel-push-plan",
+      label: "起草推送计划",
+      mode: "send",
+      skillId: "push-plan",
+      prompt: "",
+    },
+    {
+      id: "rel-notify",
+      label: "预览并发送群通知",
+      mode: "prefill",
+      prompt: "帮我预览并发送这个版本的审查通知",
+    },
+  ],
+  repository: [
+    {
+      id: "repo-summary",
+      label: "生成仓库画像",
+      mode: "send",
+      skillId: "repo-summary",
+      prompt: "",
+    },
+    {
+      id: "repo-code-search",
+      label: "检索核心代码链路",
+      mode: "prefill",
+      skillId: "code-search",
+      prompt: "",
+    },
+    {
+      id: "repo-group",
+      label: "查看所属业务分组",
+      mode: "send",
+      prompt: "查看这个仓库当前的配置与所属业务模块分组",
+    },
+  ],
+};
+
 function MentionIcon({ type }: { type: ChatMention["type"] }) {
   if (type === "requirement") return <FileText size={13} />;
   if (type === "repository") return <GitBranch size={13} />;
@@ -62,6 +179,7 @@ export function ChatComposer({
   onChange,
   onMentionsChange,
   onSkillChange,
+  onQuickAction,
   onSend,
   onStop,
 }: {
@@ -76,6 +194,11 @@ export function ChatComposer({
   onChange: (next: string) => void;
   onMentionsChange: (next: ChatMention[]) => void;
   onSkillChange?: (next: AgentSkillSummary | null) => void;
+  onQuickAction?: (action: {
+    text: string;
+    skillId?: string;
+    skill: AgentSkillSummary | null;
+  }) => void;
   onSend: () => void;
   onStop: () => void;
 }) {
@@ -498,6 +621,55 @@ export function ChatComposer({
       {contextPopover ? (
         <div className="chat-ctx-popover" ref={contextPopoverRef}>
           {contextPopover}
+        </div>
+      ) : null}
+
+      {mentions.length > 0 && !value.trim() && !selectedSkill && !streaming ? (
+        <div className="chat-entity-suggestions" role="region" aria-label="快捷建议操作">
+          <span className="chat-entity-suggestions-label">
+            <Sparkles size={11} />
+            <span>针对已引用{TYPE_LABEL[mentions[mentions.length - 1].type]}建议</span>
+          </span>
+          <div className="chat-entity-suggestions-list">
+            {ENTITY_QUICK_ACTIONS[mentions[mentions.length - 1].type].map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                className="chat-entity-suggestion-chip"
+                disabled={disabled}
+                onClick={() => {
+                  const matchedSkill = action.skillId
+                    ? (skills.find((item) => item.id === action.skillId) ?? {
+                        id: action.skillId,
+                        name: action.label,
+                        description: "",
+                        mode: "isolated" as const,
+                        targetEntity: "none" as const,
+                        longRunning: false,
+                        triggers: [],
+                        tools: [],
+                        promptTokens: 0,
+                        source: "builtin" as const,
+                      })
+                    : null;
+                  if (action.mode === "send" && onQuickAction) {
+                    onQuickAction({
+                      text: action.prompt,
+                      skillId: action.skillId,
+                      skill: matchedSkill,
+                    });
+                    return;
+                  }
+                  if (matchedSkill) onSkillChange?.(matchedSkill);
+                  if (action.prompt) onChange(action.prompt);
+                  requestAnimationFrame(() => textareaRef.current?.focus());
+                }}
+              >
+                {action.skillId ? <code>/{action.skillId}</code> : null}
+                <span>{action.label}</span>
+              </button>
+            ))}
+          </div>
         </div>
       ) : null}
 

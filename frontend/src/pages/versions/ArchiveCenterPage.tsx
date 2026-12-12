@@ -4,13 +4,16 @@ import {
   useReleases,
   useRepositories,
   useRestoreRequirement,
+  useVersionNumbering,
   useWorkspaces,
 } from "../../api/hooks.ts";
 import { effectiveWorkspaceKind, useLocalMounts } from "../../api/local.ts";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Empty, Icon } from "../../components/Ui.tsx";
+import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { ArchiveReleaseDialog } from "./ArchiveReleaseDialog.tsx";
+import { releaseDisplayName } from "./release-calendar.ts";
 import { ReleaseDateField } from "./ReleaseDateField.tsx";
 import { ArchiveWorkspaceButton } from "../workbench/ArchiveWorkspaceButton.tsx";
 import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
@@ -34,6 +37,8 @@ export function ArchiveCenterPage() {
   const repositories = useRepositories(100);
   const requirements = useArchivedRequirements();
   const archivedWorkspaces = useArchivedWorkspaces();
+  const numbering = useVersionNumbering();
+  const numberingEnabled = numbering.data?.enabled !== false;
   const workspaces = useWorkspaces(100, true);
   const mounts = useLocalMounts();
   const restoreRequirement = useRestoreRequirement();
@@ -64,15 +69,13 @@ export function ArchiveCenterPage() {
       const linkedWorkspaces = workspaceItems.filter(
         (workspace) => workspace.requirement_id === requirement.id,
       );
-      const repositoryIds = linkedWorkspaces.length
-        ? [
-            ...new Set(
-              linkedWorkspaces.flatMap((workspace) =>
-                (workspace.repositories ?? []).map((item) => item.repository_id),
-              ),
-            ),
-          ]
-        : (requirement.repositories ?? []).map((item) => item.repository_id);
+      const repositoryIds = [
+        ...new Set(
+          linkedWorkspaces.flatMap((workspace) =>
+            (workspace.repositories ?? []).map((item) => item.repository_id),
+          ),
+        ),
+      ];
       return { requirement, linkedReleases, linkedWorkspaces, repositoryIds };
     });
   }, [releases.data?.items, requirements.data?.items, workspaces.data?.items]);
@@ -215,8 +218,10 @@ export function ArchiveCenterPage() {
             <div className="archive-version-list">
               {visibleReleases.length ? (
                 visibleReleases.map((release) => {
-                  const linkedReqs = requirementRows.filter(({ linkedReleases }) =>
-                    linkedReleases.some((item) => item.id === release.id),
+                  const linkedReqs = requirementRows.filter(
+                    ({ requirement, linkedReleases }) =>
+                      !requirement.cancelled_at &&
+                      linkedReleases.some((item) => item.id === release.id),
                   );
                   const workspaceCount = new Set(
                     linkedReqs.flatMap(({ linkedWorkspaces }) =>
@@ -228,7 +233,7 @@ export function ArchiveCenterPage() {
                       <div className="archive-version-summary">
                         <Link to={"/versions/" + release.id}>
                           <span className="archive-label">已归档</span>
-                          <h2>{release.name}</h2>
+                          <h2>{releaseDisplayName(release, numberingEnabled)}</h2>
                           <p className={release.notes_md ? undefined : "is-empty"}>
                             {release.notes_md || "未添加版本说明"}
                           </p>
@@ -244,7 +249,7 @@ export function ArchiveCenterPage() {
                         </Link>
                         <ArchiveReleaseDialog
                           releaseId={release.id}
-                          name={release.name}
+                          name={releaseDisplayName(release, numberingEnabled)}
                           mode="restore"
                         />
                       </div>
@@ -317,12 +322,17 @@ export function ArchiveCenterPage() {
                               <Icon name="arrow" />
                             </Link>
                             <div className="archive-requirement-meta">
-                              {linkedReleases.map((release) => (
-                                <Link key={release.id} to={"/versions/" + release.id}>
-                                  {release.name}
-                                  <span>{release.release_date || "发布日期待定"}</span>
-                                </Link>
-                              ))}
+                              {linkedReleases.map((release) => {
+                                const display = releaseDisplayName(release, numberingEnabled);
+                                return (
+                                  <Link key={release.id} to={"/versions/" + release.id}>
+                                    {display}
+                                    {display !== release.release_date ? (
+                                      <span>{release.release_date || "发布日期待定"}</span>
+                                    ) : null}
+                                  </Link>
+                                );
+                              })}
                               {linkedWorkspaces.map((workspace) => (
                                 <Link
                                   className="archive-workspace-link"
@@ -366,10 +376,14 @@ export function ArchiveCenterPage() {
                     <div className="archive-version-summary">
                       <Link to={"/workspaces/" + workspace.id}>
                         <span className="archive-label">已归档</span>
-                        <h2>{workspace.slug}</h2>
-                        <p className={workspace.description ? undefined : "is-empty"}>
-                          {workspace.description || "未添加说明"}
-                        </p>
+                        <h2>{workspaceDisplayTitle(workspace)}</h2>
+                        {workspaceSecondarySlug(workspace) ? (
+                          <p className="workspace-card-slug">
+                            <code>{workspaceSecondarySlug(workspace)}</code>
+                          </p>
+                        ) : (
+                          <p className="is-empty">未添加说明</p>
+                        )}
                         <div>
                           <span>
                             {effectiveWorkspaceKind(workspace, mounts.data?.items) === "virtual"

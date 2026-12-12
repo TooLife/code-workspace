@@ -4,7 +4,7 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_repository_lists_effective_requirements(client) -> None:
+async def test_repository_lists_requirements_strictly_from_workspaces(client) -> None:
     repository = await client.post(
         "/api/repositories",
         json={"alias": "orders", "remote_url": "https://example.test/orders.git"},
@@ -13,15 +13,13 @@ async def test_repository_lists_effective_requirements(client) -> None:
         "/api/repositories",
         json={"alias": "billing", "remote_url": "https://example.test/billing.git"},
     )
-    mapped = await client.post(
+    unlinked = await client.post(
         "/api/requirements",
-        json={
-            "key": "MAP-1",
-            "title": "映射",
-            "repositories": [{"repository_id": repository.json()["id"], "branch": "main"}],
-        },
+        json={"key": "MAP-1", "title": "无工作区需求"},
     )
-    covered = await client.post("/api/requirements", json={"key": "MAP-2", "title": "工作区"})
+    assert "repositories" not in unlinked.json()
+
+    covered = await client.post("/api/requirements", json={"key": "MAP-2", "title": "工作区需求"})
     await client.post(
         "/api/workspaces",
         json={
@@ -39,14 +37,14 @@ async def test_repository_lists_effective_requirements(client) -> None:
             ],
         },
     )
-    replaced = await client.post("/api/requirements", json={"key": "MAP-4", "title": "另仓"})
+    other_req = await client.post("/api/requirements", json={"key": "MAP-4", "title": "另仓"})
     await client.post(
         "/api/workspaces",
         json={
             "slug": "other-ws",
             "description": "",
             "kind": "virtual",
-            "requirement_id": replaced.json()["id"],
+            "requirement_id": other_req.json()["id"],
             "repositories": [
                 {
                     "repository_id": other.json()["id"],
@@ -57,11 +55,7 @@ async def test_repository_lists_effective_requirements(client) -> None:
             ],
         },
     )
-    await client.patch(
-        f"/api/requirements/{replaced.json()['id']}",
-        json={"repositories": [{"repository_id": repository.json()["id"], "branch": "stale"}]},
-    )
     listed = await client.get(f"/api/repositories/{repository.json()['id']}/requirements")
     assert listed.status_code == 200
-    assert [item["key"] for item in listed.json()] == ["MAP-1", "MAP-2"]
-    assert listed.json()[0]["id"] == mapped.json()["id"]
+    assert [item["key"] for item in listed.json()] == ["MAP-2"]
+    assert listed.json()[0]["id"] == covered.json()["id"]

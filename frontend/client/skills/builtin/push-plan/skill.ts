@@ -3,6 +3,7 @@ import {
   estimateTokens,
   type AiSettings,
   type ChatAgentStep,
+  type FlightRecorder,
 } from "../../../runtime/index.ts";
 import { getBuiltinSkillDocument } from "../../registry.ts";
 import { fetchAllSkillPages, resolveTargetRelease } from "../../shared-tools/target-resolver.ts";
@@ -82,9 +83,32 @@ export async function suggestPushPlan(
   source: PushPlanSource,
   systemPrompt?: string,
   signal?: AbortSignal,
+  recorder?: FlightRecorder,
+  parentAgentId?: string,
 ): Promise<PushPlanSuggestion & { tokensUsed?: number }> {
   const prompt = systemPrompt || getBuiltinSkillDocument("push-plan").prompt;
   const userText = pushPlanPrompt(source);
+  const agentId = "skill:push-plan";
+  recorder?.emit({
+    agentId,
+    ...(parentAgentId ? { parentAgentId } : {}),
+    kind: "context_assembled",
+    title: `push-plan 输入组装完成（${source.versionName} · ${source.requirements.length} 需求）`,
+    source: {
+      file: "frontend/client/skills/builtin/push-plan/skill.ts",
+      fn: "suggestPushPlan",
+    },
+    data: {
+      versionName: source.versionName,
+      projectName: source.projectName,
+      versionType: source.versionType,
+      releaseDate: source.releaseDate,
+      requirementsCount: source.requirements.length,
+      repositoriesCount: source.repositories.length,
+      systemPrompt: prompt,
+      userPrompt: userText,
+    },
+  });
   const completion = await completeChat(
     settings,
     [
@@ -92,9 +116,79 @@ export async function suggestPushPlan(
       { role: "user", content: userText },
     ],
     90_000,
-    { signal },
+    {
+      signal,
+      onWireRequest: (req) => {
+        recorder?.emit({
+          agentId,
+          ...(parentAgentId ? { parentAgentId } : {}),
+          round: 1,
+          kind: "llm_request",
+          title: "LLM 请求 · push-plan 单轮抽取",
+          source: {
+            file: "frontend/client/runtime/ai/llm-client.ts",
+            fn: "completeChat",
+          },
+          data: {
+            url: req.url,
+            method: req.method,
+            headers: req.headers,
+            timeoutMs: req.timeoutMs,
+            estimatedPromptTokens: estimateTokens(JSON.stringify(req.body)),
+            body: req.body,
+          },
+        });
+      },
+      onWireResponse: (res) => {
+        recorder?.emit({
+          agentId,
+          ...(parentAgentId ? { parentAgentId } : {}),
+          round: 1,
+          durationMs: res.durationMs,
+          kind: "llm_response",
+          title: `LLM 响应 · push-plan（HTTP ${res.status}）`,
+          source: {
+            file: "frontend/client/runtime/ai/llm-client.ts",
+            fn: "completeChat",
+          },
+          data: {
+            ok: res.ok,
+            status: res.status,
+            contentType: res.contentType,
+            stream: res.stream,
+            thinking: res.completion?.thinking || "",
+            content: res.completion?.content || "",
+            ...(res.completion?.finishReason ? { finishReason: res.completion.finishReason } : {}),
+            usage: {
+              ...(res.completion?.tokensIn === undefined
+                ? {}
+                : { promptTokens: res.completion.tokensIn }),
+              ...(res.completion?.tokensOut === undefined
+                ? {}
+                : { completionTokens: res.completion.tokensOut }),
+            },
+          },
+        });
+      },
+    },
   );
   const parsed = parsePushPlanSuggestion(completion.content);
+  recorder?.emit({
+    agentId,
+    ...(parentAgentId ? { parentAgentId } : {}),
+    round: 1,
+    kind: "guardrail_event",
+    title: "push-plan 容错 JSON 提取完成",
+    source: {
+      file: "frontend/client/skills/builtin/push-plan/skill.ts",
+      fn: "parsePushPlanSuggestion",
+    },
+    data: {
+      rule: "P-08_push_plan_json_extract",
+      rawContent: completion.content,
+      extracted: parsed,
+    },
+  });
   const tokensUsed =
     (completion.tokensIn ?? estimateTokens(prompt) + estimateTokens(userText)) +
     (completion.tokensOut ?? estimateTokens(completion.content));
@@ -209,7 +303,14 @@ export const pushPlanSkillHandler: RegisteredSkillHandler = {
     const t1 = Date.now();
     ctx.emitStep.start(aiStep);
 
-    const suggestion = await suggestPushPlan(ctx.settings, source, doc.prompt, ctx.signal);
+    const suggestion = await suggestPushPlan(
+      ctx.settings,
+      source,
+      doc.prompt,
+      ctx.signal,
+      ctx.recorder,
+      ctx.parentAgentId,
+    );
     ctx.emitStep.done({
       ...aiStep,
       duration_ms: Math.max(1, Date.now() - t1),

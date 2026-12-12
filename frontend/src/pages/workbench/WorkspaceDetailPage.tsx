@@ -14,7 +14,6 @@ import {
   useApplyLocalWorkspace,
   useLaunchTool,
   useLocalMounts,
-  useMergeBranch,
   useMountCommits,
   useOpenAgentSession,
   useRemoveLocalWorkspace,
@@ -24,10 +23,11 @@ import {
 import type { Repository, WorkspaceDefinition } from "../../api/types.ts";
 import { ApiClientError, apiFetch } from "../../api/client.ts";
 import { useQueryClient } from "@tanstack/react-query";
-import { Sparkles } from "lucide-react";
+import { Check, ChevronDown, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
+import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { ArchivedNotice, Icon, ModalPortal, SoftPath, ToastMessage } from "../../components/Ui.tsx";
 import { BindRequirementDialog } from "../requirements/BindDialogs.tsx";
 import { ArchiveWorkspaceButton } from "./ArchiveWorkspaceButton.tsx";
@@ -77,6 +77,8 @@ export function WorkspaceDetailPage() {
       (release.requirement_ids ?? []).includes(item.requirement_id),
   );
   const archivedAt = item?.archived_at || archivedRelease?.archived_at || null;
+  const displayTitle = item ? workspaceDisplayTitle(item, requirement?.title) : "Workspace";
+  const secondarySlug = item ? workspaceSecondarySlug(item, requirement?.title) : null;
 
   return (
     <WorkbenchFrame>
@@ -94,7 +96,7 @@ export function WorkspaceDetailPage() {
         <div className="workspace-breadcrumb">
           <Link to="/workspaces">工作台</Link>
           <span>/</span>
-          <span>{item?.slug || "Workspace"}</span>
+          <span>{displayTitle}</span>
         </div>
         {!item && workspaces.isLoading ? <div className="skeleton detail" /> : null}
         {!item && workspaces.isError ? <div className="error-box">工作台加载失败</div> : null}
@@ -107,8 +109,14 @@ export function WorkspaceDetailPage() {
                   <Icon name="grid" />
                 </span>
                 <div>
-                  <h1>{item.slug}</h1>
-                  <p>{item.description || "未添加说明"}</p>
+                  <h1>{displayTitle}</h1>
+                  {secondarySlug ? (
+                    <p className="workspace-detail-slug">
+                      <code>{secondarySlug}</code>
+                    </p>
+                  ) : (
+                    <p>未添加说明</p>
+                  )}
                   {mountedHere && folders.data?.directory ? (
                     <div className="workspace-config-path">
                       <SoftPath text={folders.data.directory} />
@@ -364,7 +372,6 @@ export function WorkspaceDetailPage() {
                     virtual={item.kind === "virtual" && !mountedHere}
                     local={mountedHere}
                     pathExists={folderStatus ? folderStatus.exists : mountedHere}
-                    archived={Boolean(archivedAt)}
                     pending={launch.isPending}
                     onLaunch={(ide) =>
                       launch.mutate({
@@ -394,7 +401,6 @@ function MountPanel({
   virtual,
   local,
   pathExists,
-  archived,
   pending,
   onLaunch,
 }: {
@@ -407,21 +413,17 @@ function MountPanel({
   virtual: boolean;
   local: boolean;
   pathExists: boolean;
-  archived: boolean;
   pending: boolean;
   onLaunch: (ide: string) => void;
 }) {
   const client = useQueryClient();
   const canReadCommits = local || Boolean(branch);
   const commits = useMountCommits(workspaceId, repositoryId, compare, canReadCommits, branch);
-  const merge = useMergeBranch();
-  const [target, setTarget] = useState<"test" | "staging" | "">("");
   const [expanded, setExpanded] = useState(false);
   const [more, setMore] = useState<MountCommitPage["commits"]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const source = branch.replace(/^origin\//, "");
   const page = commits.data;
   const loaded = (page?.commits ?? []).concat(more);
   const shown = expanded ? loaded : loaded.slice(0, 3);
@@ -480,26 +482,6 @@ function MountPanel({
         </div>
         {local && pathExists ? (
           <div className="mount-actions">
-            {!archived && source ? (
-              <div className="mount-merge">
-                {(["test", "staging"] as const).map((name) => (
-                  <button
-                    key={name}
-                    type="button"
-                    disabled={!source || source === name}
-                    title={
-                      source === name ? "当前分支已是 " + name : "将 " + source + " 合入 " + name
-                    }
-                    onClick={() => {
-                      merge.reset();
-                      setTarget(name);
-                    }}
-                  >
-                    合入 {name}
-                  </button>
-                ))}
-              </div>
-            ) : null}
             <OpenControl compact pending={pending} label={alias} onLaunch={onLaunch} />
           </div>
         ) : null}
@@ -516,7 +498,7 @@ function MountPanel({
             <span
               title={
                 page?.baseUpdatedAt
-                  ? "对比分支同步于 " + formatStamp(page.baseUpdatedAt)
+                  ? "基线分支同步于 " + formatStamp(page.baseUpdatedAt)
                   : undefined
               }
             >
@@ -572,67 +554,6 @@ function MountPanel({
             </div>
           ) : null}
         </section>
-      ) : null}
-      {target ? (
-        <ModalPortal>
-          <div className="dialog-overlay" onClick={() => !merge.isPending && setTarget("")} />
-          <div
-            className="dialog-content merge-branch-dialog"
-            role="dialog"
-            aria-label={"合入 " + target}
-          >
-            <h2>合入 {target}</h2>
-            <p>
-              将 {alias} 已推送到远程的个人分支 {source} 合并进 {target}
-              。还没推送的个人分支不能合入。不会切换当前检出。
-            </p>
-            {merge.data?.status === "merged" ? (
-              <p>
-                已将 {source} 合入远端 {target}。
-              </p>
-            ) : null}
-            {merge.data?.status === "contained" ? (
-              <p>
-                {source} 的提交已在 {target} 中，没有推送。
-              </p>
-            ) : null}
-            {merge.data?.status === "conflict" ? (
-              <div className="merge-conflict" role="alert">
-                <p>合入发生冲突，远端 {target} 未更新。</p>
-                <ul>
-                  {merge.data.files.map((file) => (
-                    <li key={file}>
-                      <code>{file}</code>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            {merge.error instanceof ApiClientError ? <p>{merge.error.message}</p> : null}
-            <div className="dialog-actions">
-              <button type="button" disabled={merge.isPending} onClick={() => setTarget("")}>
-                {merge.data ? "关闭" : "取消"}
-              </button>
-              {merge.data ? null : (
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={merge.isPending}
-                  onClick={() =>
-                    merge.mutate({
-                      workspaceId,
-                      repositoryId,
-                      branch: source,
-                      target,
-                    })
-                  }
-                >
-                  {merge.isPending ? "正在合入…" : "确认合入"}
-                </button>
-              )}
-            </div>
-          </div>
-        </ModalPortal>
       ) : null}
     </div>
   );
@@ -713,6 +634,22 @@ function EditWorkspaceDialog({
       },
     ]);
     setActiveId(repo.id);
+  }
+  function selectMany(reposToAdd: Repository[]) {
+    const existing = new Set(drafts.map((item) => item.repositoryId));
+    const additions: MountDraft[] = reposToAdd
+      .filter((repo) => !existing.has(repo.id))
+      .map((repo) => ({
+        repositoryId: repo.id,
+        branch: "",
+        fromRef: repo.commit_compare_branch || "",
+        mode: "worktree",
+        subpath: repo.subpath || "",
+        branchAction: "existing",
+      }));
+    if (!additions.length) return;
+    setDrafts([...drafts, ...additions]);
+    setActiveId(additions[0].repositoryId);
   }
   return (
     <>
@@ -808,6 +745,7 @@ function EditWorkspaceDialog({
                   onSearch={setRepoSearch}
                   onActive={setActiveId}
                   onSelect={select}
+                  onSelectMany={selectMany}
                 />
                 <section className="we-config">
                   {active && repository ? (
@@ -824,28 +762,31 @@ function EditWorkspaceDialog({
                       <fieldset className="we-fields" disabled={pending}>
                         <label>
                           挂载方式
-                          <select
-                            aria-label="挂载方式"
-                            value={active.mode}
-                            onChange={(event) =>
-                              setDrafts((items) =>
-                                items.map((draft) =>
-                                  draft.repositoryId === active.repositoryId
-                                    ? {
-                                        ...draft,
-                                        mode:
-                                          event.target.value === "checkout"
-                                            ? "checkout"
-                                            : "worktree",
-                                      }
-                                    : draft,
-                                ),
-                              )
-                            }
-                          >
-                            <option value="checkout">Checkout · 独立仓库副本</option>
-                            <option value="worktree">Worktree · 共享 Git 对象</option>
-                          </select>
+                          <div className="we-select-wrap">
+                            <select
+                              aria-label="挂载方式"
+                              value={active.mode}
+                              onChange={(event) =>
+                                setDrafts((items) =>
+                                  items.map((draft) =>
+                                    draft.repositoryId === active.repositoryId
+                                      ? {
+                                          ...draft,
+                                          mode:
+                                            event.target.value === "checkout"
+                                              ? "checkout"
+                                              : "worktree",
+                                        }
+                                      : draft,
+                                  ),
+                                )
+                              }
+                            >
+                              <option value="checkout">Checkout · 独立仓库副本</option>
+                              <option value="worktree">Worktree · 共享 Git 对象</option>
+                            </select>
+                            <ChevronDown size={14} className="we-select-chevron" />
+                          </div>
                           <small>
                             {active.mode === "worktree"
                               ? "共享源仓库的 Git 数据；目标分支不能被其他 Worktree 占用。"
@@ -855,26 +796,31 @@ function EditWorkspaceDialog({
                         {virtual ? null : (
                           <label>
                             分支操作
-                            <select
-                              aria-label="分支操作"
-                              value={active.branchAction}
-                              onChange={(event) =>
-                                setDrafts((items) =>
-                                  items.map((draft) =>
-                                    draft.repositoryId === active.repositoryId
-                                      ? {
-                                          ...draft,
-                                          branchAction:
-                                            event.target.value === "create" ? "create" : "existing",
-                                        }
-                                      : draft,
-                                  ),
-                                )
-                              }
-                            >
-                              <option value="existing">使用已有分支</option>
-                              <option value="create">创建新分支</option>
-                            </select>
+                            <div className="we-select-wrap">
+                              <select
+                                aria-label="分支操作"
+                                value={active.branchAction}
+                                onChange={(event) =>
+                                  setDrafts((items) =>
+                                    items.map((draft) =>
+                                      draft.repositoryId === active.repositoryId
+                                        ? {
+                                            ...draft,
+                                            branchAction:
+                                              event.target.value === "create"
+                                                ? "create"
+                                                : "existing",
+                                          }
+                                        : draft,
+                                    ),
+                                  )
+                                }
+                              >
+                                <option value="existing">使用已有分支</option>
+                                <option value="create">创建新分支</option>
+                              </select>
+                              <ChevronDown size={14} className="we-select-chevron" />
+                            </div>
                           </label>
                         )}
                         <label>
@@ -1062,7 +1008,9 @@ function RemoveLocalDialog({
 
 const OPEN_TOOLS = [
   { id: "vscode", label: "VS Code", mark: "V" },
-  { id: "cursor-agent", label: "Cursor Agent(Grok Build)", mark: "A" },
+  { id: "cursor-agent", label: "Cursor Agent", mark: "CA" },
+  { id: "grok-build", label: "Grok Build", mark: "GB" },
+  { id: "grok-cli", label: "Grok Build 终端", mark: ">_" },
   { id: "idea", label: "IntelliJ IDEA", mark: "IJ" },
   { id: "codex", label: "Codex", mark: "CX" },
   { id: "claude", label: "Claude Code App", mark: "CL" },
@@ -1090,8 +1038,15 @@ function OpenControl({
     function outside(event: PointerEvent) {
       if (!root.current?.contains(event.target as Node)) setExpanded(false);
     }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setExpanded(false);
+    }
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [expanded]);
   function launch(id: string) {
     setToolId(id);
@@ -1100,37 +1055,19 @@ function OpenControl({
   }
   return (
     <div className={"open-control" + (compact ? " compact" : "")} ref={root}>
-      <div className="open-split">
-        <button
-          type="button"
-          className="open-main"
-          disabled={pending}
-          title={"使用 " + selected.label + " 打开" + (label ? " " + label : "")}
-          onClick={() => launch(selected.id)}
-        >
-          <span className={"tool-mark tool-" + selected.id}>{selected.mark}</span>
-          <span>{pending ? "打开中" : "打开"}</span>
-        </button>
-        <button
-          type="button"
-          className="open-toggle"
-          disabled={pending}
-          aria-label="选择打开方式"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-          >
-            <path d="m4 6 4 4 4-4" />
-          </svg>
-        </button>
-      </div>
+      <button
+        type="button"
+        className={"open-trigger" + (expanded ? " is-open" : "")}
+        disabled={pending}
+        aria-haspopup="menu"
+        aria-expanded={expanded}
+        title={"打开方式" + (label ? " · " + label : "")}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <span className={"tool-mark tool-" + selected.id}>{selected.mark}</span>
+        <span>{pending ? "打开中" : "打开"}</span>
+        <ChevronDown size={14} className="open-chevron" />
+      </button>
       {expanded ? (
         <div className="open-popover" aria-label="打开方式">
           <div className="open-popover-heading">打开方式</div>
@@ -1138,24 +1075,13 @@ function OpenControl({
             <button
               type="button"
               key={tool.id}
-              className={toolId === tool.id ? "chosen" : ""}
+              className={"open-menu-item" + (toolId === tool.id ? " chosen" : "")}
               aria-pressed={toolId === tool.id}
               onClick={() => launch(tool.id)}
             >
               <span className={"tool-mark tool-" + tool.id}>{tool.mark}</span>
-              <span>{tool.label}</span>
-              {toolId === tool.id ? (
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                >
-                  <path d="m3 8 3 3 7-7" />
-                </svg>
-              ) : null}
+              <span className="open-menu-label">{tool.label}</span>
+              {toolId === tool.id ? <Check size={14} className="open-menu-check" /> : null}
             </button>
           ))}
         </div>

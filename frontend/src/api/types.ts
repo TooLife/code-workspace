@@ -6,7 +6,6 @@ export type Requirement = {
   cancelled_at: string | null;
   updated_at?: string | null;
   acceptance_items?: Array<{ id: string; content: string; checked_at: string | null }>;
-  repositories?: Array<{ repository_id: string; branch: string; mode: string }>;
 };
 
 export type Page<T> = {
@@ -38,10 +37,32 @@ export type PushPlanDraft = {
   }>;
 };
 
+export type VersionNumberingItemPreview = {
+  id: string;
+  release_date: string | null;
+  current_name: string;
+  next_name: string;
+  status: "archived" | "published" | "planned" | "undated";
+  frozen: boolean;
+  changed: boolean;
+};
+
 export type VersionNumbering = {
+  enabled: boolean;
   baseline: string;
+  start_version: string;
   latest: string;
   published_count: number;
+  items?: VersionNumberingItemPreview[];
+};
+
+export type VersionNumberingPreview = {
+  enabled: boolean;
+  start_version: string;
+  summary: string;
+  token: string;
+  merged?: boolean;
+  items: VersionNumberingItemPreview[];
 };
 
 export type Release = {
@@ -52,6 +73,36 @@ export type Release = {
   published_at?: string | null;
   archived_at: string | null;
   requirement_ids?: string[];
+};
+
+export type RepositoryGroupBrief = {
+  id: string;
+  name: string;
+  is_primary: boolean;
+};
+
+export type RepositoryGroupMember = {
+  repository_id: string;
+  alias: string;
+  remote_url: string | null;
+  subpath?: string;
+  commit_compare_branch: string;
+  review_enabled: boolean;
+  ai_summary_enabled?: boolean;
+  is_primary: boolean;
+  sort_order: number;
+};
+
+export type RepositoryGroup = {
+  id: string;
+  name: string;
+  description: string;
+  sort_order: number;
+  primary_count: number;
+  total_count: number;
+  members: RepositoryGroupMember[];
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type Repository = {
@@ -66,6 +117,7 @@ export type Repository = {
   ai_summary_head?: string;
   ai_summary_error?: string;
   ai_summary_updated_at?: string | null;
+  groups?: RepositoryGroupBrief[];
 };
 
 export type Review = {

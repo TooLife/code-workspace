@@ -2,7 +2,9 @@ import {
   useCreateWorkspace,
   useReleases,
   useRepositories,
+  useRepositoryGroups,
   useRequirements,
+  useVersionNumbering,
   useWorkspaces,
 } from "../../api/hooks.ts";
 import {
@@ -19,11 +21,24 @@ import {
 } from "../../api/local.ts";
 import type { Release, Repository, WorkspaceDefinition } from "../../api/types.ts";
 import { ApiClientError } from "../../api/client.ts";
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  ArrowRight,
+  Calendar,
+  ChevronDown,
+  FolderGit2,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  Sparkles,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AppShell } from "../../components/AppShell.tsx";
 import { Empty, Icon, ModalPortal, Search } from "../../components/Ui.tsx";
+import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
+import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
+import { releaseDisplayName } from "../versions/release-calendar.ts";
 import {
   WorkspaceRepositoryPicker,
   WorkspaceSelectionPreview,
@@ -55,12 +70,30 @@ function formatTime(value?: string) {
   return `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
 }
 
+type WorkbenchFilter = "all" | "local" | "virtual" | "linked" | "unlinked";
+type WorkbenchViewMode = "grid" | "list";
+
+const WORKBENCH_VIEW_STORAGE_KEY = "cwm.workbench.viewMode";
+
+function loadWorkbenchViewMode(): WorkbenchViewMode {
+  try {
+    return window.localStorage.getItem(WORKBENCH_VIEW_STORAGE_KEY) === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+
 export function WorkbenchPage() {
   const navigate = useNavigate();
   const workspaces = useWorkspaces(100);
   const requirements = useRequirements(100);
   const releases = useReleases(100);
   const repositories = useRepositories(100);
+  const repoGroups = useRepositoryGroups();
+  const numbering = useVersionNumbering();
+  const numberingEnabled = numbering.data?.enabled !== false;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const appliedTemplateRef = useRef("");
   const create = useCreateWorkspace();
   const materialize = useMaterializeWorkspace();
   const [creatingWorkspace, setCreatingWorkspace] = useState<{ id: string; slug: string } | null>(
@@ -76,6 +109,8 @@ export function WorkbenchPage() {
   const recognize = useRecognizeWorkspace();
   const selectDirectory = useSelectDirectory();
   const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<WorkbenchFilter>("all");
+  const [viewMode, setViewMode] = useState<WorkbenchViewMode>(loadWorkbenchViewMode);
   const [creating, setCreating] = useState(false);
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
@@ -86,6 +121,45 @@ export function WorkbenchPage() {
   const [repoSearch, setRepoSearch] = useState("");
   const [activeId, setActiveId] = useState("");
   const [drafts, setDrafts] = useState<MountDraft[]>([]);
+  const templateGroupId = searchParams.get("templateGroup") || "";
+  const switchViewMode = (next: WorkbenchViewMode) => {
+    setViewMode(next);
+    try {
+      window.localStorage.setItem(WORKBENCH_VIEW_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors in restricted environments
+    }
+  };
+  useEffect(() => {
+    if (
+      !templateGroupId ||
+      appliedTemplateRef.current === templateGroupId ||
+      !repoGroups.data?.items ||
+      !repositories.data?.items
+    ) {
+      return;
+    }
+    const group = repoGroups.data.items.find((item) => item.id === templateGroupId);
+    if (!group) return;
+    appliedTemplateRef.current = templateGroupId;
+    const primary = group.members.filter((m) => m.is_primary);
+    const chosen = primary.length > 0 ? primary : group.members;
+    const repoById = new Map(repositories.data.items.map((r) => [r.id, r]));
+    const nextDrafts: MountDraft[] = chosen
+      .map((member) => repoById.get(member.repository_id))
+      .filter((repo): repo is Repository => Boolean(repo))
+      .map((repo) => ({
+        repositoryId: repo.id,
+        branch: "",
+        fromRef: repo.commit_compare_branch || "",
+        mode: "worktree" as const,
+        subpath: repo.subpath || "",
+      }));
+    setDrafts(nextDrafts);
+    setActiveId(nextDrafts[0]?.repositoryId || "");
+    setCreating(true);
+    setSearchParams({}, { replace: true });
+  }, [templateGroupId, repoGroups.data, repositories.data, setSearchParams]);
   const keys = useMemo(
     () => new Map((requirements.data?.items ?? []).map((item) => [item.id, item.key])),
     [requirements.data],
@@ -94,6 +168,20 @@ export function WorkbenchPage() {
     () => new Map((requirements.data?.items ?? []).map((item) => [item.id, item.title])),
     [requirements.data],
   );
+  const repoAliases = useMemo(
+    () => new Map((repositories.data?.items ?? []).map((item) => [item.id, item.alias])),
+    [repositories.data],
+  );
+  const releaseByRequirementId = useMemo(() => {
+    const map = new Map<string, Release>();
+    for (const release of releases.data?.items ?? []) {
+      if (release.archived_at) continue;
+      for (const reqId of release.requirement_ids ?? []) {
+        map.set(reqId, release);
+      }
+    }
+    return map;
+  }, [releases.data]);
   const archivedRequirements = useMemo(
     () => archivedRequirementIds(releases.data?.items),
     [releases.data?.items],
@@ -104,7 +192,29 @@ export function WorkbenchPage() {
   const openRequirements = (requirements.data?.items ?? []).filter(
     (item) => !archivedRequirements.has(item.id),
   );
+  const kindById = useMemo(
+    () => new Map(items.map((item) => [item.id, effectiveWorkspaceKind(item, mounts.data?.items)])),
+    [items, mounts.data?.items],
+  );
+  const filterCounts = useMemo(() => {
+    let local = 0;
+    let virtual = 0;
+    let linked = 0;
+    let unlinked = 0;
+    for (const item of items) {
+      if (kindById.get(item.id) === "virtual") virtual += 1;
+      else local += 1;
+      if (item.requirement_id) linked += 1;
+      else unlinked += 1;
+    }
+    return { all: items.length, local, virtual, linked, unlinked };
+  }, [items, kindById]);
   const visible = items.filter((item) => {
+    const kind = kindById.get(item.id) ?? "local";
+    if (filter === "local" && kind !== "local") return false;
+    if (filter === "virtual" && kind !== "virtual") return false;
+    if (filter === "linked" && !item.requirement_id) return false;
+    if (filter === "unlinked" && item.requirement_id) return false;
     const requirementKey = item.requirement_id ? keys.get(item.requirement_id) : "";
     const requirementTitle = item.requirement_id ? titles.get(item.requirement_id) : "";
     const versions = (releases.data?.items ?? [])
@@ -115,17 +225,20 @@ export function WorkbenchPage() {
       .map((release) => `${release.name} ${release.release_date || ""}`)
       .join(" ");
     const aliases = (item.repositories ?? [])
-      .map((repo) => repositories.data?.items.find((row) => row.id === repo.repository_id)?.alias)
+      .map((repo) => repoAliases.get(repo.repository_id))
       .filter(Boolean)
       .join(" ");
     const text =
       `${item.slug} ${item.description} ${requirementKey ?? ""} ${requirementTitle ?? ""} ${versions} ${aliases}`.toLowerCase();
     return text.includes(search.trim().toLowerCase());
   });
+  const discoveredUnregistered = (discovered.data?.items ?? []).filter(
+    (item) => item.directory && !items.some((workspace) => workspace.slug === item.slug),
+  );
 
   return (
     <WorkbenchFrame>
-      <section className="page enter">
+      <section className="page enter wb-page">
         <header className="agent-page-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">工作台</h1>
@@ -147,24 +260,69 @@ export function WorkbenchPage() {
             </button>
           </div>
         </header>
+        {items.length > 0 ? (
+          <div className="wb-toolbar">
+            <div className="wb-filter-tabs" role="tablist" aria-label="Workspace 筛选">
+              {(
+                [
+                  ["all", "全部", filterCounts.all],
+                  ["local", "本地", filterCounts.local],
+                  ["virtual", "虚拟", filterCounts.virtual],
+                  ["linked", "已关联需求", filterCounts.linked],
+                  ["unlinked", "未关联", filterCounts.unlinked],
+                ] as const
+              ).map(([key, label, count]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === key}
+                  className={"wb-filter-tab" + (filter === key ? " is-active" : "")}
+                  onClick={() => setFilter(key)}
+                >
+                  <span>{label}</span>
+                  <small>{count}</small>
+                </button>
+              ))}
+            </div>
+            <div className="wb-view-switch" role="group" aria-label="视图切换">
+              <button
+                type="button"
+                className={"wb-view-btn" + (viewMode === "grid" ? " is-active" : "")}
+                aria-pressed={viewMode === "grid"}
+                onClick={() => switchViewMode("grid")}
+              >
+                <LayoutGrid size={13} />
+                <span>卡片</span>
+              </button>
+              <button
+                type="button"
+                className={"wb-view-btn" + (viewMode === "list" ? " is-active" : "")}
+                aria-pressed={viewMode === "list"}
+                onClick={() => switchViewMode("list")}
+              >
+                <List size={13} />
+                <span>列表</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
         {workspaces.isError ? <div className="error-box">工作台加载失败</div> : null}
-        {(discovered.data?.items ?? []).filter(
-          (item) => item.directory && !items.some((workspace) => workspace.slug === item.slug),
-        ).length > 0 ? (
-          <div className="discovered-banner" role="region" aria-label="发现本机目录">
-            {(discovered.data?.items ?? [])
-              .filter(
-                (item) =>
-                  item.directory && !items.some((workspace) => workspace.slug === item.slug),
-              )
-              .map((item) => (
-                <div className="discovered-banner-row" key={item.directory}>
-                  <div>
-                    <strong>{item.slug}</strong>{" "}
-                    <span className="muted">{item.description || "未添加说明"}</span>
-                    <div>
-                      <code>{item.directory}</code>
+        {discoveredUnregistered.length > 0 ? (
+          <div className="wb-discovered" role="region" aria-label="发现本机目录">
+            <div className="wb-discovered-head">
+              <FolderOpen size={14} />
+              <span>发现 {discoveredUnregistered.length} 个未登记的本机工作台目录</span>
+            </div>
+            <div className="wb-discovered-list">
+              {discoveredUnregistered.map((item) => (
+                <div className="wb-discovered-row" key={item.directory}>
+                  <div className="wb-discovered-info">
+                    <div className="wb-discovered-title">
+                      <strong>{item.slug}</strong>
+                      <span className="muted">{item.description || "未添加说明"}</span>
                     </div>
+                    <code>{item.directory}</code>
                   </div>
                   <button
                     type="button"
@@ -176,6 +334,7 @@ export function WorkbenchPage() {
                   </button>
                 </div>
               ))}
+            </div>
           </div>
         ) : null}
         {recognize.error instanceof ApiClientError ? (
@@ -185,15 +344,15 @@ export function WorkbenchPage() {
           <div className="skeleton-grid" />
         ) : !visible.length && !creatingWorkspace ? (
           <Empty
-            title={search.trim() ? "没有匹配的 Workspace" : "还没有 Workspace"}
+            title={search.trim() || filter !== "all" ? "没有匹配的 Workspace" : "还没有 Workspace"}
             detail={
-              search.trim()
-                ? "试试按名称、需求编号、版本号或仓库名搜索。"
+              search.trim() || filter !== "all"
+                ? "试试切换筛选条件，或按名称、需求编号、版本号或仓库名搜索。"
                 : "点击「创建 Workspace」选择仓库并生成本地目录；已存在于本机的工作台目录会自动识别。"
             }
           />
-        ) : (
-          <div className="workspace-grid">
+        ) : viewMode === "list" ? (
+          <div className="wb-list-wrap">
             {creatingWorkspace ? (
               <CreateJobCard
                 slug={creatingWorkspace.slug}
@@ -204,16 +363,77 @@ export function WorkbenchPage() {
                 error={materialize.error instanceof ApiClientError ? materialize.error.message : ""}
               />
             ) : null}
-            {visible.map((item, index) => (
-              <WorkspaceCard
-                key={item.id}
-                index={index}
-                item={item}
-                effectiveKind={effectiveWorkspaceKind(item, mounts.data?.items)}
-                requirementKey={keys.get(item.requirement_id || "")}
-                requirementTitle={titles.get(item.requirement_id || "")}
+            <div className="wb-table">
+              <div className="wb-table-head">
+                <span>Workspace</span>
+                <span>需求 / 排期</span>
+                <span>挂载仓库</span>
+                <span>状态</span>
+                <span>更新时间</span>
+                <span />
+              </div>
+              {visible.map((item) => {
+                const effectiveKind = kindById.get(item.id) ?? "local";
+                const requirementKey = keys.get(item.requirement_id || "");
+                const requirementTitle = titles.get(item.requirement_id || "");
+                const scheduledRelease = item.requirement_id
+                  ? releaseByRequirementId.get(item.requirement_id)
+                  : undefined;
+                const releaseLabel = scheduledRelease
+                  ? releaseDisplayName(scheduledRelease, numberingEnabled)
+                  : "";
+                const mountedRepos = (item.repositories ?? []).map(
+                  (repo) => repoAliases.get(repo.repository_id) || repo.repository_id,
+                );
+                return (
+                  <WorkspaceListRow
+                    key={item.id}
+                    item={item}
+                    effectiveKind={effectiveKind}
+                    requirementKey={requirementKey}
+                    requirementTitle={requirementTitle}
+                    releaseLabel={releaseLabel}
+                    mountedRepos={mountedRepos}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="workspace-grid wb-grid">
+            {creatingWorkspace ? (
+              <CreateJobCard
+                slug={creatingWorkspace.slug}
+                running={materialize.isPending}
+                logs={
+                  Array.isArray(materializeProgress.data?.logs) ? materializeProgress.data.logs : []
+                }
+                error={materialize.error instanceof ApiClientError ? materialize.error.message : ""}
               />
-            ))}
+            ) : null}
+            {visible.map((item, index) => {
+              const scheduledRelease = item.requirement_id
+                ? releaseByRequirementId.get(item.requirement_id)
+                : undefined;
+              const releaseLabel = scheduledRelease
+                ? releaseDisplayName(scheduledRelease, numberingEnabled)
+                : "";
+              const mountedRepos = (item.repositories ?? []).map(
+                (repo) => repoAliases.get(repo.repository_id) || repo.repository_id,
+              );
+              return (
+                <WorkspaceCard
+                  key={item.id}
+                  index={index}
+                  item={item}
+                  effectiveKind={kindById.get(item.id) ?? "local"}
+                  requirementKey={keys.get(item.requirement_id || "")}
+                  requirementTitle={titles.get(item.requirement_id || "")}
+                  releaseLabel={releaseLabel}
+                  mountedRepos={mountedRepos}
+                />
+              );
+            })}
           </div>
         )}
       </section>
@@ -266,22 +486,6 @@ export function WorkbenchPage() {
               );
               setSlug((current) => (current.trim() ? current : defaults.slug));
               setDescription((current) => (current.trim() ? current : defaults.description));
-              if (!drafts.length && selected.repositories?.length) {
-                const nextDrafts: MountDraft[] = selected.repositories.map((mapping) => {
-                  const repo = repositories.data?.items.find(
-                    (row) => row.id === mapping.repository_id,
-                  );
-                  return {
-                    repositoryId: mapping.repository_id,
-                    branch: mapping.branch || "",
-                    fromRef: repo?.commit_compare_branch || "",
-                    mode: mapping.mode === "checkout" ? "checkout" : "worktree",
-                    subpath: repo?.subpath || "",
-                  };
-                });
-                setDrafts(nextDrafts);
-                setActiveId((current) => current || nextDrafts[0]?.repositoryId || "");
-              }
             }
             setPickingRequirement(false);
           }}
@@ -432,6 +636,21 @@ export function CreateWorkspaceForm({
     ]);
     onActive(repo.id);
   }
+  function selectMany(reposToAdd: Repository[]) {
+    const existing = new Set(drafts.map((item) => item.repositoryId));
+    const additions: MountDraft[] = reposToAdd
+      .filter((repo) => !existing.has(repo.id))
+      .map((repo) => ({
+        repositoryId: repo.id,
+        branch: "",
+        fromRef: repo.commit_compare_branch || "",
+        mode: "worktree",
+        subpath: repo.subpath || "",
+      }));
+    if (!additions.length) return;
+    onDrafts([...drafts, ...additions]);
+    onActive(additions[0].repositoryId);
+  }
   function remove(id: string) {
     const next = drafts.filter((draft) => draft.repositoryId !== id);
     onDrafts(next);
@@ -568,6 +787,7 @@ export function CreateWorkspaceForm({
             onSearch={onRepoSearch}
             onActive={onActive}
             onSelect={select}
+            onSelectMany={selectMany}
           />
           <section className="we-config">
             {active && repository ? (
@@ -706,16 +926,19 @@ function RepositoryConfig({
       <fieldset disabled={disabled} className="we-fields">
         <label>
           挂载方式
-          <select
-            aria-label="挂载方式"
-            value={draft.mode}
-            onChange={(event) =>
-              onChange({ mode: event.target.value === "checkout" ? "checkout" : "worktree" })
-            }
-          >
-            <option value="checkout">Checkout · 独立仓库副本</option>
-            <option value="worktree">Worktree · 共享 Git 对象</option>
-          </select>
+          <div className="we-select-wrap">
+            <select
+              aria-label="挂载方式"
+              value={draft.mode}
+              onChange={(event) =>
+                onChange({ mode: event.target.value === "checkout" ? "checkout" : "worktree" })
+              }
+            >
+              <option value="checkout">Checkout · 独立仓库副本</option>
+              <option value="worktree">Worktree · 共享 Git 对象</option>
+            </select>
+            <ChevronDown size={14} className="we-select-chevron" />
+          </div>
           <small>
             {draft.mode === "worktree"
               ? "共享源仓库的 Git 数据；目标分支不能被其他 Worktree 占用。"
@@ -775,51 +998,192 @@ function WorkspaceCard({
   effectiveKind,
   requirementKey,
   requirementTitle,
+  releaseLabel,
+  mountedRepos,
 }: {
   item: WorkspaceDefinition;
   index: number;
   effectiveKind: "local" | "virtual";
   requirementKey?: string;
   requirementTitle?: string;
+  releaseLabel?: string;
+  mountedRepos: string[];
 }) {
   const linked = Boolean(item.requirement_id);
+  const displayTitle = workspaceDisplayTitle(item, requirementTitle);
+  const secondarySlug = workspaceSecondarySlug(item, requirementTitle);
+  const shownRepos = mountedRepos.slice(0, 3);
+  const extraRepos = mountedRepos.length - shownRepos.length;
   return (
-    <Link
-      to={"/workspaces/" + item.id}
-      className="workspace-card"
-      style={{ animationDelay: `${index * 35}ms` }}
-    >
-      <div className="card-top workspace-card-heading">
-        <h2 title={item.slug}>{item.slug}</h2>
+    <article className="workspace-card wb-card" style={{ animationDelay: `${index * 35}ms` }}>
+      <Link to={"/workspaces/" + item.id} className="wb-card-main">
+        <div className="wb-card-top">
+          <h2 title={displayTitle}>{displayTitle}</h2>
+          <span
+            className={
+              "workspace-kind-badge " + (effectiveKind === "virtual" ? "virtual" : "local")
+            }
+          >
+            {effectiveKind === "virtual" ? "虚拟" : "本地"}
+          </span>
+        </div>
+        <div className="wb-card-identity">
+          {secondarySlug ? (
+            <code className="wb-slug-code" title={secondarySlug}>
+              {secondarySlug}
+            </code>
+          ) : (
+            <span className="wb-empty-desc">未添加说明</span>
+          )}
+          {linked ? (
+            <span
+              className="wb-req-pill"
+              title={[requirementKey, requirementTitle].filter(Boolean).join(" · ")}
+            >
+              已关联 · {requirementKey || "需求"}
+            </span>
+          ) : null}
+          {releaseLabel ? (
+            <span className="wb-release-pill">
+              <Calendar size={11} />
+              {releaseLabel}
+            </span>
+          ) : null}
+          {item.archived_at ? <span className="archive-label">已归档</span> : null}
+        </div>
+        <div className="wb-card-repos">
+          {shownRepos.length ? (
+            <>
+              {shownRepos.map((alias) => (
+                <span className="wb-repo-pill" key={alias} title={alias}>
+                  <FolderGit2 size={11} />
+                  <span>{alias}</span>
+                </span>
+              ))}
+              {extraRepos > 0 ? <span className="wb-repo-more">+{extraRepos}</span> : null}
+            </>
+          ) : (
+            <span className="wb-repo-empty">暂无挂载仓库</span>
+          )}
+        </div>
+      </Link>
+      <footer className="wb-card-foot">
+        <span className="wb-card-foot-meta">
+          <span>{formatTime(item.updated_at || item.created_at)}</span>
+          <span className="wb-foot-dot" />
+          <strong>{mountedRepos.length} 个仓库</strong>
+        </span>
+        <Link
+          className="wb-chat-quick"
+          to="/chat"
+          state={buildChatHandoffState({
+            prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
+          })}
+          title={"在对话中引用 " + item.slug}
+        >
+          <Sparkles size={11} />
+          <span>对话</span>
+        </Link>
+      </footer>
+    </article>
+  );
+}
+
+function WorkspaceListRow({
+  item,
+  effectiveKind,
+  requirementKey,
+  requirementTitle,
+  releaseLabel,
+  mountedRepos,
+}: {
+  item: WorkspaceDefinition;
+  effectiveKind: "local" | "virtual";
+  requirementKey?: string;
+  requirementTitle?: string;
+  releaseLabel?: string;
+  mountedRepos: string[];
+}) {
+  const linked = Boolean(item.requirement_id);
+  const displayTitle = workspaceDisplayTitle(item, requirementTitle);
+  const secondarySlug = workspaceSecondarySlug(item, requirementTitle);
+  const shownRepos = mountedRepos.slice(0, 2);
+  const extraRepos = mountedRepos.length - shownRepos.length;
+  return (
+    <div className="wb-table-row">
+      <Link to={"/workspaces/" + item.id} className="wb-table-primary">
+        <strong title={displayTitle}>{displayTitle}</strong>
+        {secondarySlug ? (
+          <code className="wb-slug-code" title={secondarySlug}>
+            {secondarySlug}
+          </code>
+        ) : (
+          <span className="wb-empty-desc">未添加说明</span>
+        )}
+      </Link>
+      <div className="wb-table-req">
+        {linked ? (
+          <>
+            <span
+              className="wb-req-pill"
+              title={[requirementKey, requirementTitle].filter(Boolean).join(" · ")}
+            >
+              已关联 · {requirementKey || "需求"}
+            </span>
+            {releaseLabel ? (
+              <span className="wb-release-pill">
+                <Calendar size={11} />
+                {releaseLabel}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <span className="wb-empty-desc">—</span>
+        )}
+      </div>
+      <div className="wb-table-repos" title={mountedRepos.join(", ") || "暂无挂载仓库"}>
+        {shownRepos.length ? (
+          <>
+            {shownRepos.map((alias) => (
+              <span className="wb-repo-pill" key={alias}>
+                <FolderGit2 size={11} />
+                <span>{alias}</span>
+              </span>
+            ))}
+            {extraRepos > 0 ? <span className="wb-repo-more">+{extraRepos}</span> : null}
+          </>
+        ) : (
+          <span className="wb-empty-desc">0 个仓库</span>
+        )}
+      </div>
+      <div className="wb-table-kind">
         <span
           className={"workspace-kind-badge " + (effectiveKind === "virtual" ? "virtual" : "local")}
         >
           {effectiveKind === "virtual" ? "虚拟" : "本地"}
         </span>
       </div>
-      <p className={item.description ? undefined : "is-empty"}>
-        {item.description || "未添加说明"}
-      </p>
-      <div className="workspace-card-badges">
-        <span
-          className={"workspace-requirement-badge " + (linked ? "linked" : "unlinked")}
-          title={
-            linked
-              ? [requirementKey, requirementTitle].filter(Boolean).join(" · ")
-              : "这个 Workspace 尚未关联需求"
-          }
+      <span className="wb-table-time">{formatTime(item.updated_at || item.created_at)}</span>
+      <div className="wb-table-actions">
+        <Link
+          className="wb-chat-quick"
+          to="/chat"
+          state={buildChatHandoffState({
+            prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
+          })}
+          title={"在对话中引用 " + item.slug}
         >
-          <Icon name="file" />
-          {linked ? "已关联 · " + (requirementKey || "需求") : "未关联需求"}
-        </span>
-        {item.archived_at ? <span className="archive-label">已归档</span> : null}
+          <Sparkles size={11} />
+          <span>对话</span>
+        </Link>
+        <Link
+          className="wb-table-enter"
+          to={"/workspaces/" + item.id}
+          aria-label={"打开 " + displayTitle}
+        >
+          <ArrowRight size={14} />
+        </Link>
       </div>
-      <footer>
-        <span className="workspace-card-origin">
-          <span>{formatTime(item.updated_at || item.created_at)}</span>
-        </span>
-        <strong>{item.repositories?.length ?? 0} 个仓库</strong>
-      </footer>
-    </Link>
+    </div>
   );
 }

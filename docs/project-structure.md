@@ -45,12 +45,13 @@ frontend/
       types.ts / frontmatter.ts    Skill Manifest 契约与 YAML Frontmatter 强校验
       registry.ts / runner.ts      内置与本机覆盖发现、渐进式索引与后台长任务 Job 执行器
       skill-routes.ts              /local/skills 与 /local/skill-runs/:jobId 接口
-      shared-tools/                review-tools.ts、repo-fs-tools.ts、target-resolver.ts
-      builtin/                     staging-review / branch-review / repo-summary / push-plan
+      shared-tools/                review-tools.ts、repo-fs-tools.ts、code-search-tools.ts、target-resolver.ts
+      builtin/                     staging-review / branch-review / code-search / repo-summary / push-plan
     runtime/                       底层本机运行时（无 UI / Skills / 路由依赖）
       contracts.ts                 本机运行时数据类型契约
       agent-sessions/              本机会话发现、解析和 SQLite 适配
       ai/                          薄 AI 内核（llm-client、agent-loop、chat-agent、context-usage、trace）
+      code-search/                 跨平台本机仓库检索（git grep、契约提取、行切片、证据账本）
       git/                         Git 子进程调用、提交查询与分支合并
       platform/                    跨系统路径、目录选择与 URI 打开
       repositories/                仓库克隆与目录格式读写

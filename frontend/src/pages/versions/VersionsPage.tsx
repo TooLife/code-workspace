@@ -7,15 +7,15 @@ import {
   useWorkspaces,
   useRequirements,
 } from "../../api/hooks.ts";
-import { useAuditRelease, useReleaseAudit } from "../../api/local.ts";
-import type { Release, Repository, Requirement, WorkspaceDefinition } from "../../api/types.ts";
+import { useReleaseAudit } from "../../api/local.ts";
+import type { Repository, Requirement, WorkspaceDefinition } from "../../api/types.ts";
 import { ApiClientError, apiFetch } from "../../api/client.ts";
-import { Sparkles } from "lucide-react";
+import { ArrowRight, Calendar, Clock, FolderGit2, GitBranch, Layers, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
-import { ArchivedNotice, Empty, Icon, notify, ToastMessage } from "../../components/Ui.tsx";
+import { ArchivedNotice, Empty, Icon, notify, Search, ToastMessage } from "../../components/Ui.tsx";
 import { ScheduleListDialog } from "../requirements/ScheduleListDialog.tsx";
 import { ArchiveReleaseDialog } from "./ArchiveReleaseDialog.tsx";
 import {
@@ -27,7 +27,7 @@ import {
 import { VersionRequirementsDialog } from "./VersionRequirements.tsx";
 import { ReviewNotify } from "./ReviewNotify.tsx";
 import { PushPlanDialog } from "./PushPlanDialog.tsx";
-import { auditLabel, batchName, daysUntilRelease } from "./release-calendar.ts";
+import { auditLabel, batchName, daysUntilRelease, releaseDisplayName } from "./release-calendar.ts";
 import { ReleaseDateField } from "./ReleaseDateField.tsx";
 import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
 
@@ -38,32 +38,69 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
   const repositories = useRepositories(100);
   const reviews = useReviews();
   const numbering = useVersionNumbering();
+  const numberingEnabled = numbering.data?.enabled !== false;
   const create = useCreateRelease();
   const [creating, setCreating] = useState(false);
+  const [search, setSearch] = useState("");
   const all = releases.data?.items ?? [];
-  const rows = all.filter((item) => Boolean(item.archived_at) === archived);
+  const rows = all
+    .filter((item) => Boolean(item.archived_at) === archived)
+    .sort((left, right) => {
+      if (!left.release_date && !right.release_date) return 0;
+      if (!left.release_date) return 1;
+      if (!right.release_date) return -1;
+      return left.release_date.localeCompare(right.release_date);
+    });
+  const activeRequirements = (requirements.data?.items ?? []).filter((item) => !item.cancelled_at);
   const linked = new Set(all.flatMap((item) => item.requirement_ids ?? []));
-  const pending = (requirements.data?.items ?? []).filter(
-    (item) => !item.cancelled_at && !linked.has(item.id) && !archived,
-  );
-  const groups = new Map<string, Release[]>();
-  for (const row of rows) {
-    const key = row.release_date || "";
-    groups.set(key, [...(groups.get(key) || []), row]);
-  }
+  const pending = activeRequirements.filter((item) => !linked.has(item.id) && !archived);
+  const allWorkspaces = workspaces.data?.items ?? [];
+  const allRepositories = repositories.data?.items ?? [];
+  const repoAliasById = new Map(allRepositories.map((repo) => [repo.id, repo.alias]));
+  const needle = search.trim().toLowerCase();
+  const visibleRows = rows.filter((batch) => {
+    if (!needle) return true;
+    const batchReqs = activeRequirements.filter((item) =>
+      (batch.requirement_ids ?? []).includes(item.id),
+    );
+    const repoNames = batchReqs.flatMap((req) =>
+      allWorkspaces
+        .filter((ws) => ws.requirement_id === req.id)
+        .flatMap((ws) =>
+          (ws.repositories ?? []).map((entry) => repoAliasById.get(entry.repository_id) || ""),
+        ),
+    );
+    const haystack = [
+      batch.name,
+      batch.release_date || "",
+      batch.notes_md,
+      ...batchReqs.flatMap((req) => [req.key, req.title]),
+      ...repoNames,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  });
+
   return (
     <WorkbenchFrame>
-      <section className="page enter release-calendar">
+      <section className="page enter vr-page">
         <header className="agent-page-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">{archived ? "已归档版本" : "版本"}</h1>
             <span className="agent-count-pill">{rows.length}</span>
             {archived ? null : (
-              <div className="release-context-inline">
-                <span className="release-meta-chip">
-                  最近已发布 <strong>{numbering.data?.latest || "—"}</strong>
-                </span>
-                <Link className="release-meta-chip is-link is-pending" to="/versions/unscheduled">
+              <div className="vr-header-chips">
+                {numberingEnabled ? (
+                  <span className="vr-meta-chip">
+                    <span>最近已发布</span>
+                    <strong>{numbering.data?.latest || "—"}</strong>
+                  </span>
+                ) : null}
+                <Link
+                  className={"vr-meta-chip is-link" + (pending.length > 0 ? " is-pending" : "")}
+                  to="/versions/unscheduled"
+                >
                   <span>待排期需求</span>
                   <strong>{requirements.data ? pending.length : "—"}</strong>
                 </Link>
@@ -71,6 +108,14 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
             )}
           </div>
           <div className="agent-page-actions">
+            {rows.length > 0 ? (
+              <Search
+                ariaLabel="搜索版本"
+                value={search}
+                placeholder="搜索日期、版本、需求或仓库"
+                onChange={setSearch}
+              />
+            ) : null}
             {archived ? (
               <Link className="button-link" to="/versions">
                 返回版本
@@ -91,12 +136,14 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
         {releases.isLoading ? (
           <p className="muted">正在加载发布计划…</p>
         ) : !rows.length ? (
-          <div className="release-empty">
+          <div className="vr-empty-state">
             <h3>{archived ? "还没有归档版本" : "从一个发布日期开始"}</h3>
             <p>
               {archived
                 ? "归档后的版本会出现在这里。"
-                : "新建版本并安排需求，系统会为有日期的版本自动编号。"}
+                : numberingEnabled
+                  ? "新建版本并安排需求，系统会为有日期的版本自动编号。"
+                  : "新建版本并安排需求，系统默认使用发布日期作为版本名称。"}
             </p>
             {archived ? null : (
               <button type="button" className="primary" onClick={() => setCreating(true)}>
@@ -104,85 +151,153 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
               </button>
             )}
           </div>
+        ) : !visibleRows.length ? (
+          <Empty title="没有匹配的版本" detail="试试更换日期、需求编号、标题或仓库名搜索。" />
         ) : (
-          <div className="release-timeline">
-            {[...groups.entries()]
-              .sort((left, right) => {
-                if (!left[0]) return 1;
-                if (!right[0]) return -1;
-                return left[0].localeCompare(right[0]);
-              })
-              .map(([date, batches]) => (
-                <section className="release-day" key={date || "undated"}>
-                  <header>
-                    <span>{date ? date.slice(0, 7) : "待定"}</span>
-                    <strong>{date ? date.slice(8) : "—"}</strong>
+          <div className="vr-list">
+            {visibleRows.map((batch) => {
+              const linkedRequirements = activeRequirements.filter((item) =>
+                (batch.requirement_ids ?? []).includes(item.id),
+              );
+              const plannedRepos = plannedReleaseRepositories(
+                linkedRequirements,
+                allWorkspaces,
+                allRepositories,
+              );
+              const latest = reviews.data?.items.find((review) => review.release_id === batch.id);
+              const displayName = releaseDisplayName(batch, numberingEnabled);
+              const showDateTag = Boolean(batch.release_date) && displayName !== batch.release_date;
+              const statusTone = batch.archived_at
+                ? "archived"
+                : batch.published_at
+                  ? "published"
+                  : "planned";
+              const statusLabel = batch.archived_at
+                ? "已归档"
+                : batch.published_at
+                  ? "已发布"
+                  : batch.release_date
+                    ? "待发布"
+                    : "日期待定";
+              return (
+                <article className="vr-card" key={batch.id}>
+                  <header className="vr-card-head">
+                    <div className="vr-card-identity">
+                      <Link className="vr-card-title-link" to={"/versions/" + batch.id}>
+                        <Calendar size={15} className="vr-cal-icon" />
+                        <h2>{displayName}</h2>
+                        {showDateTag ? (
+                          <span className="vr-date-tag">{batch.release_date}</span>
+                        ) : null}
+                      </Link>
+                      <span className={"vd-status-pill is-" + statusTone}>{statusLabel}</span>
+                      <span className="vr-countdown">
+                        <Clock size={12} />
+                        {daysUntilRelease(batch.release_date)}
+                      </span>
+                      <ReleaseAuditBadge releaseId={batch.id} result={latest?.result} />
+                    </div>
+                    <div className="vr-card-tools">
+                      <span className="vr-card-metrics">
+                        <strong>{linkedRequirements.length}</strong> 需求
+                        <span className="vr-metric-dot" />
+                        <strong>{plannedRepos.length}</strong> 仓
+                      </span>
+                      {!archived ? (
+                        <div className="vr-skill-group">
+                          <Link
+                            className="vr-skill-chip"
+                            to="/chat"
+                            state={buildChatHandoffState({
+                              prefillSkillId: "staging-review",
+                              prefillMentions: [
+                                { type: "release", id: batch.id, label: displayName },
+                              ],
+                            })}
+                            title={"在对话中对 " + displayName + " 执行 /staging-review"}
+                          >
+                            <Sparkles size={11} />
+                            <code>/staging-review</code>
+                          </Link>
+                          <Link
+                            className="vr-skill-chip"
+                            to="/chat"
+                            state={buildChatHandoffState({
+                              prefillSkillId: "push-plan",
+                              prefillMentions: [
+                                { type: "release", id: batch.id, label: displayName },
+                              ],
+                            })}
+                            title={"在对话中为 " + displayName + " 生成 /push-plan"}
+                          >
+                            <Sparkles size={11} />
+                            <code>/push-plan</code>
+                          </Link>
+                        </div>
+                      ) : null}
+                      <Link
+                        className="vr-enter-link"
+                        to={"/versions/" + batch.id}
+                        aria-label={"进入 " + displayName}
+                      >
+                        <span>详情</span>
+                        <ArrowRight size={13} />
+                      </Link>
+                    </div>
                   </header>
-                  <div>
-                    {batches.map((batch) => {
-                      const linkedRequirements = (requirements.data?.items ?? []).filter((item) =>
-                        (batch.requirement_ids ?? []).includes(item.id),
-                      );
-                      const latest = reviews.data?.items.find(
-                        (review) => review.release_id === batch.id,
-                      );
-                      return (
-                        <article className="release-batch-card" key={batch.id}>
-                          <div className="release-batch-summary">
-                            <Link to={"/versions/" + batch.id}>
-                              <span
-                                className={
-                                  "release-state" + (batch.published_at ? " published" : "")
-                                }
-                              >
-                                {batch.published_at ? "已发布" : date ? "待发布" : "日期待定"}
-                              </span>
-                              <h2>{batchName(batch.name)}</h2>
-                              {batch.notes_md.trim() ? <p>{batch.notes_md.trim()}</p> : null}
-                              <div>
-                                <span>{daysUntilRelease(batch.release_date)}</span>
-                                <span>
-                                  {linkedRequirements.length} 个需求
-                                  <ReleaseAuditMark releaseId={batch.id} result={latest?.result} />
+                  {batch.notes_md.trim() ? (
+                    <p className="vr-card-notes">{batch.notes_md.trim()}</p>
+                  ) : null}
+                  <div className="vr-req-list">
+                    {linkedRequirements.length ? (
+                      linkedRequirements.map((requirement) => {
+                        const meta = requirementWorkspaceMeta(
+                          requirement.id,
+                          allWorkspaces,
+                          repoAliasById,
+                        );
+                        const shownRepos = meta.repos.slice(0, 3);
+                        const extraRepos = meta.repos.length - shownRepos.length;
+                        return (
+                          <Link
+                            className="vr-req-row"
+                            key={requirement.id}
+                            to={"/requirements/" + requirement.id}
+                          >
+                            <span className="vd-req-key">{requirement.key}</span>
+                            <span className="vr-req-title">{requirement.title}</span>
+                            <span className="vr-req-repos" title={meta.tooltip || "未关联"}>
+                              {shownRepos.length ? (
+                                <>
+                                  {shownRepos.map((alias) => (
+                                    <span className="vr-repo-chip" key={alias}>
+                                      <GitBranch size={11} />
+                                      {alias}
+                                    </span>
+                                  ))}
+                                  {extraRepos > 0 ? (
+                                    <span className="vr-repo-more">+{extraRepos}</span>
+                                  ) : null}
+                                </>
+                              ) : (
+                                <span className="vr-repo-empty">
+                                  {meta.hasWorkspace ? "未挂载仓库" : "未关联"}
                                 </span>
-                              </div>
-                            </Link>
-                          </div>
-                          <div className="release-batch-requirements">
-                            {linkedRequirements.length ? (
-                              linkedRequirements.map((requirement) => {
-                                const summary = workspaceSummary(
-                                  requirement.id,
-                                  workspaces.data?.items ?? [],
-                                  repositories.data?.items ?? [],
-                                );
-                                return (
-                                  <Link
-                                    className="release-batch-requirement"
-                                    key={requirement.id}
-                                    to={"/requirements/" + requirement.id}
-                                  >
-                                    <b>{requirement.key}</b>
-                                    <strong>{requirement.title}</strong>
-                                    <em
-                                      className={summary ? undefined : "is-empty"}
-                                      title={summary || "未关联"}
-                                    >
-                                      {summary || "未关联"}
-                                    </em>
-                                  </Link>
-                                );
-                              })
-                            ) : (
-                              <p className="is-empty">没有关联需求</p>
-                            )}
-                          </div>
-                        </article>
-                      );
-                    })}
+                              )}
+                            </span>
+                          </Link>
+                        );
+                      })
+                    ) : (
+                      <div className="vr-req-empty">
+                        <span>没有关联需求</span>
+                        <Link to={"/versions/" + batch.id}>进入版本添加需求 →</Link>
+                      </div>
+                    )}
                   </div>
-                </section>
-              ))}
+                </article>
+              );
+            })}
           </div>
         )}
         {creating ? (
@@ -222,72 +337,69 @@ export function UnscheduledPage() {
   });
   return (
     <WorkbenchFrame>
-      <section className="page enter unified-detail unscheduled-detail">
+      <section className="page enter vd-page">
         <div className="workspace-breadcrumb">
           <Link to="/versions">版本</Link>
           <span>/</span>
           <span>待排期</span>
         </div>
-        <div className="detail-hero">
-          <div>
-            <div className="eyebrow">系统默认分组</div>
-            <h1>待排期</h1>
-            <p>未关联版本的需求自动汇总于此。解除版本关联后，需求会重新回到这里。</p>
+        <header className="vd-header">
+          <div className="vd-header-main">
+            <div className="vd-title-row">
+              <Layers size={18} className="vd-title-icon" />
+              <h1>待排期</h1>
+              <span className="agent-count-pill">{pending.length}</span>
+            </div>
+            <p className="vd-notes is-empty">
+              未关联版本的需求自动汇总于此。解除版本关联后，需求会重新回到这里。
+            </p>
           </div>
-          <div className="workspace-actions">
+          <div className="vd-header-actions">
             <button type="button" className="primary" onClick={() => setCreating(true)}>
               新建发布版本
             </button>
           </div>
-        </div>
-        <div className="unified-main">
-          <article className="panel">
-            <div className="panel-heading">
-              <h3>
-                待排期需求 <small>{pending.length}</small>
-              </h3>
-              <input
-                className="unscheduled-search"
-                aria-label="搜索待排期需求"
-                placeholder="搜索编号、标题或 Workspace"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
+        </header>
+        <section className="vd-panel">
+          <div className="vd-panel-head">
+            <div className="vd-panel-title">
+              <Layers size={15} />
+              <h2>待排期需求</h2>
+              <span className="agent-count-pill">{pending.length}</span>
             </div>
-            {requirements.isError ? <div className="error-box">需求加载失败</div> : null}
-            {requirements.isLoading ? (
-              <p className="muted">正在加载需求…</p>
-            ) : visible.length ? (
-              visible.map((item) => {
+            <Search
+              ariaLabel="搜索待排期需求"
+              value={search}
+              placeholder="搜索编号、标题或 Workspace"
+              onChange={setSearch}
+            />
+          </div>
+          {requirements.isError ? <div className="error-box">需求加载失败</div> : null}
+          {requirements.isLoading ? (
+            <p className="vd-empty-copy">正在加载需求…</p>
+          ) : visible.length ? (
+            <div className="vd-req-list">
+              {visible.map((item) => {
                 const related = (workspaces.data?.items ?? []).filter(
                   (workspace) => workspace.requirement_id === item.id,
                 );
                 const slugs = related.map((workspace) => workspace.slug).join("、");
-                const repositoryCount = related.length
-                  ? new Set(
-                      related.flatMap((workspace) =>
-                        (workspace.repositories ?? []).map(
-                          (repository) => repository.repository_id,
-                        ),
-                      ),
-                    ).size
-                  : (item.repositories ?? []).length;
+                const repositoryCount = new Set(
+                  related.flatMap((workspace) =>
+                    (workspace.repositories ?? []).map((repository) => repository.repository_id),
+                  ),
+                ).size;
                 return (
-                  <div className="unscheduled-row" key={item.id}>
-                    <Link
-                      className="relation-card unscheduled-requirement"
-                      to={"/requirements/" + item.id}
-                    >
-                      <div>
-                        <b>{item.key}</b>
-                        <span>
-                          <strong>{item.title}</strong>
-                          <small>
-                            {slugs ? "Workspace · " + slugs : "尚未关联 Workspace"} ·{" "}
-                            {repositoryCount} 个仓库
-                          </small>
-                        </span>
-                      </div>
+                  <div className="vr-unscheduled-row" key={item.id}>
+                    <Link className="vr-unscheduled-link" to={"/requirements/" + item.id}>
+                      <span className="vd-req-key">{item.key}</span>
+                      <span className="vr-unscheduled-main">
+                        <strong>{item.title}</strong>
+                        <small>
+                          {slugs ? "Workspace · " + slugs : "尚未关联 Workspace"} ·{" "}
+                          {repositoryCount} 个仓库
+                        </small>
+                      </span>
                       <Icon name="arrow" />
                     </Link>
                     <ScheduleListDialog
@@ -301,19 +413,19 @@ export function UnscheduledPage() {
                     />
                   </div>
                 );
-              })
-            ) : (
-              <Empty
-                title={pending.length ? "没有匹配的需求" : "暂无待排期需求"}
-                detail={
-                  pending.length
-                    ? "试试其他编号或关键词。"
-                    : "新建需求或解除版本关联后，会自动出现在这里。"
-                }
-              />
-            )}
-          </article>
-        </div>
+              })}
+            </div>
+          ) : (
+            <Empty
+              title={pending.length ? "没有匹配的需求" : "暂无待排期需求"}
+              detail={
+                pending.length
+                  ? "试试其他编号或关键词。"
+                  : "新建需求或解除版本关联后，会自动出现在这里。"
+              }
+            />
+          )}
+        </section>
         {creating ? (
           <NewVersionDialog
             pending={create.isPending}
@@ -335,18 +447,17 @@ export function VersionDetailPage() {
   const requirements = useRequirements(100, true);
   const workspaces = useWorkspaces(100, true);
   const repositories = useRepositories(100);
+  const numbering = useVersionNumbering();
   const releaseAudit = useReleaseAudit(id);
-  const audit = useAuditRelease();
   const reviews = useReviews();
+  const numberingEnabled = numbering.data?.enabled !== false;
   const item = releases.data?.items.find((row) => row.id === id);
-  const linked = (requirements.data?.items ?? []).filter((requirement) =>
-    (item?.requirement_ids ?? []).includes(requirement.id),
+  const linked = (requirements.data?.items ?? []).filter(
+    (requirement) =>
+      !requirement.cancelled_at && (item?.requirement_ids ?? []).includes(requirement.id),
   );
-  const planned = plannedReleaseRepositories(
-    linked,
-    workspaces.data?.items ?? [],
-    repositories.data?.items ?? [],
-  );
+  const allWorkspaces = workspaces.data?.items ?? [];
+  const planned = plannedReleaseRepositories(linked, allWorkspaces, repositories.data?.items ?? []);
   const releaseRepositories = planned.map((repository) => ({
     id: repository.id,
     alias: repository.alias,
@@ -360,365 +471,392 @@ export function VersionDetailPage() {
   const auditStatusText = releaseAudit.data?.stale
     ? "报告已过期"
     : auditLabel(latestReview?.result) || "未审查";
+  const auditTone = releaseAudit.data?.stale
+    ? "stale"
+    : latestReview?.result === "PASS"
+      ? "pass"
+      : latestReview?.result
+        ? "fail"
+        : "idle";
   const uncoveredIds = new Set(
     (releaseAudit.data?.uncovered ?? []).map((entry) => entry.id || entry.key).filter(Boolean),
   );
+  const displayName = item ? releaseDisplayName(item, numberingEnabled) : "版本";
+  const showVersionChip =
+    Boolean(item?.release_date) && numberingEnabled && displayName !== item?.release_date;
+  const statusLabel = item?.archived_at
+    ? "已归档"
+    : item?.published_at
+      ? "已发布"
+      : item?.release_date
+        ? "待发布"
+        : "日期待定";
+  const statusTone = item?.archived_at ? "archived" : item?.published_at ? "published" : "planned";
+
   return (
     <WorkbenchFrame>
-      <section className="page enter unified-detail version-detail">
+      <section className="page enter version-detail vd-page">
         {planNotice ? <ToastMessage>{planNotice}</ToastMessage> : null}
         <ArchivedNotice archivedAt={item?.archived_at} restoreLabel="前往归档中心恢复版本" />
         <div className="workspace-breadcrumb">
           <Link to="/versions">版本</Link>
           <span>/</span>
-          <span>{item?.name || "版本"}</span>
+          <span>{displayName}</span>
         </div>
         {!item && releases.isLoading ? <div className="skeleton detail" /> : null}
         {!item && !releases.isLoading && releases.data ? <p>找不到版本</p> : null}
         {item ? (
           <>
-            <div className="detail-hero">
-              <div>
-                <h1>{item.release_date || "日期待定"}</h1>
-                <p className="release-hero-number">
-                  {item.release_date ? item.name : "未编号"}
-                  {item.published_at ? " · 已发布" : ""}
-                </p>
-                <p>{item.notes_md || "未添加版本说明"}</p>
-                <div className="version-overview">
-                  <span>
-                    需求 <strong>{linked.length}</strong>
-                  </span>
-                  <span>
-                    仓库 <strong>{releaseRepositories.length}</strong>
-                  </span>
-                  <span>
-                    最近审查{" "}
-                    <strong
-                      className={
-                        "result-text " +
-                        (releaseAudit.data?.stale ? "" : latestReview?.result || "")
-                      }
-                    >
-                      {auditStatusText}
-                    </strong>
-                  </span>
+            <header className="vd-header">
+              <div className="vd-header-main">
+                <div className="vd-title-row">
+                  <Calendar size={18} className="vd-title-icon" />
+                  <h1>{item.release_date || "日期待定"}</h1>
+                  {showVersionChip ? <span className="vd-version-pill">{displayName}</span> : null}
+                  <span className={"vd-status-pill is-" + statusTone}>{statusLabel}</span>
                 </div>
+                <p className={"vd-notes" + (item.notes_md.trim() ? "" : " is-empty")}>
+                  {item.notes_md.trim() || "未添加版本说明"}
+                </p>
               </div>
-              <div className="workspace-actions">
+              <div className="vd-header-actions">
                 <PlanActions release={item} requirements={linked} />
                 {item.archived_at ? (
-                  <ArchiveReleaseDialog releaseId={item.id} name={item.name} mode="restore" />
+                  <ArchiveReleaseDialog releaseId={item.id} name={displayName} mode="restore" />
                 ) : item.published_at ? (
-                  <ArchiveReleaseDialog releaseId={item.id} name={item.name} />
+                  <ArchiveReleaseDialog releaseId={item.id} name={displayName} />
                 ) : (
                   <PublishReleaseDialog release={item} />
                 )}
               </div>
-            </div>
-            <div className="unified-layout">
-              <div className="unified-main">
-                <article className="panel span-2">
-                  <div className="panel-heading">
-                    <h3>版本需求</h3>
-                    {item.archived_at || item.published_at ? null : (
-                      <VersionRequirementsDialog
-                        release={item}
-                        requirements={(requirements.data?.items ?? []).filter(
-                          (requirement) => !ownedElsewhere.has(requirement.id),
-                        )}
-                      />
-                    )}
-                  </div>
-                  {linked.length ? (
-                    <div className="version-requirement-list">
-                      {linked.map((requirement) => {
-                        const uncovered =
-                          uncoveredIds.has(requirement.id) ||
-                          uncoveredIds.has(requirement.key) ||
-                          Boolean(
-                            latestReview?.summary?.includes("未覆盖需求：" + requirement.key),
-                          );
-                        return (
-                          <Link
-                            className="version-requirement-row"
-                            key={requirement.id}
-                            to={"/requirements/" + requirement.id}
-                            title={requirement.key + " " + requirement.title}
-                          >
-                            <b>{requirement.key}</b>
-                            <strong>{requirement.title}</strong>
-                            {uncovered ? (
-                              <span className="version-requirement-uncovered">未配置仓库</span>
-                            ) : null}
-                          </Link>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <p className="muted">尚未关联需求，点击“管理需求”添加。</p>
-                  )}
-                </article>
+            </header>
+
+            <div className="vd-command-bar">
+              <div className="vd-metrics">
+                <div className="vd-metric">
+                  <span>版本需求</span>
+                  <strong>{linked.length}</strong>
+                </div>
+                <span className="vd-metric-sep" />
+                <div className="vd-metric">
+                  <span>聚合仓库</span>
+                  <strong>{releaseRepositories.length}</strong>
+                </div>
+                <span className="vd-metric-sep" />
+                <div className="vd-metric">
+                  <span>最近审查</span>
+                  <strong className={"vd-audit-value is-" + auditTone}>
+                    <span className="vd-audit-dot" />
+                    {auditStatusText}
+                  </strong>
+                </div>
+                {releaseAudit.data?.scriptChanges?.status === "incomplete" ? (
+                  <>
+                    <span className="vd-metric-sep" />
+                    <span className="script-change-incomplete">脚本变更未完成检查</span>
+                  </>
+                ) : null}
               </div>
-              <aside className="version-repositories-column">
-                <article className="panel aggregate-review-panel">
-                  <div className="panel-heading aggregate-review-heading">
-                    <h3>聚合仓库</h3>
-                    <div className="aggregate-review-heading-actions">
-                      {(releaseAudit.data?.results?.length ?? 0) > 0 ? (
-                        <span
-                          className={
-                            "aggregate-review-result " +
-                            (releaseAudit.data?.stale
-                              ? "unknown"
-                              : latestReview?.result === "PASS"
-                                ? "pass"
-                                : "fail")
-                          }
-                        >
-                          {releaseAudit.data?.stale
-                            ? "报告已过期"
-                            : latestReview?.result === "PASS"
-                              ? "审查通过"
-                              : "审查不通过"}
-                        </span>
-                      ) : null}
-                      {releaseAudit.data?.scriptChanges?.status === "incomplete" ? (
-                        <span className="script-change-incomplete">脚本变更未完成检查</span>
-                      ) : null}
-                      {!item.archived_at ? (
-                        <Link
-                          className="agent-handoff-btn"
-                          to="/chat"
-                          state={buildChatHandoffState({
-                            prefillSkillId: "staging-review",
-                            prefillMentions: [{ type: "release", id: item.id, label: item.name }],
-                          })}
-                        >
-                          <Sparkles size={13} />
-                          <code>/staging-review</code>
-                        </Link>
-                      ) : null}
-                      {!item.archived_at ? (
-                        <Link
-                          className="agent-handoff-btn"
-                          to="/chat"
-                          state={buildChatHandoffState({
-                            prefillSkillId: "push-plan",
-                            prefillMentions: [{ type: "release", id: item.id, label: item.name }],
-                          })}
-                        >
-                          <Sparkles size={13} />
-                          <code>/push-plan</code>
-                        </Link>
-                      ) : null}
-                      {!item.archived_at ? <PushPlanDialog releaseId={item.id} /> : null}
-                      {!item.archived_at &&
-                      (latestReview || (releaseAudit.data?.results?.length ?? 0) > 0) ? (
-                        <ReviewNotify
-                          releaseId={item.id}
-                          summary={latestReview?.summary || ""}
-                          label="发送通知"
-                        />
-                      ) : null}
-                      {!item.archived_at ? (
-                        <button
-                          className="primary"
-                          type="button"
-                          disabled={audit.isPending}
-                          onClick={() => audit.mutate(item.id)}
-                        >
-                          {audit.isPending
-                            ? "审查中…"
-                            : latestReview || (releaseAudit.data?.results?.length ?? 0) > 0
-                              ? "重新审查"
-                              : "本机审查"}
-                        </button>
-                      ) : null}
-                    </div>
+
+              {!item.archived_at ? (
+                <div className="vd-agent-actions">
+                  <Link
+                    className="vd-skill-pill"
+                    to="/chat"
+                    state={buildChatHandoffState({
+                      prefillSkillId: "staging-review",
+                      prefillMentions: [{ type: "release", id: item.id, label: displayName }],
+                    })}
+                  >
+                    <Sparkles size={13} />
+                    <code>/staging-review</code>
+                  </Link>
+                  <Link
+                    className="vd-skill-pill"
+                    to="/chat"
+                    state={buildChatHandoffState({
+                      prefillSkillId: "push-plan",
+                      prefillMentions: [{ type: "release", id: item.id, label: displayName }],
+                    })}
+                  >
+                    <Sparkles size={13} />
+                    <code>/push-plan</code>
+                  </Link>
+                  <PushPlanDialog releaseId={item.id} />
+                  {latestReview || (releaseAudit.data?.results?.length ?? 0) > 0 ? (
+                    <ReviewNotify
+                      releaseId={item.id}
+                      summary={latestReview?.summary || ""}
+                      label="发送通知"
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="vd-grid">
+              <section className="vd-panel">
+                <div className="vd-panel-head">
+                  <div className="vd-panel-title">
+                    <Layers size={15} />
+                    <h2>版本需求</h2>
+                    <span className="agent-count-pill">{linked.length}</span>
                   </div>
-                  {audit.error instanceof ApiClientError ? (
-                    <p role="alert">{audit.error.message}</p>
-                  ) : null}
-                  {releaseAudit.data?.stale ? (
-                    <p className="aggregate-review-note">版本范围或配置已变化，请重新审查。</p>
-                  ) : null}
-                  {releaseAudit.isLoading ? (
-                    <p className="ir-note">正在加载聚合仓库…</p>
-                  ) : (releaseAudit.data?.results?.length ?? 0) ||
-                    (releaseAudit.data?.excluded?.length ?? 0) ? (
-                    <>
-                      <div className="aggregate-review-legend">
+                  {item.archived_at ? null : (
+                    <VersionRequirementsDialog
+                      release={item}
+                      requirements={(requirements.data?.items ?? []).filter(
+                        (requirement) =>
+                          !requirement.cancelled_at && !ownedElsewhere.has(requirement.id),
+                      )}
+                    />
+                  )}
+                </div>
+                {linked.length ? (
+                  <div className="vd-req-list">
+                    {linked.map((requirement) => {
+                      const reqWorkspaces = allWorkspaces.filter(
+                        (ws) => ws.requirement_id === requirement.id,
+                      );
+                      const reqRepoCount = new Set(
+                        reqWorkspaces.flatMap((ws) =>
+                          (ws.repositories ?? []).map((entry) => entry.repository_id),
+                        ),
+                      ).size;
+                      const uncovered =
+                        uncoveredIds.has(requirement.id) ||
+                        uncoveredIds.has(requirement.key) ||
+                        Boolean(latestReview?.summary?.includes("未覆盖需求：" + requirement.key));
+                      return (
+                        <Link
+                          className="vd-req-row"
+                          key={requirement.id}
+                          to={"/requirements/" + requirement.id}
+                          title={requirement.key + " " + requirement.title}
+                        >
+                          <span className="vd-req-key">{requirement.key}</span>
+                          <span className="vd-req-title">{requirement.title}</span>
+                          <span className="vd-req-meta">
+                            {uncovered ? (
+                              <span className="vd-req-warn">未关联仓库</span>
+                            ) : reqRepoCount > 0 ? (
+                              <span className="vd-req-ok">{reqRepoCount} 仓</span>
+                            ) : (
+                              <span className="vd-req-muted">
+                                {reqWorkspaces.length ? "未挂载仓库" : "待建 Workspace"}
+                              </span>
+                            )}
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="vd-empty-copy">尚未关联需求，点击右上角「管理需求」添加。</p>
+                )}
+              </section>
+
+              <section className="vd-panel">
+                <div className="vd-panel-head">
+                  <div className="vd-panel-title">
+                    <FolderGit2 size={15} />
+                    <h2>聚合仓库</h2>
+                    <span className="agent-count-pill">{releaseRepositories.length}</span>
+                  </div>
+                  {(releaseAudit.data?.results?.length ?? 0) > 0 || planned.length > 0 ? (
+                    <div className="vd-legend">
+                      <span>
                         <ReviewIcon state="included" label="版本内已包含" />
-                        已包含 <ReviewIcon state="missing" label="版本内未包含" />
-                        未包含 <ReviewIcon state="outside" label="非版本内" />
+                        已包含
+                      </span>
+                      <span>
+                        <ReviewIcon state="missing" label="版本内未包含" />
+                        未包含
+                      </span>
+                      <span>
+                        <ReviewIcon state="outside" label="非版本内" />
                         非版本内
-                      </div>
-                      <div className="version-repository-groups">
-                        {(releaseAudit.data?.results ?? []).map((repository) => {
-                          const failed = repository.status === "ERROR";
-                          const conflict = repository.status === "CONFLICT";
-                          const scripts = (releaseAudit.data?.scriptChanges?.items ?? []).filter(
-                            (entry) =>
-                              entry.repository === repository.alias ||
-                              entry.repository === repository.repositoryId,
-                          );
-                          return (
-                            <div
-                              className="version-repository-group"
-                              key={repository.repositoryId || repository.alias}
-                            >
-                              <div className="version-repository-heading">
-                                <span className="aggregate-repo-icon">
-                                  <Icon name="repo" />
-                                </span>
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+
+                {releaseAudit.data?.stale ? (
+                  <div className="vd-callout" role="status">
+                    版本范围或配置已变化，请通过 <code>/staging-review</code> 重新审查。
+                  </div>
+                ) : null}
+
+                {releaseAudit.isLoading ? (
+                  <p className="vd-empty-copy">正在加载聚合仓库…</p>
+                ) : (releaseAudit.data?.results?.length ?? 0) ||
+                  (releaseAudit.data?.excluded?.length ?? 0) ? (
+                  <>
+                    <div className="vd-repo-list">
+                      {(releaseAudit.data?.results ?? []).map((repository) => {
+                        const failed = repository.status === "ERROR";
+                        const conflict = repository.status === "CONFLICT";
+                        const scripts = (releaseAudit.data?.scriptChanges?.items ?? []).filter(
+                          (entry) =>
+                            entry.repository === repository.alias ||
+                            entry.repository === repository.repositoryId,
+                        );
+                        return (
+                          <div
+                            className={"vd-repo-card" + (failed || conflict ? " is-alert" : "")}
+                            key={repository.repositoryId || repository.alias}
+                          >
+                            <div className="vd-repo-head">
+                              <div className="vd-repo-name">
+                                <GitBranch size={14} />
                                 <Link to={"/repositories/" + repository.repositoryId}>
                                   {repository.alias}
                                 </Link>
-                                <small>
+                              </div>
+                              <div className="vd-repo-summary">
+                                <span>
                                   {failed
                                     ? "检查未完成"
                                     : conflict
-                                      ? "合入 production 冲突"
-                                      : repository.branches.length + " 个版本内分支"}
-                                  <ScriptChanges alias={repository.alias} items={scripts} />
-                                </small>
-                              </div>
-                              <div className="version-branch-list">
-                                {repository.branches.map((branch) => {
-                                  const marker = branchMarker(branch.label);
-                                  return (
-                                    <div
-                                      className="aggregate-branch aggregate-reviewed-branch"
-                                      key={branch.name}
-                                      title={
-                                        branch.name +
-                                        " · " +
-                                        marker.label +
-                                        (repository.error ? "（" + repository.error + "）" : "")
-                                      }
-                                    >
-                                      <ReviewIcon state={marker.state} label={marker.label} />
-                                      <code>{branch.name}</code>
-                                    </div>
-                                  );
-                                })}
-                                {repository.branches.length === 0 ? (
-                                  <span className="muted">未记录分支</span>
-                                ) : null}
-                                {(repository.outside ?? []).map((line) => (
-                                  <div
-                                    className="aggregate-branch aggregate-reviewed-branch aggregate-outside-branch"
-                                    key={line}
-                                    title={line}
-                                  >
-                                    <ReviewIcon state="outside" label={line} />
-                                    <code>{outsideText(line)}</code>
-                                  </div>
-                                ))}
+                                      ? "合入基线冲突"
+                                      : `${repository.branches.length} 个版本内分支`}
+                                </span>
+                                <ScriptChanges alias={repository.alias} items={scripts} />
                               </div>
                             </div>
-                          );
-                        })}
-                        {(releaseAudit.data?.excluded ?? []).map((repository) => {
-                          const matched = planned.find((p) => p.alias === repository.alias);
-                          return (
-                            <div className="version-repository-group" key={repository.alias}>
-                              <div className="version-repository-heading">
-                                <span className="aggregate-repo-icon">
-                                  <Icon name="repo" />
-                                </span>
+                            <div className="vd-branch-list">
+                              {repository.branches.map((branch) => {
+                                const marker = branchMarker(branch.label);
+                                return (
+                                  <div
+                                    className="vd-branch-item"
+                                    key={branch.name}
+                                    title={
+                                      branch.name +
+                                      " · " +
+                                      marker.label +
+                                      (repository.error ? "（" + repository.error + "）" : "")
+                                    }
+                                  >
+                                    <ReviewIcon state={marker.state} label={marker.label} />
+                                    <code>{branch.name}</code>
+                                  </div>
+                                );
+                              })}
+                              {repository.branches.length === 0 ? (
+                                <span className="vd-empty-inline">未记录分支</span>
+                              ) : null}
+                              {(repository.outside ?? []).map((line) => (
+                                <div className="vd-branch-item is-outside" key={line} title={line}>
+                                  <ReviewIcon state="outside" label={line} />
+                                  <code>{outsideText(line)}</code>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {(releaseAudit.data?.excluded ?? []).map((repository) => {
+                        const matched = planned.find((p) => p.alias === repository.alias);
+                        return (
+                          <div className="vd-repo-card is-excluded" key={repository.alias}>
+                            <div className="vd-repo-head">
+                              <div className="vd-repo-name">
+                                <GitBranch size={14} />
                                 {matched ? (
                                   <Link to={"/repositories/" + matched.id}>{repository.alias}</Link>
                                 ) : (
                                   <strong>{repository.alias}</strong>
                                 )}
-                                <small>
-                                  不参与审查
-                                  {repository.reason ? "（" + repository.reason + "）" : ""}
-                                </small>
                               </div>
-                              {matched?.branches.length ? (
-                                <div className="version-branch-list">
-                                  {matched.branches.map((branch) => (
-                                    <div
-                                      className="aggregate-branch aggregate-reviewed-branch"
-                                      key={branch}
-                                      title={branch + " · 不参与审查"}
-                                    >
-                                      <ReviewIcon state="unknown" label="不参与审查" />
-                                      <code>{branch}</code>
-                                    </div>
-                                  ))}
-                                </div>
-                              ) : null}
+                              <div className="vd-repo-summary">
+                                <span>
+                                  不参与审查
+                                  {repository.reason ? `（${repository.reason}）` : ""}
+                                </span>
+                              </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                      {(releaseAudit.data?.uncovered?.length ?? 0) > 0 ? (
-                        <p className="aggregate-review-note" role="status">
-                          需求未配置仓库：
-                          {(releaseAudit.data?.uncovered ?? [])
-                            .map((requirement) => requirement.key)
-                            .filter(Boolean)
-                            .join("、")}
-                        </p>
-                      ) : null}
-                    </>
-                  ) : planned.length ? (
-                    <>
-                      <div className="aggregate-review-legend">
-                        <ReviewIcon state="included" label="版本内已包含" />
-                        已包含 <ReviewIcon state="missing" label="版本内未包含" />
-                        未包含 <ReviewIcon state="outside" label="非版本内" />
-                        非版本内
-                      </div>
-                      <div className="version-repository-groups">
-                        {planned.map((repository) => (
-                          <div className="version-repository-group" key={repository.id}>
-                            <div className="version-repository-heading">
-                              <span className="aggregate-repo-icon">
-                                <Icon name="repo" />
-                              </span>
-                              <Link to={"/repositories/" + repository.id}>{repository.alias}</Link>
-                              <small>
-                                {repository.reviewEnabled
-                                  ? repository.branches.length + " 个版本内分支"
-                                  : "不参与审查"}
-                              </small>
-                            </div>
-                            <div className="version-branch-list">
-                              {repository.branches.map((branch) => (
-                                <div
-                                  className="aggregate-branch aggregate-reviewed-branch"
-                                  key={branch}
-                                  title={
-                                    branch +
-                                    " · " +
-                                    (repository.reviewEnabled ? "未审查" : "不参与审查")
-                                  }
-                                >
-                                  <ReviewIcon
-                                    state="unknown"
-                                    label={repository.reviewEnabled ? "未审查" : "不参与审查"}
-                                  />
-                                  <code>{branch}</code>
-                                </div>
-                              ))}
-                              {repository.branches.length === 0 ? (
-                                <span className="muted">未记录分支</span>
-                              ) : null}
-                            </div>
+                            {matched?.branches.length ? (
+                              <div className="vd-branch-list">
+                                {matched.branches.map((branch) => (
+                                  <div
+                                    className="vd-branch-item"
+                                    key={branch}
+                                    title={branch + " · 不参与审查"}
+                                  >
+                                    <ReviewIcon state="unknown" label="不参与审查" />
+                                    <code>{branch}</code>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
                           </div>
-                        ))}
+                        );
+                      })}
+                    </div>
+                    {(releaseAudit.data?.uncovered?.length ?? 0) > 0 ? (
+                      <div className="vd-callout" role="status">
+                        需求未关联仓库：
+                        {(releaseAudit.data?.uncovered ?? [])
+                          .map((requirement) => requirement.key)
+                          .filter(Boolean)
+                          .join("、")}
                       </div>
-                    </>
-                  ) : (
-                    <p className="ir-note">尚无关联仓库</p>
-                  )}
-                </article>
-              </aside>
+                    ) : null}
+                  </>
+                ) : planned.length ? (
+                  <div className="vd-repo-list">
+                    {planned.map((repository) => (
+                      <div
+                        className={
+                          "vd-repo-card" + (repository.reviewEnabled ? "" : " is-excluded")
+                        }
+                        key={repository.id}
+                      >
+                        <div className="vd-repo-head">
+                          <div className="vd-repo-name">
+                            <GitBranch size={14} />
+                            <Link to={"/repositories/" + repository.id}>{repository.alias}</Link>
+                          </div>
+                          <div className="vd-repo-summary">
+                            <span>
+                              {repository.reviewEnabled
+                                ? `${repository.branches.length} 个版本内分支`
+                                : "不参与审查"}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="vd-branch-list">
+                          {repository.branches.map((branch) => (
+                            <div
+                              className="vd-branch-item"
+                              key={branch}
+                              title={
+                                branch +
+                                " · " +
+                                (repository.reviewEnabled ? "未审查" : "不参与审查")
+                              }
+                            >
+                              <ReviewIcon
+                                state="unknown"
+                                label={repository.reviewEnabled ? "未审查" : "不参与审查"}
+                              />
+                              <code>{branch}</code>
+                            </div>
+                          ))}
+                          {repository.branches.length === 0 ? (
+                            <span className="vd-empty-inline">未记录分支</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="vd-empty-copy">
+                    尚无聚合仓库。给需求创建或关联 Workspace 并挂载仓库后，将自动汇总于此。
+                  </p>
+                )}
+              </section>
             </div>
           </>
         ) : null}
@@ -738,9 +876,7 @@ function plannedReleaseRepositories(
   >();
   for (const requirement of requirements) {
     const mounts = workspaces.filter((workspace) => workspace.requirement_id === requirement.id);
-    const source = mounts.length
-      ? mounts.flatMap((workspace) => workspace.repositories ?? [])
-      : (requirement.repositories ?? []);
+    const source = mounts.flatMap((workspace) => workspace.repositories ?? []);
     for (const entry of source) {
       const registered = repositories.find((repository) => repository.id === entry.repository_id);
       const current = planned.get(entry.repository_id) ?? {
@@ -759,33 +895,44 @@ function plannedReleaseRepositories(
   );
 }
 
-function ReleaseAuditMark({ releaseId, result }: { releaseId: string; result?: string }) {
+function ReleaseAuditBadge({ releaseId, result }: { releaseId: string; result?: string }) {
   const audit = useReleaseAudit(releaseId);
-  const label = audit.data?.stale ? "需重新审查" : auditLabel(result);
+  const stale = Boolean(audit.data?.stale);
+  const label = stale ? "需重新审查" : auditLabel(result);
   if (!label) return null;
-  return <> · {label}</>;
+  const tone = stale ? "stale" : result === "PASS" ? "pass" : "fail";
+  return (
+    <span className={"vr-audit-badge is-" + tone}>
+      <span className="vd-audit-dot" />
+      {label}
+    </span>
+  );
 }
 
-function workspaceSummary(
+function requirementWorkspaceMeta(
   requirementId: string,
   workspaces: WorkspaceDefinition[],
-  repositories: Repository[],
+  repoAliasById: Map<string, string>,
 ) {
   const linked = workspaces.filter((item) => item.requirement_id === requirementId);
-  if (!linked.length) return "";
-  const slug = linked.map((item) => item.slug).join("、");
-  const names = [
+  if (!linked.length) {
+    return { hasWorkspace: false, repos: [] as string[], tooltip: "" };
+  }
+  const slugs = linked.map((item) => item.slug).join("、");
+  const repos = [
     ...new Set(
       linked.flatMap((item) =>
         (item.repositories ?? []).map(
-          (mount) =>
-            repositories.find((repository) => repository.id === mount.repository_id)?.alias ||
-            mount.repository_id,
+          (mount) => repoAliasById.get(mount.repository_id) || mount.repository_id,
         ),
       ),
     ),
   ];
-  return names.length ? slug + "(" + names.join(", ") + ")" : slug;
+  return {
+    hasWorkspace: true,
+    repos,
+    tooltip: repos.length ? `${slugs} (${repos.join(", ")})` : slugs,
+  };
 }
 
 function ScriptChanges({

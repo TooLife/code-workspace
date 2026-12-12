@@ -20,6 +20,8 @@ test("global settings persist paths and tool overrides outside the workspace roo
     tools: {
       vscode: "/opt/bin/code",
       cursor: "",
+      grokBuild: "",
+      grokCli: "",
       idea: "",
       claude: "claude",
       codex: "codex",

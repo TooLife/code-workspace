@@ -21,19 +21,52 @@ export type ChatStep = {
   detail: string;
 };
 
+export type SingleActionIntent =
+  | "create_requirement"
+  | "create_workspace"
+  | "schedule_requirement"
+  | "create_repository"
+  | "delete_requirement"
+  | "delete_workspace"
+  | "update_requirement"
+  | "update_workspace"
+  | "update_release"
+  | "update_repository"
+  | "save_repo_summary"
+  | "save_push_plan"
+  | "open_workspace_tool"
+  | "archive_release"
+  | "send_notification"
+  | "manage_repository_group";
+
+export type TaskPlanItemStatus =
+  "pending" | "waiting_confirm" | "running" | "succeeded" | "partial_failed" | "failed" | "skipped";
+
+export type TaskPlanItem = {
+  id: string;
+  intent: SingleActionIntent;
+  title: string;
+  depends_on: string[];
+  enabled?: boolean;
+  requires_confirm?: boolean;
+  payload: Record<string, unknown>;
+  preview: Record<string, unknown>;
+  status: TaskPlanItemStatus;
+  result: Record<string, unknown>;
+  error_message: string;
+};
+
+export type TaskPlanResultLink = {
+  href: string;
+  label: string;
+  task_id?: string;
+};
+
 export type ChatActionCard = {
   id: string;
   session_id: string;
   message_id: string;
-  intent:
-    | "create_requirement"
-    | "create_workspace"
-    | "schedule_requirement"
-    | "create_repository"
-    | "delete_requirement"
-    | "delete_workspace"
-    | "save_repo_summary"
-    | "save_push_plan";
+  intent: "task_plan" | SingleActionIntent;
   title: string;
   status: "pending" | "executing" | "succeeded" | "partial_failed" | "failed" | "cancelled";
   payload: Record<string, unknown>;
@@ -242,29 +275,49 @@ export function useExecuteActionCard() {
       retryMaterialize,
       retryClone,
       retryDeleteDefinition,
+      retryApply,
+      confirmedTaskId,
+      retryTaskId,
     }: {
       cardId: string;
       payload?: Record<string, unknown>;
       retryMaterialize?: boolean;
       retryClone?: boolean;
       retryDeleteDefinition?: boolean;
+      retryApply?: boolean;
+      confirmedTaskId?: string;
+      retryTaskId?: string;
     }) =>
       apiFetch<ChatActionCard>("/local/agent/actions/" + encodeURIComponent(cardId) + "/execute", {
         method: "POST",
-        body: JSON.stringify({ payload, retryMaterialize, retryClone, retryDeleteDefinition }),
+        body: JSON.stringify({
+          payload,
+          retryMaterialize,
+          retryClone,
+          retryDeleteDefinition,
+          retryApply,
+          confirmedTaskId,
+          retryTaskId,
+        }),
       }),
     onSuccess: (card) => {
       void client.invalidateQueries({ queryKey: ["chat-session", card.session_id] });
       void client.invalidateQueries({ queryKey: ["chat-sessions"] });
       void client.invalidateQueries({ queryKey: ["requirements"] });
       void client.invalidateQueries({ queryKey: ["workspaces"] });
+      void client.invalidateQueries({ queryKey: ["workspace-folders"] });
       void client.invalidateQueries({ queryKey: ["releases"] });
       void client.invalidateQueries({ queryKey: ["repositories"] });
+      void client.invalidateQueries({ queryKey: ["repository-groups"] });
+      void client.invalidateQueries({ queryKey: ["reviews"] });
+      void client.invalidateQueries({ queryKey: ["notifications"] });
       void client.invalidateQueries({ queryKey: ["archive-requirements"] });
       void client.invalidateQueries({ queryKey: ["archive-workspaces"] });
       void client.invalidateQueries({ queryKey: ["local-mounts"] });
       void client.invalidateQueries({ queryKey: ["local-settings"] });
       void client.invalidateQueries({ queryKey: ["discovered-workspaces"] });
+      void client.invalidateQueries({ queryKey: ["agent-xray-runs"] });
+      void client.invalidateQueries({ queryKey: ["agent-xray-run"] });
     },
   });
 }
@@ -284,6 +337,7 @@ export function useCancelActionCard() {
 
 export type StreamTurnHandlers = {
   onTitleUpdated?: (title: string) => void;
+  onXRayRun?: (runId: string) => void;
   onStepStart?: (step: ChatStep) => void;
   onStepUpdate?: (step: ChatStep) => void;
   onStepDone?: (step: ChatStep) => void;
@@ -346,6 +400,8 @@ export async function streamAgentTurn(
     }
     if (eventName === "title_updated" && typeof parsed.title === "string") {
       handlers.onTitleUpdated?.(parsed.title);
+    } else if (eventName === "xray_run" && typeof parsed.runId === "string") {
+      handlers.onXRayRun?.(parsed.runId);
     } else if (eventName === "step_start" && parsed.step) {
       handlers.onStepStart?.(parsed.step as ChatStep);
     } else if (eventName === "step_update" && parsed.step) {

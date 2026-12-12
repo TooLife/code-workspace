@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -14,18 +13,6 @@ class AcceptanceItemResponse(BaseModel):
     sort_order: int
 
 
-class RequirementRepositoryResponse(BaseModel):
-    repository_id: uuid.UUID
-    branch: str
-    mode: str
-
-
-class RequirementRepositoryInput(BaseModel):
-    repository_id: uuid.UUID
-    branch: str = Field(default="main", min_length=1, max_length=200)
-    mode: Literal["worktree", "checkout"] = "worktree"
-
-
 class RequirementResponse(BaseModel):
     id: uuid.UUID
     key: str
@@ -35,7 +22,6 @@ class RequirementResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     acceptance_items: list[AcceptanceItemResponse] = Field(default_factory=list)
-    repositories: list[RequirementRepositoryResponse] = Field(default_factory=list)
 
 
 class PaginatedRequirementsResponse(BaseModel):
@@ -58,14 +44,13 @@ class CreateRequirementRequest(BaseModel):
     )
     title: str = Field(min_length=1, max_length=200)
     content_md: str = ""
-    repositories: list[RequirementRepositoryInput] = Field(default_factory=list)
 
 
 class UpdateRequirementRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     content_md: str | None = None
     key: str | None = Field(default=None, max_length=64)
-    repositories: list[RequirementRepositoryInput] | None = None
+    acceptance_items: list[str] | None = None
 
 
 class ImportRequirementRow(BaseModel):

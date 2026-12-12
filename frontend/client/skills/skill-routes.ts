@@ -1,11 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { stateDirectory } from "../state.ts";
-import { listSkillSummaries } from "./registry.ts";
-import { getSkillDocument, getSkillJob, userSkillsDirectory } from "./runner.ts";
+import { getSkillDocument, getSkillJob, listActiveSkillSummaries } from "./runner.ts";
 
 export function registerSkillRoutes(app: FastifyInstance, home = stateDirectory()) {
   app.get("/local/skills", async () => {
-    const items = listSkillSummaries(userSkillsDirectory(home));
+    const items = listActiveSkillSummaries(home);
     return { items };
   });
 

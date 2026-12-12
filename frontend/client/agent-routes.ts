@@ -1,5 +1,6 @@
 import {
   CHAT_HISTORY_WINDOW,
+  createFlightRecorder,
   estimateTokens,
   resolveModelContextLimit,
   runChatAgentTurn,
@@ -8,20 +9,30 @@ import {
   type ChatAgentTool,
   type ChatAgentTurnUsage,
   type ChatStreamEvent,
+  type FlightRecorder,
 } from "./runtime/index.ts";
 import type { FastifyInstance } from "fastify";
 import {
   buildChatAgentSystemPrompt,
   buildChatAgentSystemPromptParts,
   createChatAgentTools,
-  validateRemoteUrl,
 } from "./agent-tools.ts";
-import { buildSkillIndexPrompt, listSkillSummaries } from "./skills/registry.ts";
+import {
+  apiJson,
+  executeSingleAction,
+  executeTaskPlan,
+  formatActionCardsForHistory,
+  isSingleActionIntent,
+  type ActionCardDto,
+  type ActionExecuteRequestBody,
+} from "./agent-action-executor.ts";
+import { buildSkillIndexPrompt } from "./skills/registry.ts";
 import {
   getSkillDocument,
   getSkillHandler,
+  listActiveSkillSummaries,
+  listRunnableIsolatedSkillIds,
   startSkillChatJob,
-  userSkillsDirectory,
 } from "./skills/runner.ts";
 import { readState, stateDirectory } from "./state.ts";
 
@@ -35,25 +46,13 @@ type ChatMessageDto = {
   id: string;
   role: "user" | "assistant";
   content_md: string;
+  action_cards?: ActionCardDto[];
 };
 
 type ChatSessionDto = {
   id: string;
   title: string;
   messages: ChatMessageDto[];
-};
-
-type ActionCardDto = {
-  id: string;
-  session_id: string;
-  message_id: string;
-  intent: string;
-  title: string;
-  status: string;
-  payload: Record<string, unknown>;
-  preview: Record<string, unknown>;
-  result: Record<string, unknown>;
-  error_message: string;
 };
 
 function todayDateString(): string {
@@ -68,30 +67,6 @@ function deriveSessionTitle(content: string): string {
   const clean = content.replace(/\s+/g, " ").trim();
   if (!clean) return "新对话";
   return clean.length > 26 ? clean.slice(0, 26) + "…" : clean;
-}
-
-async function apiJson<T>(
-  apiOrigin: string,
-  route: string,
-  init?: RequestInit,
-): Promise<{ status: number; ok: boolean; body: T }> {
-  const response = await fetch(apiOrigin + route, {
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const text = await response.text();
-  let body: unknown = {};
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = { message: text };
-    }
-  }
-  return { status: response.status, ok: response.ok, body: body as T };
 }
 
 function formatMentionsContext(mentions: MentionInput[]): string {
@@ -194,94 +169,125 @@ export function registerAgentRoutes(
     userMessage: string;
     settings: { baseUrl: string; model: string; apiKey: string };
     signal?: AbortSignal;
+    recorder?: FlightRecorder;
     emitStep: (event: "step_start" | "step_update" | "step_done", step: ChatAgentStep) => void;
     emitProposal: (proposal: ChatActionProposal) => void;
     collectedProposals: ChatActionProposal[];
-  }): ChatAgentTool[] => [
-    {
-      name: "run_skill",
-      label: "执行应用内 Skill",
-      category: "Skills",
-      description:
-        "调用内置隔离上下文 Skill（staging-review / branch-review / repo-summary / push-plan），完成版本审查、分支审查、仓库摘要或推送计划起草。",
-      parameters: {
-        type: "object",
-        properties: {
-          skill_id: {
-            type: "string",
-            enum: ["staging-review", "branch-review", "repo-summary", "push-plan"],
-            description: "要执行的 Skill ID",
+  }): ChatAgentTool[] => {
+    const runnableSkillIds = listRunnableIsolatedSkillIds(home);
+    return [
+      {
+        name: "run_skill",
+        label: "执行应用内 Skill",
+        category: "Skills",
+        description: `调用内置隔离上下文 Skill（${runnableSkillIds.join(" / ")}），完成版本审查、分支审查、跨仓库源码检索与全链路流程分析、仓库摘要或推送计划起草。调用 code-search 时：必须传入完整自包含的 query（同话题追问先将指代词消解为具体接口/Topic/表名）；除非用户本轮明确点名或 @ 限定了仓库，否则禁止把上一轮回答中出现的仓库名填入 repositories。`,
+        parameters: {
+          type: "object",
+          properties: {
+            skill_id: {
+              type: "string",
+              enum: runnableSkillIds,
+              description: "要执行的 Skill ID",
+            },
+            query: {
+              type: "string",
+              description: "代码检索与全链路分析问题（code-search 专用，需自包含、无模糊指代词）",
+            },
+            repositories: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "可选，仅当用户本轮明确限定特定仓库时传入的仓库别名数组（code-search 专用，禁止继承上一轮无关仓库）",
+            },
+            ref: {
+              type: "string",
+              description: "可选，指定 Git 分支或引用（如 origin/production，code-search 专用）",
+            },
+            release: {
+              type: "string",
+              description: "目标版本号、发布日期或版本 ID（版本类 Skill）",
+            },
+            workspace: {
+              type: "string",
+              description: "可选，目标 Workspace ID 或 slug（code-search / branch-review 支持）",
+            },
+            requirement: {
+              type: "string",
+              description:
+                "可选，目标需求编号或 ID（code-search / branch-review 支持自动穿透关联 Workspace）",
+            },
+            repository: { type: "string", description: "目标仓库别名或仓库 ID（仓库类 Skill）" },
           },
-          release: { type: "string", description: "目标版本号、发布日期或版本 ID（版本类 Skill）" },
-          repository: { type: "string", description: "目标仓库别名或仓库 ID（仓库类 Skill）" },
+          required: ["skill_id"],
         },
-        required: ["skill_id"],
-      },
-      execute: async (args) => {
-        const skillId = String(args.skill_id || "").trim();
-        rememberSkill(options.sessionId, skillId);
-        const { promise } = startSkillChatJob({
-          skillId,
-          sessionId: options.sessionId,
-          invocation: {
-            home,
-            apiOrigin,
-            loadState: load,
-            settings: options.settings,
-            userMessage: options.userMessage,
-            mentions: options.mentions,
-            params: args,
-            ensureReleaseAudit,
-          },
-          signal: options.signal,
-          onStepStart: (step) => options.emitStep("step_start", step),
-          onStepUpdate: (step) => options.emitStep("step_update", step),
-          onStepDone: (step) => options.emitStep("step_done", step),
-          onProposal: (proposal) => {
-            options.collectedProposals.push(proposal);
-            options.emitProposal(proposal);
-          },
-        });
-        const outcome = await promise;
-        return {
-          summary: `已完成 Skill /${skillId}`,
-          data: {
-            skill_id: skillId,
-            markdown: outcome.markdown,
-            proposals_count: outcome.proposals.length,
-          },
-        };
-      },
-    },
-    {
-      name: "load_skill",
-      label: "加载 Skill 指导",
-      category: "Skills",
-      description: "按需读取指定应用内 Skill 的完整 SKILL.md 规则指导。",
-      parameters: {
-        type: "object",
-        properties: {
-          skill_id: { type: "string", description: "Skill ID" },
+        execute: async (args) => {
+          const skillId = String(args.skill_id || "").trim();
+          rememberSkill(options.sessionId, skillId);
+          const { promise } = startSkillChatJob({
+            skillId,
+            sessionId: options.sessionId,
+            invocation: {
+              home,
+              apiOrigin,
+              loadState: load,
+              settings: options.settings,
+              userMessage: options.userMessage,
+              mentions: options.mentions,
+              params: args,
+              ensureReleaseAudit,
+              recorder: options.recorder,
+              parentAgentId: "main",
+            },
+            signal: options.signal,
+            onStepStart: (step) => options.emitStep("step_start", step),
+            onStepUpdate: (step) => options.emitStep("step_update", step),
+            onStepDone: (step) => options.emitStep("step_done", step),
+            onProposal: (proposal) => {
+              options.collectedProposals.push(proposal);
+              options.emitProposal(proposal);
+            },
+          });
+          const outcome = await promise;
+          return {
+            summary: `已完成 Skill /${skillId}`,
+            data: {
+              skill_id: skillId,
+              markdown: outcome.markdown,
+              proposals_count: outcome.proposals.length,
+            },
+          };
         },
-        required: ["skill_id"],
       },
-      execute: async (args) => {
-        const skillId = String(args.skill_id || "").trim();
-        const doc = getSkillDocument(skillId, home);
-        if (!doc) throw new Error(`未找到 Skill：${skillId}`);
-        rememberSkill(options.sessionId, skillId);
-        return {
-          summary: `已加载 Skill /${skillId}（${doc.manifest.name}）`,
-          data: {
-            id: doc.manifest.id,
-            name: doc.manifest.name,
-            mode: doc.manifest.mode,
-            prompt: doc.prompt,
+      {
+        name: "load_skill",
+        label: "加载 Skill 指导",
+        category: "Skills",
+        description: "按需读取指定应用内 Skill 的完整 SKILL.md 规则指导。",
+        parameters: {
+          type: "object",
+          properties: {
+            skill_id: { type: "string", description: "Skill ID" },
           },
-        };
+          required: ["skill_id"],
+        },
+        execute: async (args) => {
+          const skillId = String(args.skill_id || "").trim();
+          const doc = getSkillDocument(skillId, home);
+          if (!doc) throw new Error(`未找到 Skill：${skillId}`);
+          rememberSkill(options.sessionId, skillId);
+          return {
+            summary: `已加载 Skill /${skillId}（${doc.manifest.name}）`,
+            data: {
+              id: doc.manifest.id,
+              name: doc.manifest.name,
+              mode: doc.manifest.mode,
+              prompt: doc.prompt,
+            },
+          };
+        },
       },
-    },
-  ];
+    ];
+  };
 
   app.get("/local/agent/context-meta", async (request) => {
     const query = (request.query ?? {}) as { sessionId?: string };
@@ -294,7 +300,7 @@ export function registerAgentRoutes(
       localRoot: state.root,
       mentionsContext: "",
     });
-    const skillSummaries = listSkillSummaries(userSkillsDirectory(home));
+    const skillSummaries = listActiveSkillSummaries(home);
     const skillIndexText = buildSkillIndexPrompt(skillSummaries);
     const activeSkills = sessionId
       ? (sessionActiveSkills.get(sessionId) ?? new Set<string>())
@@ -489,8 +495,30 @@ export function registerAgentRoutes(
     };
 
     const explicitSkillDoc = requestedSkillId ? getSkillDocument(requestedSkillId, home) : null;
+    const isExplicitIsolated = Boolean(
+      explicitSkillDoc &&
+      explicitSkillDoc.manifest.mode === "isolated" &&
+      getSkillHandler(explicitSkillDoc.manifest.id),
+    );
+    const recorder = createFlightRecorder({
+      home,
+      sessionId,
+      kind: isExplicitIsolated ? "skill" : "chat",
+      ...(explicitSkillDoc ? { skillId: explicitSkillDoc.manifest.id } : {}),
+      userPrompt: effectiveContent,
+      model: state.ai.model,
+      source: {
+        file: "frontend/client/agent-routes.ts",
+        fn: "POST /local/agent/sessions/:id/turns",
+      },
+    });
+    if (!raw.writableEnded) {
+      sendSse(raw, "xray_run", { runId: recorder.runId });
+    }
+
     if (requestedSkillId && !explicitSkillDoc) {
       const message = `未找到 Skill：/${requestedSkillId}`;
+      recorder.finish("failed", message);
       await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
         method: "POST",
         body: JSON.stringify({
@@ -508,12 +536,34 @@ export function registerAgentRoutes(
     }
 
     // Explicit isolated Skill direct execution (skips intent-routing LLM round & survives tab switch when longRunning=true)
-    if (
-      explicitSkillDoc &&
-      explicitSkillDoc.manifest.mode === "isolated" &&
-      getSkillHandler(explicitSkillDoc.manifest.id)
-    ) {
+    if (isExplicitIsolated && explicitSkillDoc) {
       rememberSkill(sessionId, explicitSkillDoc.manifest.id);
+      const previousSkillReport =
+        explicitSkillDoc.manifest.id === "code-search"
+          ? [...(session.messages ?? [])]
+              .reverse()
+              .find((item) => item.role === "assistant" && item.content_md.trim())?.content_md || ""
+          : undefined;
+      recorder.emit({
+        agentId: "coordinator",
+        kind: "context_assembled",
+        title: `显式直调隔离 Skill /${explicitSkillDoc.manifest.id}（跳过主对话意图路由）`,
+        source: {
+          file: "frontend/client/agent-routes.ts",
+          fn: "POST /local/agent/sessions/:id/turns",
+        },
+        data: {
+          mode: "isolated",
+          skillId: explicitSkillDoc.manifest.id,
+          skillName: explicitSkillDoc.manifest.name,
+          longRunning: explicitSkillDoc.manifest.longRunning,
+          skillPrompt: explicitSkillDoc.prompt,
+          userMessage: effectiveContent,
+          mentions,
+          ...(previousSkillReport ? { previousSkillReport } : {}),
+        },
+      });
+      let streamedText = "";
       const { job, promise } = startSkillChatJob({
         skillId: explicitSkillDoc.manifest.id,
         sessionId,
@@ -524,13 +574,20 @@ export function registerAgentRoutes(
           settings: state.ai,
           userMessage: effectiveContent,
           mentions,
+          ...(previousSkillReport ? { previousSkillReport } : {}),
           ensureReleaseAudit,
+          recorder,
         },
         signal: controller.signal,
         onStepStart: (step) => emit({ type: "step_start", step }),
         onStepUpdate: (step) => emit({ type: "step_update", step }),
         onStepDone: (step) => emit({ type: "step_done", step }),
         onProposal: (proposal) => emit({ type: "action_card", proposal }),
+        onTextDelta: (delta) => {
+          if (!delta) return;
+          streamedText += delta;
+          emit({ type: "text_delta", delta });
+        },
         onFinished: async (finishedJob) => {
           if (finishedJob.state === "succeeded") {
             const usage: ChatAgentTurnUsage = {
@@ -560,8 +617,18 @@ export function registerAgentRoutes(
                 })),
               }),
             });
+            if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+            recorder.finish("succeeded");
             if (!raw.writableEnded) {
-              sendSse(raw, "text_delta", { delta: finishedJob.markdown });
+              if (!streamedText) {
+                sendSse(raw, "text_delta", { delta: finishedJob.markdown });
+              } else {
+                const normalizedStreamed = streamedText.trimStart();
+                if (finishedJob.markdown.startsWith(normalizedStreamed)) {
+                  const tail = finishedJob.markdown.slice(normalizedStreamed.length);
+                  if (tail) sendSse(raw, "text_delta", { delta: tail });
+                }
+              }
               sendSse(raw, "usage", { usage });
               sendSse(raw, "persisted", {
                 message: savedAssistant.body,
@@ -577,16 +644,22 @@ export function registerAgentRoutes(
             }
           } else {
             const errMsg = finishedJob.error || "Skill 执行失败";
-            await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
-              method: "POST",
-              body: JSON.stringify({
-                role: "assistant",
-                content_md: "",
-                steps: finishedJob.steps,
-                status: "error",
-                error_message: errMsg,
-              }),
-            });
+            const savedErr = await apiJson<ChatMessageDto>(
+              apiOrigin,
+              `/api/chats/${encodeURIComponent(sessionId)}/messages`,
+              {
+                method: "POST",
+                body: JSON.stringify({
+                  role: "assistant",
+                  content_md: "",
+                  steps: finishedJob.steps,
+                  status: "error",
+                  error_message: errMsg,
+                }),
+              },
+            );
+            if (savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+            recorder.finish(finishedJob.state === "cancelled" ? "cancelled" : "failed", errMsg);
             if (!raw.writableEnded) {
               sendSse(raw, "error", { message: errMsg });
               raw.end();
@@ -626,7 +699,7 @@ export function registerAgentRoutes(
       return;
     }
 
-    const skillSummaries = listSkillSummaries(userSkillsDirectory(home));
+    const skillSummaries = listActiveSkillSummaries(home);
     const skillIndexPrompt = buildSkillIndexPrompt(skillSummaries);
     const inlineSkillPrompt =
       explicitSkillDoc && explicitSkillDoc.manifest.mode === "inline"
@@ -635,6 +708,11 @@ export function registerAgentRoutes(
             return `\n[已激活 Skill：/${explicitSkillDoc.manifest.id}（${explicitSkillDoc.manifest.name}）]\n${explicitSkillDoc.prompt}`;
           })()
         : "";
+    const systemParts = buildChatAgentSystemPromptParts({
+      today: todayDateString(),
+      localRoot: state.root,
+      mentionsContext: formatMentionsContext(mentions),
+    });
     const system = [
       buildChatAgentSystemPrompt({
         today: todayDateString(),
@@ -646,27 +724,98 @@ export function registerAgentRoutes(
     ]
       .filter(Boolean)
       .join("\n");
-    const history = (session.messages ?? []).map((item) => ({
+    const rawSessionMessages = session.messages ?? [];
+    const windowStartIndex = Math.max(0, rawSessionMessages.length - CHAT_HISTORY_WINDOW);
+    const historyDetailed = rawSessionMessages.map((item, idx) => {
+      const cardSummary = formatActionCardsForHistory(item.action_cards);
+      const assembledContent = cardSummary
+        ? `${item.content_md}\n\n[历史操作卡片状态]\n${cardSummary}`.trim()
+        : item.content_md;
+      return {
+        index: idx,
+        id: item.id,
+        role: item.role,
+        inWindow: idx >= windowStartIndex,
+        trimmedByWindow: idx < windowStartIndex,
+        hasActionCards: Boolean(cardSummary),
+        injectedActionCardsText: cardSummary,
+        content: assembledContent,
+        tokensEstimated: estimateTokens(assembledContent),
+      };
+    });
+    const history = historyDetailed.map((item) => ({
       role: item.role,
-      content: item.content_md,
+      content: item.content,
     }));
     const userPrompt = mentions.length
       ? `${effectiveContent}\n\n[引用实体]\n${formatMentionsContext(mentions)}`
       : effectiveContent;
+    const previewReviewNotification = async (releaseId: string) => {
+      const res = await app.inject({
+        method: "GET",
+        url: `/local/releases/${encodeURIComponent(releaseId)}/review/notification-preview`,
+      });
+      const parsed = JSON.parse(res.body || "{}") as {
+        message?: string;
+        channel?: { platform?: string; purpose?: string };
+        content?: string;
+        token?: string;
+        already_sent?: boolean;
+        stale?: boolean;
+      };
+      if (res.statusCode >= 400) {
+        throw new Error(parsed.message || `获取审查通知预览失败（HTTP ${res.statusCode}）`);
+      }
+      return parsed;
+    };
     const collectedSkillProposals: ChatActionProposal[] = [];
     const tools = [
-      ...createChatAgentTools(apiOrigin, load),
+      ...createChatAgentTools(apiOrigin, load, { previewReviewNotification }),
       ...buildSkillMetaTools({
         sessionId,
         mentions,
         userMessage: effectiveContent,
         settings: state.ai,
         signal: controller.signal,
+        recorder,
         emitStep: (type, step) => emit({ type, step }),
         emitProposal: (proposal) => emit({ type: "action_card", proposal }),
         collectedProposals: collectedSkillProposals,
       }),
     ];
+
+    recorder.emit({
+      agentId: "main",
+      kind: "context_assembled",
+      title: `上下文组装完成（窗口内 ${historyDetailed.filter((m) => m.inWindow).length}/${historyDetailed.length} 条历史 · ${tools.length} 个工具）`,
+      source: {
+        file: "frontend/client/agent-routes.ts",
+        fn: "POST /local/agent/sessions/:id/turns",
+      },
+      data: {
+        model: state.ai.model,
+        modelContextLimit: resolveModelContextLimit(state.ai.model),
+        historyWindow: CHAT_HISTORY_WINDOW,
+        totalHistoryMessages: historyDetailed.length,
+        trimmedHistoryMessages: historyDetailed.filter((m) => m.trimmedByWindow).length,
+        systemParts: {
+          systemBase: systemParts.systemBase,
+          rules: systemParts.rules,
+          ruleCount: systemParts.ruleCount,
+          mentions: systemParts.mentions,
+          skillIndexPrompt,
+          inlineSkillPrompt,
+        },
+        system,
+        systemTokensEstimated: estimateTokens(system),
+        history: historyDetailed,
+        userPrompt,
+        userPromptTokensEstimated: estimateTokens(userPrompt),
+        mentions,
+        skillSummaries,
+        toolsCount: tools.length,
+      },
+    });
 
     try {
       const result = await runChatAgentTurn({
@@ -676,6 +825,7 @@ export function registerAgentRoutes(
         userMessage: userPrompt,
         tools,
         signal: controller.signal,
+        recorder,
         emit,
       });
       const allProposals = [...collectedSkillProposals, ...result.proposals];
@@ -701,6 +851,8 @@ export function registerAgentRoutes(
       );
 
       rememberUsage(sessionId, result.usage);
+      if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+      recorder.finish("succeeded");
 
       sendSse(raw, "persisted", {
         message: savedAssistant.body,
@@ -718,15 +870,21 @@ export function registerAgentRoutes(
         : failure instanceof Error
           ? failure.message
           : "AI 对话执行失败";
-      await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
-        method: "POST",
-        body: JSON.stringify({
-          role: "assistant",
-          content_md: "",
-          status: "error",
-          error_message: message,
-        }),
-      });
+      const savedErr = await apiJson<ChatMessageDto>(
+        apiOrigin,
+        `/api/chats/${encodeURIComponent(sessionId)}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            role: "assistant",
+            content_md: "",
+            status: "error",
+            error_message: message,
+          }),
+        },
+      );
+      if (savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+      recorder.finish(controller.signal.aborted ? "cancelled" : "failed", message);
       sendSse(raw, "error", { message });
     } finally {
       if (!raw.writableEnded) raw.end();
@@ -748,12 +906,7 @@ export function registerAgentRoutes(
 
   app.post("/local/agent/actions/:cardId/execute", async (request, reply) => {
     const cardId = (request.params as { cardId: string }).cardId;
-    const body = (request.body ?? {}) as {
-      payload?: Record<string, unknown>;
-      retryMaterialize?: boolean;
-      retryClone?: boolean;
-      retryDeleteDefinition?: boolean;
-    };
+    const body = (request.body ?? {}) as ActionExecuteRequestBody;
 
     const cardRes = await apiJson<ActionCardDto & { message?: string }>(
       apiOrigin,
@@ -762,12 +915,6 @@ export function registerAgentRoutes(
     if (!cardRes.ok) return reply.code(cardRes.status).send(cardRes.body);
     const card = cardRes.body;
     if (card.status === "succeeded") return card;
-
-    const payload = { ...(card.payload || {}), ...(body.payload || {}) };
-    await apiJson(apiOrigin, `/api/chats/actions/${encodeURIComponent(cardId)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: "executing", payload, error_message: "" }),
-    });
 
     const persistCard = async (patch: Record<string, unknown>) => {
       const updated = await apiJson<ActionCardDto>(
@@ -781,606 +928,176 @@ export function registerAgentRoutes(
       return updated.body;
     };
 
+    const actionRecorder = createFlightRecorder({
+      home,
+      sessionId: card.session_id || "",
+      messageId: card.message_id || undefined,
+      actionCardId: card.id,
+      kind: "action",
+      userPrompt: `执行确认卡片：${card.title}`,
+      model: "deterministic-action-executor",
+      source: {
+        file: "frontend/client/agent-routes.ts",
+        fn: "POST /local/agent/actions/:cardId/execute",
+      },
+    });
+    const execCtx = { app, apiOrigin, load, recorder: actionRecorder };
+
+    actionRecorder.emit({
+      agentId: card.intent === "task_plan" ? "action:task_plan" : `action:${card.intent}`,
+      kind: "action_execution",
+      title: `用户点击确认执行：${card.title}（${card.intent}）`,
+      source: {
+        file: "frontend/client/agent-routes.ts",
+        fn: "POST /local/agent/actions/:cardId/execute",
+      },
+      data: {
+        phase: "card_start",
+        cardId: card.id,
+        intent: card.intent,
+        initialStatus: card.status,
+        requestBody: body,
+        cardPayload: card.payload,
+        cardPreview: card.preview,
+      },
+    });
+
+    if (card.intent === "task_plan") {
+      try {
+        const finalCard = await executeTaskPlan(execCtx, card, body, persistCard);
+        actionRecorder.emit({
+          agentId: "action:task_plan",
+          kind: "action_execution",
+          title: `任务执行计划本轮结束（状态：${finalCard.status}）`,
+          source: {
+            file: "frontend/client/agent-routes.ts",
+            fn: "POST /local/agent/actions/:cardId/execute",
+          },
+          data: {
+            phase: "card_done",
+            cardId: card.id,
+            status: finalCard.status,
+            result: finalCard.result,
+            error_message: finalCard.error_message,
+          },
+        });
+        actionRecorder.finish(
+          finalCard.status === "failed" ? "failed" : "succeeded",
+          finalCard.error_message || undefined,
+        );
+        return finalCard;
+      } catch (failure) {
+        const message = failure instanceof Error ? failure.message : "任务计划执行失败";
+        actionRecorder.finish("failed", message);
+        throw failure;
+      }
+    }
+
+    const payload = { ...(card.payload || {}), ...(body.payload || {}) };
+    await apiJson(apiOrigin, `/api/chats/actions/${encodeURIComponent(cardId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "executing", payload, error_message: "" }),
+    });
+
+    const singleStarted = Date.now();
     try {
-      if (card.intent === "create_requirement") {
-        const key = String(payload.key || "").trim();
-        const title = String(payload.title || "").trim();
-        const contentMd = String(payload.content_md || "");
-        const acceptanceItems = Array.isArray(payload.acceptance_items)
-          ? payload.acceptance_items.map((item) => String(item).trim()).filter(Boolean)
-          : [];
-        const repositories = Array.isArray(payload.repositories)
-          ? (
-              payload.repositories as Array<{
-                repository_id: string;
-                branch: string;
-                mode?: string;
-              }>
-            ).map((repo) => ({
-              repository_id: repo.repository_id,
-              branch: String(repo.branch || "main").trim() || "main",
-              mode: repo.mode === "checkout" ? "checkout" : "worktree",
-            }))
-          : [];
-
-        const createdRes = await apiJson<{
-          id: string;
-          key: string;
-          title: string;
-          message?: string;
-        }>(apiOrigin, "/api/requirements", {
-          method: "POST",
-          body: JSON.stringify({ key, title, content_md: contentMd, repositories }),
-        });
-        if (!createdRes.ok) {
-          throw new Error(createdRes.body.message || `创建需求失败（HTTP ${createdRes.status}）`);
-        }
-        const created = createdRes.body;
-        for (const item of acceptanceItems) {
-          await apiJson(apiOrigin, `/api/requirements/${created.id}/acceptance-items`, {
-            method: "POST",
-            body: JSON.stringify({ content: item }),
-          });
-        }
-        return await persistCard({
-          status: "succeeded",
-          result: {
-            id: created.id,
-            key: created.key,
-            title: created.title,
-            href: `/requirements/${created.id}`,
-            label: `查看需求 ${created.key}`,
+      if (!isSingleActionIntent(card.intent)) {
+        throw new Error(`不支持的意图动作：${card.intent}`);
+      }
+      const outcome = await executeSingleAction(execCtx, {
+        intent: card.intent,
+        title: card.title,
+        payload,
+        preview: card.preview || {},
+        previousResult: card.result || {},
+        retryMaterialize: body.retryMaterialize,
+        retryClone: body.retryClone,
+        retryDeleteDefinition: body.retryDeleteDefinition,
+        retryApply: body.retryApply,
+      });
+      const durationMs = Math.max(1, Date.now() - singleStarted);
+      if (outcome.status === "pending") {
+        actionRecorder.emit({
+          agentId: `action:${card.intent}`,
+          durationMs,
+          kind: "guardrail_event",
+          title: `单步动作 ${card.intent} 触发二次确认（脏检查或 409 预览刷新）`,
+          source: {
+            file: "frontend/client/agent-action-executor.ts",
+            fn: "executeSingleAction",
           },
-          error_message: "",
+          data: {
+            rule: "P-10_hitl_action_pause_or_dirty_check",
+            cardId: card.id,
+            intent: card.intent,
+            outcome,
+          },
+        });
+      } else if (outcome.status === "partial_failed") {
+        actionRecorder.emit({
+          agentId: `action:${card.intent}`,
+          durationMs,
+          kind: "guardrail_event",
+          title: `两阶段动作 ${card.intent} 进入 partial_failed，保留阶段一产物可单点重试`,
+          source: {
+            file: "frontend/client/agent-action-executor.ts",
+            fn: "executeSingleAction",
+          },
+          data: {
+            rule: "P-11_two_phase_partial_failed",
+            cardId: card.id,
+            intent: card.intent,
+            outcome,
+          },
         });
       }
-
-      if (card.intent === "create_workspace") {
-        const kind = payload.kind === "virtual" ? "virtual" : "local";
-        let workspaceId =
-          body.retryMaterialize && typeof card.result?.id === "string" ? card.result.id : "";
-        let slug = String(payload.slug || card.result?.slug || "").trim();
-
-        if (!workspaceId) {
-          const repositories = Array.isArray(payload.repositories)
-            ? (
-                payload.repositories as Array<{
-                  repository_id: string;
-                  branch?: string;
-                  from_ref?: string;
-                  mode?: string;
-                  subpath?: string;
-                }>
-              ).map((repo) => ({
-                repository_id: repo.repository_id,
-                branch: String(repo.branch || repo.from_ref || "").trim(),
-                from_ref: String(repo.from_ref || "").trim(),
-                mode: repo.mode === "checkout" ? "checkout" : "worktree",
-                subpath: String(repo.subpath || "").trim(),
-              }))
-            : [];
-          const createdRes = await apiJson<{ id: string; slug: string; message?: string }>(
-            apiOrigin,
-            "/api/workspaces",
-            {
-              method: "POST",
-              body: JSON.stringify({
-                slug,
-                description: String(payload.description || ""),
-                kind,
-                ...(payload.requirement_id ? { requirement_id: payload.requirement_id } : {}),
-                repositories,
-              }),
-            },
-          );
-          if (!createdRes.ok) {
-            throw new Error(
-              createdRes.body.message || `创建 Workspace 失败（HTTP ${createdRes.status}）`,
-            );
-          }
-          workspaceId = createdRes.body.id;
-          slug = createdRes.body.slug || slug;
-        }
-
-        if (kind === "local") {
-          const mat = await app.inject({
-            method: "POST",
-            url: `/local/workspaces/${encodeURIComponent(workspaceId)}/materialize`,
-          });
-          if (mat.statusCode >= 400) {
-            let reason = `本机挂载失败（HTTP ${mat.statusCode}）`;
-            try {
-              const parsed = JSON.parse(mat.body) as { message?: string };
-              if (parsed.message) reason = parsed.message;
-            } catch {
-              // keep fallback
-            }
-            return await persistCard({
-              status: "partial_failed",
-              result: {
-                id: workspaceId,
-                slug,
-                kind,
-                materialized: false,
-                href: `/workspaces/${workspaceId}`,
-                label: `查看 Workspace ${slug}`,
-              },
-              error_message: reason,
-            });
-          }
-          let localPath = "";
-          try {
-            const parsed = JSON.parse(mat.body) as { path?: string };
-            localPath = parsed.path || "";
-          } catch {
-            // ignore
-          }
-          return await persistCard({
-            status: "succeeded",
-            result: {
-              id: workspaceId,
-              slug,
-              kind,
-              materialized: true,
-              path: localPath,
-              href: `/workspaces/${workspaceId}`,
-              label: `查看 Workspace ${slug}`,
-            },
-            error_message: "",
-          });
-        }
-
-        return await persistCard({
-          status: "succeeded",
-          result: {
-            id: workspaceId,
-            slug,
-            kind,
-            href: `/workspaces/${workspaceId}`,
-            label: `查看 Workspace ${slug}`,
-          },
-          error_message: "",
-        });
-      }
-
-      if (card.intent === "schedule_requirement") {
-        const requirementId = String(payload.requirement_id || "").trim();
-        const releaseDate = String(payload.release_date || "").trim();
-        const token = String(payload.token || "").trim();
-        const scheduledRes = await apiJson<{ id: string; name: string; message?: string }>(
-          apiOrigin,
-          `/api/requirements/${encodeURIComponent(requirementId)}/schedule`,
-          {
-            method: "POST",
-            body: JSON.stringify({ release_date: releaseDate, token }),
-          },
-        );
-        if (scheduledRes.status === 409) {
-          const fresh = await apiJson<{
-            summary?: string;
-            token?: string;
-            changes?: unknown[];
-          }>(
-            apiOrigin,
-            `/api/requirements/${encodeURIComponent(requirementId)}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
-          );
-          if (fresh.ok) {
-            return await persistCard({
-              status: "pending",
-              payload: { ...payload, token: fresh.body.token || "" },
-              preview: {
-                summary: fresh.body.summary || "",
-                changes: fresh.body.changes || [],
-              },
-              error_message: "版本排期刚刚发生变化，已刷新最新版本号预览，请再次确认执行。",
-            });
-          }
-        }
-        if (!scheduledRes.ok) {
-          throw new Error(
-            scheduledRes.body.message || `安排排期失败（HTTP ${scheduledRes.status}）`,
-          );
-        }
-        return await persistCard({
-          status: "succeeded",
-          result: {
-            id: scheduledRes.body.id,
-            name: scheduledRes.body.name,
-            release_date: releaseDate,
-            href: `/versions/${scheduledRes.body.id}`,
-            label: `查看版本 ${scheduledRes.body.name}`,
-          },
-          error_message: "",
-        });
-      }
-
-      if (card.intent === "create_repository") {
-        const cloneAfter = Boolean(payload.clone_after_create);
-        let repositoryId =
-          body.retryClone && typeof card.result?.id === "string" ? card.result.id : "";
-        let alias = String(payload.alias || card.result?.alias || "").trim();
-
-        if (!repositoryId) {
-          const remoteUrl = validateRemoteUrl(String(payload.remote_url || ""));
-          const createdRes = await apiJson<{ id: string; alias: string; message?: string }>(
-            apiOrigin,
-            "/api/repositories",
-            {
-              method: "POST",
-              body: JSON.stringify({
-                alias,
-                remote_url: remoteUrl,
-                commit_compare_branch:
-                  String(payload.commit_compare_branch || "production").trim() || "production",
-                subpath: String(payload.subpath || "").trim(),
-                review_enabled:
-                  payload.review_enabled === undefined ? true : Boolean(payload.review_enabled),
-                ai_summary_enabled: Boolean(payload.ai_summary_enabled),
-              }),
-            },
-          );
-          if (!createdRes.ok) {
-            throw new Error(createdRes.body.message || `登记仓库失败（HTTP ${createdRes.status}）`);
-          }
-          repositoryId = createdRes.body.id;
-          alias = createdRes.body.alias || alias;
-        }
-
-        if (cloneAfter) {
-          const cloned = await app.inject({
-            method: "POST",
-            url: `/local/repositories/${encodeURIComponent(repositoryId)}/clone`,
-          });
-          if (cloned.statusCode >= 400) {
-            let reason = `本机克隆失败（HTTP ${cloned.statusCode}）`;
-            try {
-              const parsed = JSON.parse(cloned.body) as { message?: string };
-              if (parsed.message) reason = parsed.message;
-            } catch {
-              // fallback
-            }
-            return await persistCard({
-              status: "partial_failed",
-              result: {
-                id: repositoryId,
-                alias,
-                cloned: false,
-                href: `/repositories/${repositoryId}`,
-                label: `查看仓库 ${alias}`,
-              },
-              error_message: reason,
-            });
-          }
-          let localPath = "";
-          try {
-            const parsed = JSON.parse(cloned.body) as { path?: string };
-            localPath = parsed.path || "";
-          } catch {
-            // ignore
-          }
-          return await persistCard({
-            status: "succeeded",
-            result: {
-              id: repositoryId,
-              alias,
-              cloned: true,
-              path: localPath,
-              href: `/repositories/${repositoryId}`,
-              label: `查看仓库 ${alias}`,
-            },
-            error_message: "",
-          });
-        }
-
-        return await persistCard({
-          status: "succeeded",
-          result: {
-            id: repositoryId,
-            alias,
-            href: `/repositories/${repositoryId}`,
-            label: `查看仓库 ${alias}`,
-          },
-          error_message: "",
-        });
-      }
-
-      if (card.intent === "delete_requirement") {
-        const requirementId = String(payload.requirement_id || "").trim();
-        const key = String(payload.requirement_key || card.preview?.requirement_key || "").trim();
-        const title = String(
-          payload.requirement_title || card.preview?.requirement_title || "",
-        ).trim();
-        const mode = payload.mode === "permanent" ? "permanent" : "cancel";
-        if (!requirementId) throw new Error("缺少待操作的需求 ID");
-
-        if (mode === "permanent") {
-          const delRes = await apiJson<{ message?: string }>(
-            apiOrigin,
-            `/api/requirements/${encodeURIComponent(requirementId)}`,
-            { method: "DELETE" },
-          );
-          if (!delRes.ok) {
-            throw new Error(delRes.body.message || `彻底删除需求失败（HTTP ${delRes.status}）`);
-          }
-          return await persistCard({
-            status: "succeeded",
-            title: key ? `彻底删除需求 ${key}` : card.title,
-            result: {
-              id: requirementId,
-              key,
-              title,
-              mode: "permanent",
-              href: "/requirements",
-              label: "返回需求列表",
-            },
-            error_message: "",
-          });
-        }
-
-        const cancelRes = await apiJson<{
-          id: string;
-          key: string;
-          title: string;
-          message?: string;
-        }>(apiOrigin, `/api/requirements/${encodeURIComponent(requirementId)}/cancel`, {
-          method: "POST",
-        });
-        if (!cancelRes.ok) {
-          throw new Error(cancelRes.body.message || `取消需求失败（HTTP ${cancelRes.status}）`);
-        }
-        const resolvedKey = cancelRes.body.key || key;
-        return await persistCard({
-          status: "succeeded",
-          title: resolvedKey ? `取消需求 ${resolvedKey}` : card.title,
-          result: {
-            id: requirementId,
-            key: resolvedKey,
-            title: cancelRes.body.title || title,
-            mode: "cancel",
-            href: "/versions/archives",
-            label: "前往归档中心",
-          },
-          error_message: "",
-        });
-      }
-
-      if (card.intent === "delete_workspace") {
-        const workspaceId = String(payload.workspace_id || "").trim();
-        const slug = String(payload.slug || card.preview?.slug || "").trim();
-        if (!workspaceId) throw new Error("缺少待操作的 Workspace ID");
-
-        const state = load();
-        const mount = state.mounts[workspaceId];
-        const mountedHere = Boolean(mount);
-        const alreadyRemovedLocal =
-          Boolean(body.retryDeleteDefinition) && card.result?.local_removed === true;
-        const deleteDefinition = mountedHere
-          ? Boolean(payload.delete_definition)
-          : alreadyRemovedLocal
-            ? true
-            : payload.delete_definition !== false;
-        const discardChanges = Boolean(payload.discard_changes);
-
-        if (!mountedHere && !alreadyRemovedLocal && !deleteDefinition) {
-          return await persistCard({
-            status: "pending",
-            payload: { ...payload, remove_local: false, delete_definition: true },
-            preview: {
-              ...(card.preview || {}),
-              mounted_here: false,
-              local_path: "",
-              requires_confirmation: false,
-              warnings: [],
-            },
-            error_message:
-              "当前电脑已无该 Workspace 的本机副本；如需删除共享定义记录，请确认后再次执行。",
-          });
-        }
-
-        let localRemoved = alreadyRemovedLocal;
-        let removedPath = String(card.result?.path || mount?.directory || "");
-
-        if (mountedHere && !alreadyRemovedLocal) {
-          const rem = await app.inject({
-            method: "POST",
-            url: `/local/workspaces/${encodeURIComponent(workspaceId)}/remove`,
-            payload: { discardChanges },
-          });
-          if (rem.statusCode >= 400) {
-            let reason = `移除本机副本失败（HTTP ${rem.statusCode}）`;
-            try {
-              const parsed = JSON.parse(rem.body) as { message?: string };
-              if (parsed.message) reason = parsed.message;
-            } catch {
-              // keep fallback
-            }
-            throw new Error(reason);
-          }
-          let parsed: { removed?: boolean; requiresConfirmation?: boolean; warnings?: string[] } =
-            {};
-          try {
-            parsed = JSON.parse(rem.body) as typeof parsed;
-          } catch {
-            // ignore
-          }
-          if (parsed.requiresConfirmation) {
-            return await persistCard({
-              status: "pending",
-              payload: { ...payload, discard_changes: false },
-              preview: {
-                ...(card.preview || {}),
-                mounted_here: true,
-                local_path: mount?.directory || "",
-                requires_confirmation: true,
-                warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
-              },
-              error_message:
-                "检测到本地存在未提交修改、未推送提交、stash 或额外文件，请核对下方风险并勾选确认后再继续删除。",
-            });
-          }
-          localRemoved = true;
-        }
-
-        if (deleteDefinition) {
-          const delRes = await apiJson<{ message?: string }>(
-            apiOrigin,
-            `/api/workspaces/${encodeURIComponent(workspaceId)}`,
-            { method: "DELETE" },
-          );
-          if (!delRes.ok) {
-            const reason =
-              delRes.body.message || `删除 Workspace 定义失败（HTTP ${delRes.status}）`;
-            if (localRemoved) {
-              return await persistCard({
-                status: "partial_failed",
-                title: slug ? `删除 Workspace 及本机副本：${slug}` : card.title,
-                result: {
-                  id: workspaceId,
-                  slug,
-                  local_removed: true,
-                  definition_deleted: false,
-                  path: removedPath,
-                  href: `/workspaces/${workspaceId}`,
-                  label: `查看 Workspace ${slug || ""}`.trim(),
-                },
-                error_message: `本机副本已移除，但删除定义失败：${reason}`,
-              });
-            }
-            throw new Error(reason);
-          }
-          return await persistCard({
-            status: "succeeded",
-            title: slug
-              ? localRemoved
-                ? `删除 Workspace 及本机副本：${slug}`
-                : `删除 Workspace：${slug}`
-              : card.title,
-            preview: {
-              ...(card.preview || {}),
-              requires_confirmation: false,
-              warnings: [],
-            },
-            result: {
-              id: workspaceId,
-              slug,
-              local_removed: localRemoved,
-              definition_deleted: true,
-              path: removedPath,
-              href: "/workspaces",
-              label: "返回工作台",
-            },
-            error_message: "",
-          });
-        }
-
-        return await persistCard({
-          status: "succeeded",
-          title: slug ? `移除 Workspace 本机副本：${slug}` : card.title,
-          preview: {
-            ...(card.preview || {}),
-            requires_confirmation: false,
-            warnings: [],
-          },
-          result: {
-            id: workspaceId,
-            slug,
-            local_removed: true,
-            definition_deleted: false,
-            path: removedPath,
-            href: `/workspaces/${workspaceId}`,
-            label: `查看 Workspace ${slug || ""}`.trim(),
-          },
-          error_message: "",
-        });
-      }
-
-      if (card.intent === "save_repo_summary") {
-        const repositoryId = String(payload.repository_id || "").trim();
-        const alias = String(payload.alias || card.preview?.alias || "").trim();
-        if (!repositoryId) throw new Error("缺少目标仓库 ID");
-        const basePayload =
-          payload.full_payload && typeof payload.full_payload === "object"
-            ? (payload.full_payload as Record<string, unknown>)
-            : {};
-        const merged = {
-          ...basePayload,
-          domain: String(payload.domain ?? basePayload.domain ?? "").trim(),
-          role: String(payload.role ?? basePayload.role ?? "unknown").trim() || "unknown",
-          summary: String(payload.summary ?? basePayload.summary ?? "").trim(),
-          matchTerms: Array.isArray(payload.match_terms)
-            ? payload.match_terms.map(String).filter(Boolean)
-            : Array.isArray(basePayload.matchTerms)
-              ? basePayload.matchTerms
-              : [],
-          matchHints:
-            payload.match_hints && typeof payload.match_hints === "object"
-              ? payload.match_hints
-              : basePayload.matchHints || { strong: [], weak: [] },
-        };
-        const headSha = String(payload.head_sha || "").trim();
-        const saved = await apiJson<{ message?: string }>(
-          apiOrigin,
-          `/api/repositories/${encodeURIComponent(repositoryId)}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({
-              ai_summary_json: JSON.stringify(merged),
-              ai_summary_head: headSha,
-              ai_summary_error: "",
-            }),
-          },
-        );
-        if (!saved.ok) {
-          throw new Error(saved.body.message || `保存仓库摘要失败（HTTP ${saved.status}）`);
-        }
-        return await persistCard({
-          status: "succeeded",
-          result: {
-            id: repositoryId,
-            alias,
-            href: `/repositories/${repositoryId}`,
-            label: `查看仓库 ${alias || ""}`.trim(),
-          },
-          error_message: "",
-        });
-      }
-
-      if (card.intent === "save_push_plan") {
-        const releaseId = String(payload.release_id || "").trim();
-        const versionName = String(payload.version_name || card.preview?.version_name || "").trim();
-        if (!releaseId) throw new Error("缺少目标版本 ID");
-        const saved = await apiJson<{ message?: string }>(
-          apiOrigin,
-          `/api/releases/${encodeURIComponent(releaseId)}/push-plan`,
-          {
-            method: "PUT",
-            body: JSON.stringify({
-              project_name: String(payload.project_name || "").trim(),
-              version_type: String(payload.version_type || "小版本").trim(),
-              wiki: String(payload.wiki || "").trim(),
-              scripts: String(payload.scripts || "").trim(),
-              configs: String(payload.configs || "").trim(),
-            }),
-          },
-        );
-        if (!saved.ok) {
-          throw new Error(saved.body.message || `保存推送计划失败（HTTP ${saved.status}）`);
-        }
-        return await persistCard({
-          status: "succeeded",
-          result: {
-            id: releaseId,
-            name: versionName,
-            href: `/versions/${releaseId}`,
-            label: `查看版本 ${versionName || ""}`.trim(),
-          },
-          error_message: "",
-        });
-      }
-
-      throw new Error(`不支持的意图动作：${card.intent}`);
+      actionRecorder.emit({
+        agentId: `action:${card.intent}`,
+        durationMs,
+        kind: "action_execution",
+        title: `单步动作执行结束（${card.intent} → ${outcome.status}）`,
+        source: {
+          file: "frontend/client/agent-action-executor.ts",
+          fn: "executeSingleAction",
+        },
+        data: {
+          phase: "card_done",
+          cardId: card.id,
+          intent: card.intent,
+          status: outcome.status,
+          payload: outcome.payload ?? payload,
+          preview: outcome.preview,
+          result: outcome.result,
+          error_message: outcome.error_message,
+        },
+      });
+      const persisted = await persistCard({
+        status: outcome.status,
+        ...(outcome.title ? { title: outcome.title } : {}),
+        ...(outcome.payload ? { payload: outcome.payload } : {}),
+        ...(outcome.preview ? { preview: outcome.preview } : {}),
+        ...(outcome.result ? { result: outcome.result } : {}),
+        error_message: outcome.error_message,
+      });
+      actionRecorder.finish(
+        outcome.status === "failed" ? "failed" : "succeeded",
+        outcome.error_message || undefined,
+      );
+      return persisted;
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "动作执行失败";
+      actionRecorder.emit({
+        agentId: `action:${card.intent}`,
+        durationMs: Math.max(1, Date.now() - singleStarted),
+        kind: "action_execution",
+        title: `单步动作执行异常：${card.intent}`,
+        source: {
+          file: "frontend/client/agent-action-executor.ts",
+          fn: "executeSingleAction",
+        },
+        data: { phase: "card_error", cardId: card.id, intent: card.intent, error: message },
+      });
+      actionRecorder.finish("failed", message);
       return await persistCard({ status: "failed", error_message: message });
     }
   });

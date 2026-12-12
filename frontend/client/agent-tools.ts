@@ -1,110 +1,31 @@
 import path from "node:path";
 import type { ChatActionProposal, ChatAgentTool } from "./runtime/index.ts";
 import type { ClientState } from "./state.ts";
+import {
+  deriveRepositoryAlias,
+  deriveWorkspaceSlug,
+  fetchAllApiPages,
+  fetchRepositoryGroups,
+  findRepositoryGroup,
+  findRequirement,
+  resolveRequirementStrict,
+  resolveWorkspaceStrict,
+  validateRemoteUrl,
+  type ReleaseDto,
+  type RepositoryDto,
+  type RequirementDto,
+  type WorkspaceDto,
+} from "./agent-tool-helpers.ts";
+import { createTaskPlanTool } from "./agent-task-plan-tool.ts";
+import { createChatUpdateTools } from "./agent-update-tools.ts";
+import { createChatWorkflowTools, type WorkflowToolsOptions } from "./agent-workflow-tools.ts";
 
-type RequirementDto = {
-  id: string;
-  key: string;
-  title: string;
-  content_md?: string;
-  cancelled_at?: string | null;
-  acceptance_items?: Array<{ id?: string; content: string; checked_at?: string | null }>;
-  repositories?: Array<{ repository_id: string; branch: string; mode: string }>;
-};
-
-type RepositoryDto = {
-  id: string;
-  alias: string;
-  remote_url: string | null;
-  subpath?: string;
-  commit_compare_branch: string;
-  review_enabled?: boolean;
-  ai_summary_enabled?: boolean;
-};
-
-type WorkspaceDto = {
-  id: string;
-  slug: string;
-  description: string;
-  kind: string;
-  requirement_id: string | null;
-  archived_at: string | null;
-  repositories?: Array<{ repository_id: string; branch: string; from_ref?: string; mode: string }>;
-};
-
-type ReleaseDto = {
-  id: string;
-  name: string;
-  release_date: string | null;
-  notes_md?: string;
-  published_at?: string | null;
-  archived_at: string | null;
-  requirement_ids?: string[];
-};
-
-type PageDto<T> = { items: T[]; total: number; page: number; page_size: number };
-
-export async function fetchAllApiPages<T>(apiOrigin: string, route: string): Promise<T[]> {
-  const separator = route.includes("?") ? "&" : "?";
-  const firstRes = await fetch(`${apiOrigin}${route}${separator}page=1&page_size=100`);
-  if (!firstRes.ok) throw new Error(`请求 ${route} 失败（HTTP ${firstRes.status}）`);
-  const first = (await firstRes.json()) as PageDto<T>;
-  const items = [...(first.items ?? [])];
-  const size = first.page_size > 0 ? first.page_size : 100;
-  const pages = Math.ceil((first.total ?? items.length) / size);
-  for (let page = 2; page <= pages; page += 1) {
-    const res = await fetch(`${apiOrigin}${route}${separator}page=${page}&page_size=100`);
-    if (!res.ok) break;
-    const body = (await res.json()) as PageDto<T>;
-    items.push(...(body.items ?? []));
-  }
-  return items;
-}
-
-export function deriveWorkspaceSlug(key: string, used: string[]): string {
-  const base =
-    "requirement-" +
-    (key
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^[^a-z0-9]+/, "")
-      .replace(/\.{2,}/g, "-")
-      .replace(/^requirements?-/, "")
-      .slice(0, 64) || "workspace");
-  const taken = new Set(used);
-  if (!taken.has(base)) return base;
-  let index = 2;
-  while (taken.has(`${base}-${index}`) && index < 100) index += 1;
-  return `${base}-${index}`;
-}
-
-export function deriveRepositoryAlias(remoteUrl: string): string {
-  const trimmed = remoteUrl
-    .trim()
-    .replace(/\/+$/, "")
-    .replace(/\.git$/i, "");
-  const tail = trimmed.split(/[/:]/).filter(Boolean).at(-1) || "repo";
-  return tail.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "") || "repo";
-}
-
-export function validateRemoteUrl(remoteUrl: string): string {
-  const value = remoteUrl.trim();
-  if (!value) throw new Error("请提供远程仓库地址");
-  if (/^git@[A-Za-z0-9._-]+:[A-Za-z0-9._/-]+(?:\.git)?$/.test(value)) return value;
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error("远程仓库地址仅支持 HTTPS 或 SSH 格式");
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "ssh:") {
-    throw new Error("远程仓库地址仅支持 HTTPS 或 SSH 格式");
-  }
-  if (parsed.protocol === "https:" && (parsed.username || parsed.password)) {
-    throw new Error("请勿在远程仓库地址中携带密码或令牌");
-  }
-  return value;
-}
+export {
+  deriveRepositoryAlias,
+  deriveWorkspaceSlug,
+  fetchAllApiPages,
+  validateRemoteUrl,
+} from "./agent-tool-helpers.ts";
 
 export type ChatSystemPromptParts = {
   systemBase: string;
@@ -125,16 +46,17 @@ export function buildChatAgentSystemPromptParts(options: {
   const ruleLines = [
     "核心准则：",
     "1. 始终使用简洁、清晰的简体中文回复；编号、仓库别名、分支名、路径等技术标识保持原文。工具调用期间不要输出英文或「将继续查询」等过场文案，拿到真实结果后一次性给出完整答复。",
-    "2. 涉及查询或引用已有需求、仓库、Workspace、版本时，优先调用只读查询工具核实真实 ID 与状态，严禁凭空编造 UUID、仓库别名或版本号。按发布日期或版本号查询需求时，直接在 search_requirements 传入 release_date（如 2026-12-10）或 release_name（如 V1.9.24），禁止通过猜编号逐条穷举。",
-    "3. 识别到以下写操作意图时，必须调用对应的 propose_* 工具生成「确认动作卡片」，由用户在卡片中核对参数并点击「确认执行」：",
-    "   - 创建需求 → propose_create_requirement",
-    "   - 从需求或直接创建/生成 Workspace → propose_create_workspace",
-    "   - 需求排期 / 调整发布日期 → propose_schedule_requirement（会自动拉取真实版本号顺延预览）",
-    "   - 添加 / 登记仓库 → propose_create_repository",
-    "   - 删除 / 取消需求 → propose_delete_requirement（默认取消进归档中心可恢复；若用户明确要求彻底/永久删除或需求已取消，可设为 permanent）",
-    "   - 删除 / 移除 Workspace → propose_delete_workspace（有本机副本时默认仅移除本机副本并保留共享定义；未挂载时删除定义；禁止跳过确认）",
+    "2. 涉及查询或引用已有需求、仓库、Workspace、版本时，优先调用只读查询工具核实真实 ID 与状态，严禁凭空编造 UUID、仓库别名或版本号。按发布日期或版本号查询需求时，直接在 search_requirements 传入 release_date（如 2026-12-10）或 release_name（如 V1.9.24），禁止通过猜编号逐条穷举。涉及检查 Workspace 或需求的真实代码改动、未提交/未推送状态、或本地 Agent 会话历史时，直接调用 get_workspace_git_status / list_workspace_sessions。",
+    "3. 写操作编排准则（禁止跳过确认直接落库）：",
+    "   - 单步写操作：调用对应的 propose_* 工具生成轻量确认卡片：",
+    "     · 创建/更新/删除需求 → propose_create_requirement / propose_update_requirement / propose_delete_requirement（需求仅管理编号、标题、正文、验收项与排期，不包含仓库映射；删除默认取消进归档可恢复；明确要求彻底/永久删除时设为 permanent）",
+    "     · 创建/更新/删除 Workspace 或打开工具 → propose_create_workspace / propose_update_workspace / propose_delete_workspace / propose_open_workspace_tool（代码仓库统一由 Workspace 挂载；支持先用 list_repository_groups 查看业务模块分组模板，并在 repository_group 中一键带出该模块主要仓库；创建本地 Workspace 自动包含本机目录创建与仓库 worktree/checkout 挂载；删除有本机副本时默认仅移除本机副本）",
+    "     · 需求排期 / 更新/归档版本 / 发送群通知 → propose_schedule_requirement / propose_update_release / propose_archive_release / propose_send_notification（均自动拉取实时预览与风险校验）",
+    "     · 登记/更新仓库 / 管理业务模块分组 → propose_create_repository / propose_update_repository / propose_manage_repository_group",
+    '   - 多步复合写操作（用户一句内要求串联 2 个及以上写操作，如「创建需求并生成本地 Workspace」「创建需求并排期」「登记仓库再建需求与 Workspace」等）：必须一次性调用 propose_task_plan 编排为有序「任务执行计划」卡片，后续步骤通过 "$task:t1" 引用前置新建实体，由用户核对后一键顺序执行。',
     "4. 若用户的写操作指令缺少关键必填项（例如登记仓库缺少远程地址，或排期缺少目标日期），请简明列出缺少项向用户追问，不要编造占位地址或日期。",
-    "5. 若用户一句里要求先创建需求再基于该需求排期/建 Workspace，请先生成创建需求确认卡片，并在回复中说明确认创建后即可继续排期或生成 Workspace。",
+    "5. 严禁在回复正文中承诺未编排到确认卡片/任务计划里的「确认后我会自动继续生成/挂载」等行为。凡用户明确要求的后续步骤，应直接纳入 propose_task_plan；本地 Workspace 创建已内置仓库挂载，不要宣称需要额外手工挂载。",
+    "6. 涉及查询仓库源码实现、跨模块调用链或全链路业务流程时，调用 run_skill(skill_id='code-search', query=...)（自动支持 @workspace 与 @requirement 穿透到本机分支目录）；涉及版本分支审查或单个 Workspace/需求提测前自审（含验收项核对）时，调用 run_skill(skill_id='branch-review', ...)；切换新话题时禁止把上一轮无关仓库填入 repositories，同话题追问时先将指代词消解为完整自包含的 query。",
   ];
   const mentions = options.mentionsContext
     ? `本轮用户通过 @ 引用的上下文实体：\n${options.mentionsContext}`
@@ -142,7 +64,7 @@ export function buildChatAgentSystemPromptParts(options: {
   return {
     systemBase,
     rules: ruleLines.join("\n"),
-    ruleCount: 5,
+    ruleCount: 6,
     mentions,
   };
 }
@@ -158,74 +80,18 @@ export function buildChatAgentSystemPrompt(options: {
     .join("\n");
 }
 
-function findRequirement(rows: RequirementDto[], query: string): RequirementDto | undefined {
-  const needle = query.trim().toLowerCase();
-  return (
-    rows.find((item) => item.id.toLowerCase() === needle) ||
-    rows.find((item) => item.key.toLowerCase() === needle) ||
-    rows.find((item) => item.key.replace(/^#/, "").toLowerCase() === needle.replace(/^#/, "")) ||
-    rows.find((item) => item.title.toLowerCase().includes(needle))
-  );
-}
-
-function resolveRequirementStrict(rows: RequirementDto[], query: string): RequirementDto {
-  const needle = query.trim().toLowerCase();
-  if (!needle) throw new Error("请指定要删除的需求编号、标题或 ID");
-  const exact =
-    rows.find((item) => item.id.toLowerCase() === needle) ||
-    rows.find((item) => item.key.toLowerCase() === needle) ||
-    rows.find((item) => item.key.replace(/^#/, "").toLowerCase() === needle.replace(/^#/, ""));
-  if (exact) return exact;
-  const exactTitles = rows.filter((item) => item.title.trim().toLowerCase() === needle);
-  if (exactTitles.length === 1) return exactTitles[0];
-  const fuzzy = rows.filter(
-    (item) => item.title.toLowerCase().includes(needle) || item.key.toLowerCase().includes(needle),
-  );
-  if (fuzzy.length === 1) return fuzzy[0];
-  if (fuzzy.length > 1) {
-    const candidates = fuzzy
-      .slice(0, 5)
-      .map((item) => `${item.key}（${item.title}）`)
-      .join("、");
-    throw new Error(`匹配到多条需求，请指定准确的需求编号：${candidates}`);
-  }
-  throw new Error(`找不到需求「${query}」`);
-}
-
-function resolveWorkspaceStrict(rows: WorkspaceDto[], query: string): WorkspaceDto {
-  const needle = query.trim().toLowerCase();
-  if (!needle) throw new Error("请指定要删除的 Workspace 名称或 ID");
-  const normalized = needle.replace(/^cw-/, "");
-  const exact =
-    rows.find((item) => item.id.toLowerCase() === needle) ||
-    rows.find((item) => item.slug.toLowerCase() === needle) ||
-    rows.find((item) => item.slug.toLowerCase() === normalized);
-  if (exact) return exact;
-  const fuzzy = rows.filter((item) =>
-    `${item.slug} ${item.description}`.toLowerCase().includes(needle),
-  );
-  if (fuzzy.length === 1) return fuzzy[0];
-  if (fuzzy.length > 1) {
-    const candidates = fuzzy
-      .slice(0, 5)
-      .map((item) => item.slug)
-      .join("、");
-    throw new Error(`匹配到多个 Workspace，请指定准确的 Workspace 名称：${candidates}`);
-  }
-  throw new Error(`找不到 Workspace「${query}」`);
-}
-
 export function createChatAgentTools(
   apiOrigin: string,
   loadState: () => ClientState,
+  workflowOptions?: WorkflowToolsOptions,
 ): ChatAgentTool[] {
-  return [
+  const baseTools: ChatAgentTool[] = [
     {
       name: "search_requirements",
       label: "查询需求列表",
       category: "Requirements",
       description:
-        "查询系统中的需求列表与详情内容。支持按发布日期（release_date）、版本号（release_name / release_id）、关键词（keyword）或编号/ID 列表（ids）精确筛选，并可返回正文（content_md）、验收项、关联仓库与 Workspace。",
+        "查询系统中的需求列表与详情内容。支持按发布日期（release_date）、版本号（release_name / release_id）、关键词（keyword）或编号/ID 列表（ids）精确筛选，并可返回正文（content_md）、验收项与关联的 Workspace 及挂载仓库。",
       parameters: {
         type: "object",
         properties: {
@@ -346,12 +212,13 @@ export function createChatAgentTools(
             .filter((ws) => ws.requirement_id === req.id && !ws.archived_at)
             .map((ws) => ({
               slug: ws.slug,
+              description: ws.description,
               kind: state.mounts[ws.id] ? "local" : "virtual",
+              repositories: (ws.repositories ?? []).map((row) => ({
+                alias: repoMap.get(row.repository_id) || row.repository_id,
+                branch: row.branch,
+              })),
             }));
-          const repos = (req.repositories ?? []).map((row) => ({
-            alias: repoMap.get(row.repository_id) || row.repository_id,
-            branch: row.branch,
-          }));
           const contentMd = (req.content_md || "").trim();
           const acceptanceItems = (req.acceptance_items ?? [])
             .map((entry) => entry.content.trim())
@@ -367,7 +234,6 @@ export function createChatAgentTools(
                   acceptance_items: acceptanceItems,
                 }
               : {}),
-            ...(repos.length ? { repositories: repos } : {}),
             ...(linkedReleases.length ? { releases: linkedReleases } : {}),
             ...(linkedWorkspaces.length ? { workspaces: linkedWorkspaces } : {}),
           };
@@ -411,7 +277,7 @@ export function createChatAgentTools(
       name: "list_repositories",
       label: "查询仓库目录",
       category: "Repositories",
-      description: "查询已登记仓库及其远程地址、对比分支与当前电脑是否已克隆。",
+      description: "查询已登记仓库及其远程地址、基线分支与当前电脑是否已克隆。",
       parameters: {
         type: "object",
         properties: {
@@ -435,10 +301,55 @@ export function createChatAgentTools(
           subpath: repo.subpath || "",
           review_enabled: Boolean(repo.review_enabled),
           local_cloned: Boolean(state.repositoryPaths[repo.id]),
+          groups: (repo.groups ?? []).map((g) => ({
+            name: g.name,
+            is_primary: g.is_primary,
+          })),
         }));
         return {
           summary: `共查询到 ${filtered.length} 个已登记仓库`,
           data: { total: filtered.length, items },
+        };
+      },
+    },
+    {
+      name: "list_repository_groups",
+      label: "查询仓库分组模板",
+      category: "Repositories",
+      description:
+        "查询业务模块仓库分组模板（如 ERP价格模块、ERP基础数据 等）及其关联的主要/辅助仓库列表，用于新建 Workspace 时按模块模板快速选定仓库。",
+      parameters: {
+        type: "object",
+        properties: {
+          keyword: { type: "string", description: "可选，按分组名称或说明模糊过滤" },
+        },
+      },
+      execute: async (args) => {
+        const keyword = String(args.keyword || "")
+          .trim()
+          .toLowerCase();
+        const groups = await fetchRepositoryGroups(apiOrigin);
+        const filtered = groups.filter((group) =>
+          keyword ? `${group.name} ${group.description}`.toLowerCase().includes(keyword) : true,
+        );
+        return {
+          summary: `共查询到 ${filtered.length} 个仓库分组模板`,
+          data: {
+            total: filtered.length,
+            items: filtered.map((group) => ({
+              id: group.id,
+              name: group.name,
+              description: group.description,
+              primary_count: group.primary_count,
+              total_count: group.total_count,
+              members: group.members.map((member) => ({
+                repository_id: member.repository_id,
+                alias: member.alias,
+                is_primary: member.is_primary,
+                commit_compare_branch: member.commit_compare_branch,
+              })),
+            })),
+          },
         };
       },
     },
@@ -540,11 +451,10 @@ export function createChatAgentTools(
             archived: Boolean(rel.archived_at),
             active_requirement_count: active.length,
             ...(cancelled.length ? { cancelled_requirement_count: cancelled.length } : {}),
-            requirements: linked.map((item) => ({
+            requirements: active.map((item) => ({
               id: item.id,
               key: item.key,
               title: item.title,
-              ...(item.cancelled_at ? { cancelled: true } : {}),
             })),
           };
         });
@@ -561,7 +471,7 @@ export function createChatAgentTools(
       label: "整理创建需求提案",
       category: "Intent · Requirement",
       description:
-        "生成「创建需求」确认卡片（不会立即写入数据库，等待用户确认）。支持填写编号、标题、Markdown 正文、验收项与仓库映射。",
+        "生成「创建需求」确认卡片（不会立即写入数据库，等待用户确认）。支持填写编号、标题、Markdown 正文与验收项（代码仓库通过关联 Workspace 挂载）。",
       parameters: {
         type: "object",
         properties: {
@@ -576,19 +486,6 @@ export function createChatAgentTools(
             type: "array",
             items: { type: "string" },
             description: "可选，验收项文本列表",
-          },
-          repositories: {
-            type: "array",
-            description: "可选，关联仓库与分支列表",
-            items: {
-              type: "object",
-              properties: {
-                alias: { type: "string", description: "已登记仓库的别名" },
-                branch: { type: "string", description: "目标分支名称" },
-                mode: { type: "string", enum: ["worktree", "checkout"] },
-              },
-              required: ["alias", "branch"],
-            },
           },
         },
         required: ["title"],
@@ -613,34 +510,6 @@ export function createChatAgentTools(
         const acceptanceItems = Array.isArray(args.acceptance_items)
           ? args.acceptance_items.map((item) => String(item).trim()).filter(Boolean)
           : [];
-        const rawRepos = Array.isArray(args.repositories)
-          ? (args.repositories as Array<{ alias?: string; branch?: string; mode?: string }>)
-          : [];
-
-        const catalog = await fetchAllApiPages<RepositoryDto>(apiOrigin, "/api/repositories");
-        const resolvedRepos: Array<{
-          repository_id: string;
-          alias: string;
-          branch: string;
-          mode: "worktree" | "checkout";
-        }> = [];
-        for (const entry of rawRepos) {
-          const alias = String(entry.alias || "").trim();
-          const match = catalog.find(
-            (repo) => repo.alias.toLowerCase() === alias.toLowerCase() || repo.id === alias,
-          );
-          if (!match) {
-            throw new Error(
-              `仓库「${alias}」尚未登记，可用仓库：${catalog.map((r) => r.alias).join("、") || "无"}`,
-            );
-          }
-          resolvedRepos.push({
-            repository_id: match.id,
-            alias: match.alias,
-            branch: String(entry.branch || "main").trim() || "main",
-            mode: entry.mode === "checkout" ? "checkout" : "worktree",
-          });
-        }
 
         const proposal: ChatActionProposal = {
           intent: "create_requirement",
@@ -650,11 +519,9 @@ export function createChatAgentTools(
             title,
             content_md: contentMd,
             acceptance_items: acceptanceItems,
-            repositories: resolvedRepos,
           },
           preview: {
             acceptance_count: acceptanceItems.length,
-            repository_aliases: resolvedRepos.map((item) => item.alias),
           },
         };
         return {
@@ -669,7 +536,7 @@ export function createChatAgentTools(
       label: "整理生成 Workspace 提案",
       category: "Intent · Workspace",
       description:
-        "生成「创建 / 生成 Workspace」确认卡片（不会立即写入或操作本机目录）。可基于已有需求自动带出默认名称、描述和仓库映射。",
+        "生成「创建 / 生成 Workspace」确认卡片（不会立即写入或操作本机目录）。可基于已有需求自动带出默认名称和描述，并支持直接指定 repositories 或按仓库分组模板 repository_group 一键带出主要仓库。",
       parameters: {
         type: "object",
         properties: {
@@ -687,9 +554,23 @@ export function createChatAgentTools(
             enum: ["local", "virtual"],
             description: "创建类型：local（在本机创建目录并挂载）或 virtual（仅虚拟登记）",
           },
+          repository_group: {
+            type: "string",
+            description:
+              "可选，仓库分组模板名称或 ID（如 ERP价格模块）；未显式传 repositories 时自动带出该分组的主要仓库",
+          },
+          include_secondary_repos: {
+            type: "boolean",
+            description:
+              "与 repository_group 搭配使用，是否同时包含辅助仓库，默认 false（仅主要仓库）",
+          },
+          default_branch: {
+            type: "string",
+            description: "与 repository_group 搭配使用，给模板仓库统一设置的默认目标分支名",
+          },
           repositories: {
             type: "array",
-            description: "可选，挂载仓库配置；关联需求且省略时自动带出需求映射仓库",
+            description: "可选，显式挂载仓库配置列表",
             items: {
               type: "object",
               properties: {
@@ -709,16 +590,21 @@ export function createChatAgentTools(
       },
       execute: async (args) => {
         const state = loadState();
-        const [requirements, workspaces, catalog] = await Promise.all([
+        const [requirements, workspaces, catalog, groups] = await Promise.all([
           fetchAllApiPages<RequirementDto>(apiOrigin, "/api/requirements"),
           fetchAllApiPages<WorkspaceDto>(apiOrigin, "/api/workspaces?include_archived=true"),
           fetchAllApiPages<RepositoryDto>(apiOrigin, "/api/repositories"),
+          fetchRepositoryGroups(apiOrigin),
         ]);
         const reqQuery = String(args.requirement_key_or_id || "").trim();
         let linkedReq: RequirementDto | undefined;
         if (reqQuery) {
           linkedReq = findRequirement(requirements, reqQuery);
-          if (!linkedReq) throw new Error(`找不到需求「${reqQuery}」`);
+          if (!linkedReq) {
+            throw new Error(
+              `找不到需求「${reqQuery}」。若该需求尚未创建且需要一并创建并生成 Workspace，请改用 propose_task_plan 编排多步任务并通过 "$task:t1" 引用。`,
+            );
+          }
         }
 
         const usedSlugs = workspaces.map((item) => item.slug);
@@ -776,17 +662,29 @@ export function createChatAgentTools(
               subpath: String(entry.subpath || match.subpath || "").trim(),
             });
           }
-        } else if (linkedReq?.repositories?.length) {
-          for (const mapping of linkedReq.repositories) {
-            const match = catalog.find((repo) => repo.id === mapping.repository_id);
-            if (!match) continue;
+        } else if (String(args.repository_group || "").trim()) {
+          const groupQuery = String(args.repository_group || "").trim();
+          const group = findRepositoryGroup(groups, groupQuery);
+          if (!group) {
+            throw new Error(
+              `找不到仓库分组模板「${groupQuery}」，可用分组：${groups.map((g) => g.name).join("、") || "无"}`,
+            );
+          }
+          const includeSecondary = Boolean(args.include_secondary_repos);
+          const selectedMembers = includeSecondary
+            ? group.members
+            : group.members.filter((m) => m.is_primary).length > 0
+              ? group.members.filter((m) => m.is_primary)
+              : group.members;
+          const defaultBranch = String(args.default_branch || "").trim();
+          for (const member of selectedMembers) {
             resolvedRepos.push({
-              repository_id: match.id,
-              alias: match.alias,
-              branch: mapping.branch || "",
-              from_ref: match.commit_compare_branch || "",
-              mode: mapping.mode === "checkout" ? "checkout" : "worktree",
-              subpath: match.subpath || "",
+              repository_id: member.repository_id,
+              alias: member.alias,
+              branch: defaultBranch,
+              from_ref: member.commit_compare_branch || "",
+              mode: "worktree",
+              subpath: member.subpath || "",
             });
           }
         }
@@ -899,7 +797,7 @@ export function createChatAgentTools(
           alias: { type: "string", description: "可选，仓库别名，默认从 URL 自动提取" },
           commit_compare_branch: {
             type: "string",
-            description: "可选，Commit 对比分支，默认 production",
+            description: "可选，基线分支，默认 production",
           },
           subpath: { type: "string", description: "可选，默认子目录" },
           review_enabled: { type: "boolean", description: "是否参与版本审查，默认 true" },
@@ -978,7 +876,7 @@ export function createChatAgentTools(
           fetchAllApiPages<ReleaseDto>(apiOrigin, "/api/releases?include_archived=true"),
           fetchAllApiPages<WorkspaceDto>(apiOrigin, "/api/workspaces?include_archived=true"),
         ]);
-        const target = resolveRequirementStrict(requirements, reqQuery);
+        const target = resolveRequirementStrict(requirements, reqQuery, "删除");
         const linkedReleases = releases.filter((rel) =>
           (rel.requirement_ids ?? []).includes(target.id),
         );
@@ -1057,7 +955,7 @@ export function createChatAgentTools(
           fetchAllApiPages<ReleaseDto>(apiOrigin, "/api/releases?include_archived=true"),
           fetchAllApiPages<RepositoryDto>(apiOrigin, "/api/repositories"),
         ]);
-        const target = resolveWorkspaceStrict(workspaces, wsQuery);
+        const target = resolveWorkspaceStrict(workspaces, wsQuery, "删除");
         if (!target.requirement_id && target.archived_at) {
           throw new Error(`Workspace「${target.slug}」已归档，请先在归档中心恢复后再执行删除操作`);
         }
@@ -1118,5 +1016,9 @@ export function createChatAgentTools(
         };
       },
     },
+    ...createChatUpdateTools(apiOrigin, loadState),
+    ...createChatWorkflowTools(apiOrigin, loadState, workflowOptions),
   ];
+
+  return [...baseTools, createTaskPlanTool(apiOrigin, loadState, baseTools)];
 }

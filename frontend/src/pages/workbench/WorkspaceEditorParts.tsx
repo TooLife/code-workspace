@@ -1,5 +1,7 @@
+import { FolderKanban, X } from "lucide-react";
 import type { ReactNode } from "react";
-import type { Repository } from "../../api/types.ts";
+import { useRepositoryGroups } from "../../api/hooks.ts";
+import type { Repository, RepositoryGroup } from "../../api/types.ts";
 import { RegisterRepositoryButton } from "../repositories/RegisterRepositoryDialog.tsx";
 
 export type WorkspacePreviewDraft = {
@@ -98,7 +100,7 @@ export function WorkspaceSelectionPreview({
                 disabled={pending}
                 onClick={() => onRemove(draft.repositoryId)}
               >
-                ×
+                <X size={14} />
               </button>
             </div>
           );
@@ -120,6 +122,7 @@ export function WorkspaceRepositoryPicker({
   onSearch,
   onActive,
   onSelect,
+  onSelectMany,
   headingAction,
 }: {
   repositories: Repository[];
@@ -132,10 +135,33 @@ export function WorkspaceRepositoryPicker({
   onSearch: (value: string) => void;
   onActive: (id: string) => void;
   onSelect: (repo: Repository, checked: boolean) => void;
+  onSelectMany?: (repos: Repository[]) => void;
   headingAction?: ReactNode;
 }) {
+  const groups = useRepositoryGroups();
+  const groupItems = (groups.data?.items ?? []).filter((item) => item.members.length > 0);
   const selected = new Set(selectedIds);
   const mounted = new Set(mountedIds);
+  const repoById = new Map(repositories.map((repo) => [repo.id, repo]));
+
+  function applyGroupTemplate(group: RepositoryGroup, includeAll = false) {
+    const primary = group.members.filter((item) => item.is_primary);
+    const chosen = includeAll || !primary.length ? group.members : primary;
+    const toAdd = chosen
+      .map((member) => repoById.get(member.repository_id))
+      .filter((repo): repo is Repository => repo != null && !selected.has(repo.id));
+    if (!toAdd.length) {
+      const firstId = chosen[0]?.repository_id;
+      if (firstId && selected.has(firstId)) onActive(firstId);
+      return;
+    }
+    if (onSelectMany) {
+      onSelectMany(toAdd);
+    } else {
+      for (const repo of toAdd) onSelect(repo, true);
+    }
+  }
+
   return (
     <aside className="we-picker">
       <div className="we-picker-heading">
@@ -152,6 +178,36 @@ export function WorkspaceRepositoryPicker({
         value={search}
         onChange={(event) => onSearch(event.target.value)}
       />
+      {groupItems.length ? (
+        <div className="we-template-strip" aria-label="按模块模板快捷选入">
+          <div className="we-template-label">
+            <FolderKanban size={12} />
+            <span>按模块模板一键选入</span>
+          </div>
+          <div className="we-template-chips">
+            {groupItems.map((group) => {
+              const targetMembers =
+                group.primary_count > 0 ? group.members.filter((m) => m.is_primary) : group.members;
+              const allApplied =
+                targetMembers.length > 0 &&
+                targetMembers.every((m) => selected.has(m.repository_id));
+              return (
+                <button
+                  type="button"
+                  key={group.id}
+                  className={"we-template-chip" + (allApplied ? " is-applied" : "")}
+                  disabled={busy}
+                  title={`${group.name}：${targetMembers.map((m) => m.alias).join("、")}`}
+                  onClick={() => applyGroupTemplate(group, false)}
+                >
+                  <span>{group.name}</span>
+                  <small>{targetMembers.length}</small>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
       <div className="we-repo-list">
         {repositories
           .filter((repo) => repo.alias.toLowerCase().includes(search.toLowerCase()))
@@ -172,11 +228,12 @@ export function WorkspaceRepositoryPicker({
                 />
                 <button
                   type="button"
+                  className="we-repo-item"
                   disabled={busy}
                   onClick={() => (checked ? onActive(repo.id) : onSelect(repo, true))}
                 >
                   <strong>{repo.alias}</strong>
-                  <small>
+                  <small className={isMounted ? "is-mounted" : undefined}>
                     {isMounted ? "已挂载" : repo.remote_url ? "可从远程拉取" : "未配置本地来源"}
                   </small>
                 </button>

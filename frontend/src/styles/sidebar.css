@@ -153,6 +153,14 @@
   color: var(--color-sidebar-muted);
   font-variant-numeric: tabular-nums;
 }
+.sidebar-draft-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--color-chat-step-dot);
+  flex-shrink: 0;
+}
 .app-sidebar.collapsed .sidebar-primary-actions,
 .app-sidebar.collapsed .sidebar-nav,
 .app-sidebar.collapsed .sidebar-footer {

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerAgentRoutes } from "./agent-routes.ts";
+import { registerAgentRunRoutes } from "./agent-run-routes.ts";
 import { registerLocalRoutes } from "./local-routes.ts";
 import { registerApiProxy } from "./proxy.ts";
 import { registerSkillRoutes } from "./skills/skill-routes.ts";
@@ -23,6 +24,7 @@ export async function buildClient(options?: {
   });
   registerLocalRoutes(app, options?.home, apiOrigin);
   registerSkillRoutes(app, options?.home);
+  registerAgentRunRoutes(app, options?.home);
   registerAgentRoutes(app, options?.home, apiOrigin);
   registerApiProxy(app, apiOrigin);
   const staticDir = options?.staticDir || path.join(frontendRoot, "dist");
