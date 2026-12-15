@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, apiFetch } from "./client.ts";
+import { ApiClientError, apiFetch, readSseStream } from "./client.ts";
 
 export type AgentXRayRunKind = "chat" | "skill" | "action" | "legacy_trace";
 export type AgentXRayRunStatus = "running" | "succeeded" | "failed" | "cancelled";
@@ -16,6 +16,9 @@ export type AgentXRayEventKind =
   | "subagent_lifecycle"
   | "evidence_ledger"
   | "action_execution"
+  | "graph_checkpoint"
+  | "reflection_eval"
+  | "memory_event"
   | "run_end";
 
 export type AgentXRaySource = {
@@ -47,6 +50,9 @@ export type AgentXRayRunStats = {
   subAgents: number;
   promptTokens: number;
   completionTokens: number;
+  checkpoints?: number;
+  reflections?: number;
+  memoryOps?: number;
 };
 
 export type AgentXRayRunSummary = {
@@ -79,6 +85,33 @@ export type AgentXRayRunsResponse = {
   items: AgentXRayRunSummary[];
   maxRuns: number;
 };
+
+export type GraphThreadSummary = {
+  threadId: string;
+  graphId: string;
+  status: "running" | "interrupted" | "completed" | "failed";
+  latestCheckpointId: string;
+  checkpointCount: number;
+  lastNodeId: string;
+  nextNode: string;
+  updatedAt: string;
+  error?: string;
+};
+
+export type AgentCheckpointsResponse = {
+  items: GraphThreadSummary[];
+  maxThreads: number;
+};
+
+export function useAgentCheckpoints(options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: ["agent-xray-checkpoints"],
+    queryFn: () => apiFetch<AgentCheckpointsResponse>("/local/agent/checkpoints"),
+    enabled: options?.enabled ?? true,
+    staleTime: 5_000,
+    retry: false,
+  });
+}
 
 export function agentXRayRawUrl(runId: string, download = true): string {
   return (
@@ -159,24 +192,7 @@ export async function streamAgentXRayRun(
   }
   if (!response.body) return;
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-
-  function dispatch(rawBlock: string) {
-    let eventName = "message";
-    const dataLines: string[] = [];
-    for (const line of rawBlock.split("\n")) {
-      if (line.startsWith("event:")) eventName = line.slice(6).trim();
-      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-    }
-    if (!dataLines.length) return;
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
-    } catch {
-      return;
-    }
+  await readSseStream(response.body, (eventName, parsed) => {
     if (eventName === "xray_meta" && parsed.run) {
       handlers.onMeta?.(parsed.run as AgentXRayRunSummary);
     } else if (eventName === "xray_event" && parsed.event) {
@@ -184,19 +200,5 @@ export async function streamAgentXRayRun(
     } else if (eventName === "xray_done" && parsed.run) {
       handlers.onDone?.(parsed.run as AgentXRayRunSummary);
     }
-  }
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let sep = buffer.indexOf("\n\n");
-    while (sep >= 0) {
-      dispatch(buffer.slice(0, sep));
-      buffer = buffer.slice(sep + 2);
-      sep = buffer.indexOf("\n\n");
-    }
-  }
-  buffer += decoder.decode();
-  if (buffer.trim()) dispatch(buffer.trim());
+  });
 }

@@ -89,3 +89,44 @@ async def test_repository_groups_many_to_many_and_primary_flags(client) -> None:
     still_exists = await client.get(f"/api/repositories/{price_id}")
     assert still_exists.status_code == 200
     assert still_exists.json()["groups"] == []
+
+
+@pytest.mark.asyncio
+async def test_repository_group_preserves_zero_sort_order(client) -> None:
+    repo_a = await client.post(
+        "/api/repositories",
+        json={"alias": "repo-sort-a", "remote_url": "https://example.test/sort-a.git"},
+    )
+    repo_b = await client.post(
+        "/api/repositories",
+        json={"alias": "repo-sort-b", "remote_url": "https://example.test/sort-b.git"},
+    )
+    assert repo_a.status_code == 201
+    assert repo_b.status_code == 201
+    id_a = repo_a.json()["id"]
+    id_b = repo_b.json()["id"]
+
+    created = await client.post(
+        "/api/repository-groups",
+        json={
+            "name": "排序回归分组",
+            "sort_order": 5,
+            "members": [
+                {"repository_id": id_a, "is_primary": False, "sort_order": 2},
+                {"repository_id": id_b, "is_primary": False, "sort_order": 0},
+            ],
+        },
+    )
+    assert created.status_code == 201
+    group = created.json()
+    assert group["sort_order"] == 5
+    by_id = {m["repository_id"]: m["sort_order"] for m in group["members"]}
+    assert by_id[id_b] == 0
+    assert by_id[id_a] == 2
+
+    patched = await client.patch(
+        f"/api/repository-groups/{group['id']}",
+        json={"sort_order": 0},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["sort_order"] == 0

@@ -42,11 +42,15 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
 
   const builtIns = loadSkillRegistry();
   assert.deepEqual([...builtIns.keys()].sort(), [
-    "branch-review",
+    "check",
     "code-search",
-    "push-plan",
+    "conflict-check",
+    "hunt",
+    "impact-analysis",
     "repo-summary",
+    "requirement-draft",
     "staging-review",
+    "think",
   ]);
   for (const doc of builtIns.values()) {
     assert.ok(doc.promptTokens > 20, `${doc.manifest.id} promptTokens 应大于 20`);
@@ -79,115 +83,21 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
   }
 });
 
-test("GET /local/skills 返回 5 个内置 Skill，且通过 /push-plan 显式直调生成保存推送计划确认卡片并可确认落库", async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-skill-push-"));
-  let savedCard: Record<string, unknown> | null = null;
-  const savedPushPlanBodies: Array<Record<string, unknown>> = [];
-
-  const backend = await startHttpServer((req, body, res) => {
+test("GET /local/skills 返回 9 个内置 Skill，并支持通过 /local/skills/:id/enabled 启停控制与 /local/agent/tools 工具目录启停", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-skill-catalog-"));
+  const backend = await startHttpServer((req, _body, res) => {
     const url = req.url || "";
     const json = (status: number, data: unknown) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(data));
     };
-    if (req.method === "GET" && url.startsWith("/api/releases/rel-1/push-plan")) {
-      return json(200, {
-        version_name: "V1.9.24",
-        release_date: "2026-12-10",
-        project_name: "供端商品",
-        version_type: "小版本",
-        wiki: "",
-        scripts: "",
-        configs: "",
-        requirements: [{ key: "#34416", title: "商品映射优化" }],
-        repositories: [{ alias: "supply-goods-ms", branches: ["feature/34416"] }],
-      });
+    if (req.method === "GET" && url === "/api/chats/s-dis") {
+      return json(200, { id: "s-dis", title: "停用测试", messages: [] });
     }
-    if (req.method === "PUT" && url === "/api/releases/rel-1/push-plan") {
-      const parsed = JSON.parse(body) as Record<string, unknown>;
-      savedPushPlanBodies.push(parsed);
-      return json(200, { version_name: "V1.9.24", ...parsed });
-    }
-    if (req.method === "GET" && url.startsWith("/api/releases")) {
-      return json(200, {
-        items: [{ id: "rel-1", name: "V1.9.24", release_date: "2026-12-10", archived_at: null }],
-        total: 1,
-        page: 1,
-        page_size: 100,
-      });
-    }
-    if (req.method === "GET" && url.startsWith("/api/requirements")) {
-      return json(200, {
-        items: [
-          {
-            id: "req-1",
-            key: "#34416",
-            title: "商品映射优化",
-            content_md:
-              "文档：https://wiki.example.com/34416\nSQL: ALTER TABLE t_map ADD COLUMN remark VARCHAR(64);",
-          },
-        ],
-        total: 1,
-        page: 1,
-        page_size: 100,
-      });
-    }
-    if (req.method === "GET" && url === "/api/chats/s-pp") {
-      return json(200, { id: "s-pp", title: "新对话", messages: [] });
-    }
-    if (req.method === "PATCH" && url === "/api/chats/s-pp") {
-      return json(200, { id: "s-pp", title: "/push-plan V1.9.24" });
-    }
-    if (req.method === "POST" && url === "/api/chats/s-pp/messages") {
-      const parsed = JSON.parse(body) as {
-        role: string;
-        action_cards?: Array<Record<string, unknown>>;
-      };
-      if (parsed.role === "assistant" && parsed.action_cards?.[0]) {
-        savedCard = {
-          id: "card-pp-1",
-          session_id: "s-pp",
-          message_id: "m-pp-2",
-          status: "pending",
-          result: {},
-          error_message: "",
-          ...parsed.action_cards[0],
-        };
-      }
-      return json(201, {
-        id: parsed.role === "user" ? "m-pp-1" : "m-pp-2",
-        ...parsed,
-        action_cards: savedCard ? [savedCard] : [],
-      });
-    }
-    if (req.method === "GET" && url === "/api/chats/actions/card-pp-1") {
-      return json(200, savedCard);
-    }
-    if (req.method === "PATCH" && url === "/api/chats/actions/card-pp-1") {
-      savedCard = { ...(savedCard || {}), ...(JSON.parse(body) as Record<string, unknown>) };
-      return json(200, savedCard);
+    if (req.method === "POST" && url === "/api/chats/s-dis/messages") {
+      return json(201, { id: "m-1", role: "assistant", content_md: "", status: "error" });
     }
     return json(200, { items: [], total: 0, page: 1, page_size: 100 });
-  });
-
-  const llm = await startHttpServer((_req, _body, res) => {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify({
-                wiki: "https://wiki.example.com/34416",
-                scripts: "ALTER TABLE t_map ADD COLUMN remark VARCHAR(64);",
-                configs: "goods.map.enabled=true",
-              }),
-            },
-          },
-        ],
-        usage: { prompt_tokens: 420, completion_tokens: 85 },
-      }),
-    );
   });
 
   writeState(
@@ -197,7 +107,7 @@ test("GET /local/skills 返回 5 个内置 Skill，且通过 /push-plan 显式�
       tools: {},
       repositoryPaths: {},
       mounts: {},
-      ai: { baseUrl: llm.origin, model: "glm-5.3-flash", apiKey: "sk-test" },
+      ai: { baseUrl: "https://llm.example.test", model: "glm-5.3-flash", apiKey: "sk-test" },
     },
     home,
   );
@@ -207,7 +117,20 @@ test("GET /local/skills 返回 5 个内置 Skill，且通过 /push-plan 显式�
     const listRes = await fetch(`${address}/local/skills`);
     assert.equal(listRes.status, 200);
     const listBody = (await listRes.json()) as { items: Array<{ id: string }> };
-    assert.equal(listBody.items.length, 5);
+    assert.deepEqual(
+      listBody.items.map((item) => item.id),
+      [
+        "check",
+        "code-search",
+        "conflict-check",
+        "hunt",
+        "impact-analysis",
+        "repo-summary",
+        "requirement-draft",
+        "staging-review",
+        "think",
+      ],
+    );
 
     const detailRes = await fetch(`${address}/local/skills/staging-review`);
     assert.equal(detailRes.status, 200);
@@ -216,36 +139,69 @@ test("GET /local/skills 返回 5 个内置 Skill，且通过 /push-plan 显式�
     assert.equal(detail.longRunning, true);
     assert.match(detail.prompt, /compare_staging/);
 
-    const turnRes = await fetch(`${address}/local/agent/sessions/s-pp/turns`, {
+    // 停用 staging-review 后，活跃目录移除且显式直调返回明确提示
+    const disableSkill = await fetch(`${address}/local/skills/staging-review/enabled`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(disableSkill.status, 200);
+    const activeAfterDisable = (await (await fetch(`${address}/local/skills`)).json()) as {
+      items: Array<{ id: string }>;
+    };
+    assert.equal(
+      activeAfterDisable.items.some((item) => item.id === "staging-review"),
+      false,
+    );
+    const blockedTurn = await fetch(`${address}/local/agent/sessions/s-dis/turns`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        content: "/push-plan @V1.9.24",
-        mentions: [{ type: "release", id: "rel-1", label: "V1.9.24" }],
-        skill: { id: "push-plan" },
-      }),
+      body: JSON.stringify({ content: "/staging-review", skill: { id: "staging-review" } }),
     });
-    assert.equal(turnRes.status, 200);
-    const sse = await turnRes.text();
-    assert.match(sse, /event: skill_job/);
-    assert.match(sse, /event: action_card/);
-    assert.match(sse, /save_push_plan/);
-    assert.match(sse, /https:\/\/wiki\.example\.com\/34416/);
+    assert.match(await blockedTurn.text(), /已在设置中停用/);
 
-    const execRes = await fetch(`${address}/local/agent/actions/card-pp-1/execute`, {
+    // Agent Tools 全量目录包含全部主对话工具 + 隔离代码工具，且启停即时反映在 context-meta
+    const toolsRes = await fetch(`${address}/local/agent/tools`);
+    assert.equal(toolsRes.status, 200);
+    const toolsData = (await toolsRes.json()) as {
+      items: Array<{ name: string; scope: string; enabled: boolean }>;
+      summary: { chatTools: number; skillTools: number };
+    };
+    assert.equal(toolsData.summary.chatTools, 29);
+    assert.ok(toolsData.summary.skillTools >= 8);
+    assert.ok(toolsData.items.some((t) => t.name === "search_requirements" && t.scope === "chat"));
+    assert.ok(toolsData.items.some((t) => t.name === "search_code" && t.scope === "skill"));
+
+    const disableTool = await fetch(`${address}/local/agent/tools/search_requirements/enabled`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(disableTool.status, 200);
+    const metaAfterDisable = (await (
+      await fetch(`${address}/local/agent/context-meta`)
+    ).json()) as {
+      tools: { count: number; items: Array<{ name: string }> };
+    };
+    assert.equal(metaAfterDisable.tools.count, 28);
+    assert.equal(
+      metaAfterDisable.tools.items.some((t) => t.name === "search_requirements"),
+      false,
+    );
+
+    const resetRes = await fetch(`${address}/local/agent/tools/reset`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: "{}",
     });
-    assert.equal(execRes.status, 200);
-    const executed = (await execRes.json()) as { status: string };
-    assert.equal(executed.status, "succeeded");
-    assert.equal(savedPushPlanBodies[0]?.wiki, "https://wiki.example.com/34416");
-    assert.equal(savedPushPlanBodies[0]?.configs, "goods.map.enabled=true");
+    assert.equal(resetRes.status, 200);
+    const metaAfterReset = (await (await fetch(`${address}/local/agent/context-meta`)).json()) as {
+      tools: { count: number };
+    };
+    assert.equal(metaAfterReset.tools.count, 29);
   } finally {
     await app.close();
     await backend.close();
-    await llm.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

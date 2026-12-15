@@ -55,6 +55,38 @@ class RepositoryGroupService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
+    async def _get_group_row(self, group_id: uuid.UUID) -> RepositoryGroupModel:
+        group = await self.session.get(RepositoryGroupModel, group_id)
+        if group is None:
+            raise NotFoundError("仓库分组不存在")
+        return group
+
+    async def _resolve_unique_name(
+        self, raw_name: str, *, exclude_id: uuid.UUID | None = None
+    ) -> str:
+        name = raw_name.strip()
+        if not name:
+            raise AppError("分组名称不能为空")
+        stmt = select(RepositoryGroupModel).where(RepositoryGroupModel.name == name)
+        if exclude_id is not None:
+            stmt = stmt.where(RepositoryGroupModel.id != exclude_id)
+        if await self.session.scalar(stmt) is not None:
+            raise ConflictError("仓库分组名称已存在", code="REPOSITORY_GROUP_NAME_TAKEN")
+        return name
+
+    def _add_members(
+        self, group_id: uuid.UUID, members: list[RepositoryGroupMemberInput]
+    ) -> None:
+        for index, member in enumerate(members):
+            self.session.add(
+                RepositoryGroupMemberModel(
+                    group_id=group_id,
+                    repository_id=member.repository_id,
+                    is_primary=member.is_primary,
+                    sort_order=member.sort_order if member.sort_order is not None else index,
+                )
+            )
+
     async def list_groups(self) -> list[RepositoryGroupResponse]:
         groups = list(
             (
@@ -67,30 +99,20 @@ class RepositoryGroupService:
         )
         if not groups:
             return []
-        group_ids = [group.id for group in groups]
-        members_by_group = await self._load_members(group_ids)
+        members_by_group = await self._load_members([group.id for group in groups])
         return [
             self._to_response(group, members_by_group.get(group.id, [])) for group in groups
         ]
 
     async def get_group(self, group_id: uuid.UUID) -> RepositoryGroupResponse:
-        group = await self.session.get(RepositoryGroupModel, group_id)
-        if group is None:
-            raise NotFoundError("仓库分组不存在")
+        group = await self._get_group_row(group_id)
         members_by_group = await self._load_members([group.id])
         return self._to_response(group, members_by_group.get(group.id, []))
 
     async def create_group(
         self, body: CreateRepositoryGroupRequest
     ) -> RepositoryGroupResponse:
-        name = body.name.strip()
-        if not name:
-            raise AppError("分组名称不能为空")
-        existing = await self.session.scalar(
-            select(RepositoryGroupModel).where(RepositoryGroupModel.name == name)
-        )
-        if existing is not None:
-            raise ConflictError("仓库分组名称已存在", code="REPOSITORY_GROUP_NAME_TAKEN")
+        name = await self._resolve_unique_name(body.name)
         validated_members = await self._validate_members(body.members)
         group = RepositoryGroupModel(
             name=name,
@@ -99,38 +121,16 @@ class RepositoryGroupService:
         )
         self.session.add(group)
         await self.session.flush()
-        for index, member in enumerate(validated_members):
-            self.session.add(
-                RepositoryGroupMemberModel(
-                    group_id=group.id,
-                    repository_id=member.repository_id,
-                    is_primary=member.is_primary,
-                    sort_order=member.sort_order if member.sort_order else index,
-                )
-            )
+        self._add_members(group.id, validated_members)
         await self.session.commit()
         return await self.get_group(group.id)
 
     async def update_group(
         self, group_id: uuid.UUID, body: UpdateRepositoryGroupRequest
     ) -> RepositoryGroupResponse:
-        group = await self.session.get(RepositoryGroupModel, group_id)
-        if group is None:
-            raise NotFoundError("仓库分组不存在")
+        group = await self._get_group_row(group_id)
         if body.name is not None:
-            name = body.name.strip()
-            if not name:
-                raise AppError("分组名称不能为空")
-            if name != group.name:
-                existing = await self.session.scalar(
-                    select(RepositoryGroupModel).where(
-                        RepositoryGroupModel.name == name,
-                        RepositoryGroupModel.id != group.id,
-                    )
-                )
-                if existing is not None:
-                    raise ConflictError("仓库分组名称已存在", code="REPOSITORY_GROUP_NAME_TAKEN")
-                group.name = name
+            group.name = await self._resolve_unique_name(body.name, exclude_id=group.id)
         if body.description is not None:
             group.description = body.description.strip()
         if body.sort_order is not None:
@@ -143,23 +143,13 @@ class RepositoryGroupService:
                 )
             )
             await self.session.flush()
-            for index, member in enumerate(validated_members):
-                self.session.add(
-                    RepositoryGroupMemberModel(
-                        group_id=group.id,
-                        repository_id=member.repository_id,
-                        is_primary=member.is_primary,
-                        sort_order=member.sort_order if member.sort_order else index,
-                    )
-                )
+            self._add_members(group.id, validated_members)
         group.updated_at = utcnow()
         await self.session.commit()
         return await self.get_group(group.id)
 
     async def delete_group(self, group_id: uuid.UUID) -> None:
-        group = await self.session.get(RepositoryGroupModel, group_id)
-        if group is None:
-            raise NotFoundError("仓库分组不存在")
+        group = await self._get_group_row(group_id)
         await self.session.execute(
             delete(RepositoryGroupMemberModel).where(
                 RepositoryGroupMemberModel.group_id == group.id
@@ -186,8 +176,7 @@ class RepositoryGroupService:
                     )
                 ).all()
             )
-            missing = seen - existing_ids
-            if missing:
+            if seen - existing_ids:
                 raise NotFoundError("部分仓库不存在")
         return normalized
 

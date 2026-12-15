@@ -16,6 +16,11 @@ class RequirementModel(TimestampMixin, Base):
     key: Mapped[str] = mapped_column(String(64), unique=True)
     title: Mapped[str] = mapped_column(String(200))
     content_md: Mapped[str] = mapped_column(Text, default="")
+    predev_analysis_md: Mapped[str] = mapped_column(Text, default="")
+    predev_analysis_json: Mapped[str] = mapped_column(Text, default="")
+    predev_analysis_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     acceptance_items: Mapped[list[AcceptanceItemModel]] = relationship(

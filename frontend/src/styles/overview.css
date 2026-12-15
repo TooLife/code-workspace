@@ -1,18 +1,8 @@
 .workspace-card .workspace-card-heading {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 24px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-}
-.workspace-card-heading .workspace-glyph {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  font-size: 12px;
-}
-.workspace-card-heading .open-arrow {
-  width: 24px;
-  height: 24px;
 }
 .workspace-card .workspace-card-heading h2 {
   margin: 0;
@@ -20,62 +10,11 @@
   font-size: 15px;
   line-height: 1.4;
   letter-spacing: -0.02em;
-  overflow-wrap: anywhere;
-}
-.workspace-card-badges {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.workspace-card-badges .workspace-link-status,
-.workspace-card-badges .archive-label {
-  width: auto;
-  margin: 0;
-  padding: 2px 6px;
-  font-size: 12px;
-  line-height: 1.4;
-}
-.workspace-grid .workspace-card p {
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  min-height: 0;
-}
-.workspace-grid .workspace-card footer {
-  padding-top: 12px;
-  margin-top: auto;
-  gap: 8px;
-}
-/* Creator and timestamp share the left slot; the creator truncates, the time never does. */
-.workspace-card-origin {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-.workspace-card-origin > span {
-  overflow: hidden;
   white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
-  flex: 0 1 auto;
-  min-width: 0;
+  overflow-wrap: normal;
 }
-.workspace-card-origin > span + span {
-  flex: none;
-}
-/* The separator belongs to the time: a truncated username must not clip it away. */
-.workspace-card-origin > span + span::before {
-  content: "·";
-  margin: 0 6px;
-}
-@media (max-width: 600px) {
-  .workspace-grid .workspace-card {
-    padding: 16px;
-  }
-}
-
-/* Keep workspace cards uniform even with long names and descriptions. */
 .workspace-grid .workspace-card {
   height: 160px;
   box-sizing: border-box;
@@ -84,38 +23,30 @@
   height: auto;
   min-height: 160px;
 }
-.workspace-grid .workspace-card p.is-empty {
-  color: var(--color-neutral-ink-18);
-}
-.workspace-card .workspace-card-heading h2 {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  overflow-wrap: normal;
-}
 .workspace-grid .workspace-card p {
   display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  -webkit-line-clamp: unset;
+  min-height: 0;
 }
-.workspace-card-badges {
-  flex-wrap: nowrap;
-  overflow: hidden;
+.workspace-grid .workspace-card p.is-empty {
+  color: var(--color-ink-faint);
 }
-.workspace-card-badges > span {
-  white-space: nowrap;
+.workspace-grid .workspace-card footer {
+  padding-top: 12px;
+  margin-top: auto;
+  gap: 8px;
 }
 .workspace-grid .workspace-card .workspace-card-heading,
 .workspace-grid .workspace-card p,
-.workspace-grid .workspace-card .workspace-card-badges,
 .workspace-grid .workspace-card footer {
   flex-shrink: 0;
 }
-
-.workspace-card .workspace-card-heading {
-  grid-template-columns: minmax(0, 1fr) auto;
+@media (max-width: 600px) {
+  .workspace-grid .workspace-card {
+    padding: 16px;
+  }
 }
 .workspace-kind-badge {
   display: inline-flex;
@@ -138,9 +69,10 @@
   background: var(--color-local-bg);
   border-color: var(--color-local-border);
 }
+.dialog-content .repository-review-toggle,
 .repository-review-toggle {
-  display: flex !important;
-  flex-direction: row !important;
+  display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
@@ -170,32 +102,32 @@
   padding: 4px 7px;
   text-align: center;
   white-space: nowrap;
-  border: 1px solid var(--color-neutral-light-33);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 6px;
-  background: var(--color-neutral-light-70);
-  color: var(--color-blue-203);
+  background: var(--color-surface-subtle);
+  color: var(--color-ink-subtle);
   font-size: 12px;
 }
 .workspace-session-row .session-status.processing {
-  background: var(--color-neutral-light-131);
-  border-color: var(--color-blue-204);
-  color: var(--color-blue-205);
+  background: var(--color-accent-bg);
+  border-color: var(--color-accent-border-subtle);
+  color: var(--color-accent-strong);
 }
 .workspace-session-row .session-status.completed {
-  background: var(--color-neutral-light-132);
-  border-color: var(--color-neutral-light-133);
-  color: var(--color-green-16);
+  background: var(--color-success-bg);
+  border-color: var(--color-success-border);
+  color: var(--color-success);
 }
 .workspace-session-row .session-status.waiting {
-  background: var(--color-neutral-light-134);
-  border-color: var(--color-amber-14);
-  color: var(--color-red-22);
+  background: var(--color-warning-bg);
+  border-color: var(--color-warning-border);
+  color: var(--color-warning);
 }
 .workspace-session-row .session-status.failed,
 .workspace-session-row .session-status.interrupted {
-  background: var(--color-neutral-light-135);
-  border-color: var(--color-neutral-light-136);
-  color: var(--color-red-23);
+  background: var(--color-danger-bg);
+  border-color: var(--color-danger-border);
+  color: var(--color-danger);
 }
 
 .workspace-detail-identity {
@@ -203,7 +135,7 @@
 }
 .workspace-config-path {
   margin-top: 7px;
-  color: var(--color-neutral-ink-23);
+  color: var(--color-ink-subtle);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -240,7 +172,7 @@
   margin: 0;
 }
 .workspace-agents-panel {
-  border: 1px solid var(--color-neutral-light-37);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 14px;
   padding: 20px;
   background: var(--color-surface);
@@ -275,16 +207,16 @@
 }
 .mount-commits-heading strong {
   font-weight: 600;
-  color: var(--color-blue-193);
+  color: var(--color-ink-tertiary);
 }
 .mount-commits-heading small {
   margin-left: 7px;
   font-size: 12px;
-  color: var(--color-neutral-ink-23);
+  color: var(--color-ink-subtle);
   font-weight: 400;
 }
 .mount-commits-heading > span {
-  color: var(--color-neutral-ink-23);
+  color: var(--color-ink-subtle);
   font-size: 12px;
 }
 .mount-commits-heading .commit-refresh {
@@ -299,7 +231,7 @@
 }
 .mount-commits > p {
   font-size: 12px;
-  color: var(--color-neutral-ink-23);
+  color: var(--color-ink-subtle);
   margin: 6px 0 0;
 }
 .mount-commits ul {
@@ -317,21 +249,21 @@
   line-height: 1.6;
 }
 .mount-commits li > code {
-  color: var(--color-blue-206);
+  color: var(--color-accent-muted);
   font-size: 12px;
 }
 .commit-subject {
-  color: var(--color-blue-207);
+  color: var(--color-ink-secondary);
   overflow-wrap: anywhere;
 }
 .commit-author {
-  color: var(--color-blue-208);
+  color: var(--color-ink-subtle);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .mount-commits time {
-  color: var(--color-blue-208);
+  color: var(--color-ink-subtle);
   font-size: 12px;
   text-align: right;
 }

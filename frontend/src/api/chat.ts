@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, apiFetch } from "./client.ts";
+import { ApiClientError, apiFetch, readSseStream } from "./client.ts";
 import type { Page } from "./types.ts";
 
 export type ChatMention = {
@@ -37,7 +37,9 @@ export type SingleActionIntent =
   | "open_workspace_tool"
   | "archive_release"
   | "send_notification"
-  | "manage_repository_group";
+  | "manage_repository_group"
+  | "call_mcp_tool"
+  | "upsert_mcp_server";
 
 export type TaskPlanItemStatus =
   "pending" | "waiting_confirm" | "running" | "succeeded" | "partial_failed" | "failed" | "skipped";
@@ -97,6 +99,9 @@ export type ChatSessionSummary = {
   title: string;
   pinned: boolean;
   last_message_at: string | null;
+  summary_md?: string;
+  summary_upto_seq?: number;
+  compacted_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -181,8 +186,73 @@ export type AgentContextMeta = {
     count: number;
     items: AgentContextToolMeta[];
   };
+  compaction?: {
+    summary_md: string;
+    summary_upto_seq: number;
+    compacted_at: string | null;
+    tokens: number;
+  } | null;
+  routed_models?: Record<string, { profile_id: string; profile_name: string; model: string }>;
   last_turn_usage: ChatTurnUsage | null;
 };
+
+export function useCompactChatSession() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (sessionId: string) =>
+      apiFetch<{
+        compacted: boolean;
+        reason?: string;
+        summary_md: string;
+        summary_upto_seq: number;
+        compacted_at: string | null;
+        folded_count: number;
+        saved_tokens: number;
+        model?: string;
+        used_fallback?: boolean;
+      }>(`/local/agent/sessions/${encodeURIComponent(sessionId)}/compact`, {
+        method: "POST",
+        body: "{}",
+      }),
+    onSuccess: (_data, sessionId) => {
+      void client.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta", sessionId] });
+    },
+  });
+}
+
+export type ActiveChatSession = {
+  sessionId: string;
+  kind: "chat" | "skill";
+  skillId?: string;
+  startedAt: string;
+};
+
+export function useActiveChatSessions(hasLocalRunning = false) {
+  return useQuery({
+    queryKey: ["agent-active-sessions"],
+    queryFn: async (): Promise<{ items: ActiveChatSession[] }> => {
+      const data = await apiFetch<{ items?: unknown }>("/local/agent/active-sessions");
+      const raw = Array.isArray(data?.items) ? data.items : [];
+      const items: ActiveChatSession[] = raw.filter(
+        (item): item is ActiveChatSession =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as ActiveChatSession).sessionId === "string" &&
+          (item as ActiveChatSession).sessionId.trim().length > 0 &&
+          ((item as ActiveChatSession).kind === "chat" ||
+            (item as ActiveChatSession).kind === "skill"),
+      );
+      return { items };
+    },
+    staleTime: 2_000,
+    refetchInterval: (query) => {
+      const remoteActive = (query.state.data?.items?.length ?? 0) > 0;
+      return hasLocalRunning || remoteActive ? 3_000 : 12_000;
+    },
+    retry: false,
+  });
+}
 
 export function useAgentSkills() {
   return useQuery({
@@ -318,6 +388,7 @@ export function useExecuteActionCard() {
       void client.invalidateQueries({ queryKey: ["discovered-workspaces"] });
       void client.invalidateQueries({ queryKey: ["agent-xray-runs"] });
       void client.invalidateQueries({ queryKey: ["agent-xray-run"] });
+      void client.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
     },
   });
 }
@@ -331,6 +402,7 @@ export function useCancelActionCard() {
       }),
     onSuccess: (card) => {
       void client.invalidateQueries({ queryKey: ["chat-session", card.session_id] });
+      void client.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
     },
   });
 }
@@ -349,26 +421,29 @@ export type StreamTurnHandlers = {
     preview: Record<string, unknown>;
   }) => void;
   onUsage?: (usage: ChatTurnUsage) => void;
+  onCompaction?: (info: {
+    summary_md: string;
+    summary_upto_seq: number;
+    folded_count: number;
+    saved_tokens: number;
+  }) => void;
   onSkillJob?: (job: { jobId: string; skillId: string; longRunning: boolean }) => void;
+  onCheckpoint?: (info: {
+    threadId: string;
+    checkpointId: string;
+    status: "interrupted" | "resumed" | "completed";
+    pendingApprovals?: number;
+  }) => void;
   onPersisted?: (message: ChatMessage, title?: string) => void;
+  onDone?: (info: { status?: string; threadId?: string; checkpointId?: string }) => void;
   onError?: (message: string) => void;
 };
 
-export async function streamAgentTurn(
-  sessionId: string,
-  body: { content: string; mentions: ChatMention[]; skill?: { id: string } | null },
+async function consumeAgentTurnSse(
+  response: Response,
   handlers: StreamTurnHandlers,
-  signal?: AbortSignal,
+  fallbackError: string,
 ): Promise<void> {
-  const response = await fetch(
-    "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/turns",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal,
-    },
-  );
   if (!response.ok) {
     let payload: { message?: string; code?: string } = {};
     try {
@@ -376,28 +451,11 @@ export async function streamAgentTurn(
     } catch {
       // ignore non-json
     }
-    throw new ApiClientError(payload.message || "发送对话失败", response.status, payload.code);
+    throw new ApiClientError(payload.message || fallbackError, response.status, payload.code);
   }
   if (!response.body) throw new ApiClientError("未收到流式响应体", 500);
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-
-  function dispatchBlock(rawBlock: string) {
-    let eventName = "message";
-    const dataLines: string[] = [];
-    for (const line of rawBlock.split("\n")) {
-      if (line.startsWith("event:")) eventName = line.slice(6).trim();
-      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-    }
-    if (!dataLines.length) return;
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
-    } catch {
-      return;
-    }
+  await readSseStream(response.body, (eventName, parsed) => {
     if (eventName === "title_updated" && typeof parsed.title === "string") {
       handlers.onTitleUpdated?.(parsed.title);
     } else if (eventName === "xray_run" && typeof parsed.runId === "string") {
@@ -421,33 +479,80 @@ export async function streamAgentTurn(
       );
     } else if (eventName === "usage" && parsed.usage) {
       handlers.onUsage?.(parsed.usage as ChatTurnUsage);
+    } else if (eventName === "compaction") {
+      handlers.onCompaction?.({
+        summary_md: String(parsed.summary_md || ""),
+        summary_upto_seq: Number(parsed.summary_upto_seq || 0),
+        folded_count: Number(parsed.folded_count || 0),
+        saved_tokens: Number(parsed.saved_tokens || 0),
+      });
     } else if (eventName === "skill_job" && typeof parsed.jobId === "string") {
       handlers.onSkillJob?.({
         jobId: parsed.jobId,
         skillId: String(parsed.skillId || ""),
         longRunning: Boolean(parsed.longRunning),
       });
+    } else if (eventName === "checkpoint" && typeof parsed.threadId === "string") {
+      handlers.onCheckpoint?.({
+        threadId: parsed.threadId,
+        checkpointId: String(parsed.checkpointId || ""),
+        status:
+          parsed.status === "completed" || parsed.status === "resumed"
+            ? parsed.status
+            : "interrupted",
+        ...(typeof parsed.pendingApprovals === "number"
+          ? { pendingApprovals: parsed.pendingApprovals }
+          : {}),
+      });
     } else if (eventName === "persisted" && parsed.message) {
       handlers.onPersisted?.(
         parsed.message as ChatMessage,
         typeof parsed.title === "string" ? parsed.title : undefined,
       );
+    } else if (eventName === "done") {
+      handlers.onDone?.({
+        ...(typeof parsed.status === "string" ? { status: parsed.status } : {}),
+        ...(typeof parsed.threadId === "string" ? { threadId: parsed.threadId } : {}),
+        ...(typeof parsed.checkpointId === "string" ? { checkpointId: parsed.checkpointId } : {}),
+      });
     } else if (eventName === "error" && typeof parsed.message === "string") {
       handlers.onError?.(parsed.message);
     }
-  }
+  });
+}
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let sep = buffer.indexOf("\n\n");
-    while (sep >= 0) {
-      dispatchBlock(buffer.slice(0, sep));
-      buffer = buffer.slice(sep + 2);
-      sep = buffer.indexOf("\n\n");
-    }
-  }
-  buffer += decoder.decode();
-  if (buffer.trim()) dispatchBlock(buffer.trim());
+export async function streamAgentTurn(
+  sessionId: string,
+  body: { content: string; mentions: ChatMention[]; skill?: { id: string } | null },
+  handlers: StreamTurnHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(
+    "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/turns",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+  await consumeAgentTurnSse(response, handlers, "发送对话失败");
+}
+
+export async function streamResumeAgentTurn(
+  sessionId: string,
+  body: { threadId: string; cardId?: string },
+  handlers: StreamTurnHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(
+    "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/resume",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+  await consumeAgentTurnSse(response, handlers, "恢复断点继续执行失败");
 }

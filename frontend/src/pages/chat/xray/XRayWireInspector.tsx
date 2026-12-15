@@ -113,182 +113,196 @@ export function XRayWireInspector({
   loadingSeqs: Record<number, boolean>;
   onLoadFullEvent: (seq: number) => void;
 }) {
-  const [expandedContext, setExpandedContext] = useState(true);
+  const [expandedContexts, setExpandedContexts] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedRounds, setExpandedRounds] = useState<Record<string, boolean>>({});
 
-  const contextEvent = useMemo(
-    () => events.find((item) => item.kind === "context_assembled"),
+  const contextEvents = useMemo(
+    () => events.filter((item) => item.kind === "context_assembled"),
     [events],
   );
   const agentStarts = useMemo(() => events.filter((item) => item.kind === "agent_start"), [events]);
   const wireGroups = useMemo(() => buildWireGroups(events), [events]);
 
-  const contextHistory = Array.isArray(contextEvent?.data.history)
-    ? (contextEvent.data.history as Array<{
-        index: number;
-        role: string;
-        inWindow: boolean;
-        trimmedByWindow: boolean;
-        hasActionCards: boolean;
-        injectedActionCardsText?: string;
-        content: string;
-        tokensEstimated?: number;
-      }>)
-    : [];
-  const systemParts = (contextEvent?.data.systemParts ?? null) as {
-    systemBase?: string;
-    rules?: string;
-    mentions?: string;
-    skillIndexPrompt?: string;
-    inlineSkillPrompt?: string;
-  } | null;
-
   return (
     <div className="xray-section-stack">
-      {contextEvent ? (
-        <section className="xray-card">
-          <button
-            type="button"
-            className="xray-card-head-btn"
-            aria-expanded={expandedContext}
-            onClick={() => setExpandedContext((v) => !v)}
-          >
-            <span className="xray-card-head-left">
-              {expandedContext ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              <span className="xray-tag is-context">Context Assembled</span>
-              <strong>{contextEvent.title}</strong>
-              {contextEvent.source ? (
-                <XRaySourceBadge source={contextEvent.source} compact />
-              ) : null}
-            </span>
-            <span className="xray-meta-inline">
-              Seq #{contextEvent.seq} · {formatBytes(contextEvent.payloadBytes)}
-            </span>
-          </button>
+      {contextEvents.map((contextEvent, ctxIdx) => {
+        const ctxKey = String(contextEvent.seq);
+        const isContextOpen = expandedContexts[ctxKey] ?? ctxIdx === 0;
+        const contextHistory = Array.isArray(contextEvent.data.history)
+          ? (contextEvent.data.history as Array<{
+              index: number;
+              role: string;
+              inWindow: boolean;
+              trimmedByWindow: boolean;
+              hasActionCards: boolean;
+              injectedActionCardsText?: string;
+              content: string;
+              tokensEstimated?: number;
+            }>)
+          : [];
+        const systemParts = (contextEvent.data.systemParts ?? null) as {
+          systemBase?: string;
+          rules?: string;
+          mentions?: string;
+          skillIndexPrompt?: string;
+          inlineSkillPrompt?: string;
+          compactedMemoryBlock?: string;
+        } | null;
 
-          {expandedContext ? (
-            <div className="xray-card-body">
-              {contextEvent.deferred ? (
-                <div className="xray-deferred-banner">
-                  <span>
-                    该事件正文较大（{formatBytes(contextEvent.payloadBytes)}），点击拉取 100%
-                    原始字节。
-                  </span>
-                  <button
-                    type="button"
-                    className="xray-mini-btn is-primary"
-                    disabled={Boolean(loadingSeqs[contextEvent.seq])}
-                    onClick={() => onLoadFullEvent(contextEvent.seq)}
-                  >
-                    {loadingSeqs[contextEvent.seq] ? (
-                      <Loader2 size={11} className="chat-step-spin" />
-                    ) : null}
-                    <span>加载完整原始正文</span>
-                  </button>
-                </div>
-              ) : (
-                <>
-                  {systemParts ? (
-                    <div className="xray-subblock-grid">
-                      <div className="xray-code-block">
-                        <div className="xray-code-head">
-                          <span>System Base</span>
-                          <CopyRawButton text={systemParts.systemBase || ""} />
-                        </div>
-                        <pre>{systemParts.systemBase || "（空）"}</pre>
-                      </div>
-                      <div className="xray-code-block">
-                        <div className="xray-code-head">
-                          <span>Core Rules</span>
-                          <CopyRawButton text={systemParts.rules || ""} />
-                        </div>
-                        <pre>{systemParts.rules || "（空）"}</pre>
-                      </div>
-                      {systemParts.skillIndexPrompt ? (
-                        <div className="xray-code-block">
-                          <div className="xray-code-head">
-                            <span>Skill 渐进披露索引（Skill Index Prompt）</span>
-                            <CopyRawButton text={systemParts.skillIndexPrompt} />
-                          </div>
-                          <pre>{systemParts.skillIndexPrompt}</pre>
-                        </div>
-                      ) : null}
-                      {systemParts.inlineSkillPrompt ? (
-                        <div className="xray-code-block">
-                          <div className="xray-code-head">
-                            <span>已注入 Inline Skill 全文</span>
-                            <CopyRawButton text={systemParts.inlineSkillPrompt} />
-                          </div>
-                          <pre>{systemParts.inlineSkillPrompt}</pre>
-                        </div>
-                      ) : null}
-                      {systemParts.mentions ? (
-                        <div className="xray-code-block">
-                          <div className="xray-code-head">
-                            <span>@ 引用上下文</span>
-                            <CopyRawButton text={systemParts.mentions} />
-                          </div>
-                          <pre>{systemParts.mentions}</pre>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <div className="xray-code-block">
-                      <div className="xray-code-head">
-                        <span>原始上下文载荷</span>
-                        <CopyRawButton text={JSON.stringify(contextEvent.data, null, 2)} />
-                      </div>
-                      <pre>{JSON.stringify(contextEvent.data, null, 2)}</pre>
-                    </div>
-                  )}
+        return (
+          <section className="xray-card" key={contextEvent.seq}>
+            <button
+              type="button"
+              className="xray-card-head-btn"
+              aria-expanded={isContextOpen}
+              onClick={() => setExpandedContexts((prev) => ({ ...prev, [ctxKey]: !isContextOpen }))}
+            >
+              <span className="xray-card-head-left">
+                {isContextOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span className="xray-tag is-context">Context Assembled</span>
+                <strong>{contextEvent.title}</strong>
+                {contextEvent.source ? (
+                  <XRaySourceBadge source={contextEvent.source} compact />
+                ) : null}
+              </span>
+              <span className="xray-meta-inline">
+                Seq #{contextEvent.seq} · {formatBytes(contextEvent.payloadBytes)}
+              </span>
+            </button>
 
-                  {contextHistory.length > 0 ? (
-                    <div className="xray-code-block">
-                      <div className="xray-code-head">
-                        <span>
-                          完整会话历史与滑动窗口裁剪（共 {contextHistory.length} 条 · 窗口内{" "}
-                          {contextHistory.filter((h) => h.inWindow).length} 条 · 已滑出{" "}
-                          {contextHistory.filter((h) => h.trimmedByWindow).length} 条）
-                        </span>
-                      </div>
-                      <div className="xray-history-list">
-                        {contextHistory.map((item) => (
-                          <div
-                            key={item.index}
-                            className={
-                              "xray-history-item" + (item.trimmedByWindow ? " is-trimmed" : "")
-                            }
-                          >
-                            <div className="xray-history-item-head">
-                              <span className="xray-badge">#{item.index + 1}</span>
-                              <span className="xray-badge">{item.role}</span>
-                              <span
-                                className={"xray-badge " + (item.inWindow ? "is-ok" : "is-warn")}
-                              >
-                                {item.inWindow ? "进入本次窗口" : "已滑出窗口（未发送给模型）"}
-                              </span>
-                              {item.hasActionCards ? (
-                                <span className="xray-badge is-accent">含隐藏卡片状态回写</span>
-                              ) : null}
-                              {typeof item.tokensEstimated === "number" ? (
-                                <span className="xray-meta-inline">
-                                  ~{item.tokensEstimated} tokens
-                                </span>
-                              ) : null}
+            {isContextOpen ? (
+              <div className="xray-card-body">
+                {contextEvent.deferred ? (
+                  <div className="xray-deferred-banner">
+                    <span>
+                      该事件正文较大（{formatBytes(contextEvent.payloadBytes)}），点击拉取 100%
+                      原始字节。
+                    </span>
+                    <button
+                      type="button"
+                      className="xray-mini-btn is-primary"
+                      disabled={Boolean(loadingSeqs[contextEvent.seq])}
+                      onClick={() => onLoadFullEvent(contextEvent.seq)}
+                    >
+                      {loadingSeqs[contextEvent.seq] ? (
+                        <Loader2 size={11} className="chat-step-spin" />
+                      ) : null}
+                      <span>加载完整原始正文</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {systemParts ? (
+                      <div className="xray-subblock-grid">
+                        <div className="xray-code-block">
+                          <div className="xray-code-head">
+                            <span>System Base</span>
+                            <CopyRawButton text={systemParts.systemBase || ""} />
+                          </div>
+                          <pre>{systemParts.systemBase || "（空）"}</pre>
+                        </div>
+                        <div className="xray-code-block">
+                          <div className="xray-code-head">
+                            <span>Core Rules</span>
+                            <CopyRawButton text={systemParts.rules || ""} />
+                          </div>
+                          <pre>{systemParts.rules || "（空）"}</pre>
+                        </div>
+                        {systemParts.skillIndexPrompt ? (
+                          <div className="xray-code-block">
+                            <div className="xray-code-head">
+                              <span>Skill 渐进披露索引（Skill Index Prompt）</span>
+                              <CopyRawButton text={systemParts.skillIndexPrompt} />
                             </div>
-                            <pre>{item.content}</pre>
+                            <pre>{systemParts.skillIndexPrompt}</pre>
                           </div>
-                        ))}
+                        ) : null}
+                        {systemParts.inlineSkillPrompt ? (
+                          <div className="xray-code-block">
+                            <div className="xray-code-head">
+                              <span>已注入 Inline Skill 全文</span>
+                              <CopyRawButton text={systemParts.inlineSkillPrompt} />
+                            </div>
+                            <pre>{systemParts.inlineSkillPrompt}</pre>
+                          </div>
+                        ) : null}
+                        {systemParts.compactedMemoryBlock ? (
+                          <div className="xray-code-block">
+                            <div className="xray-code-head">
+                              <span>已压缩历史记忆块（Compacted Memory）</span>
+                              <CopyRawButton text={systemParts.compactedMemoryBlock} />
+                            </div>
+                            <pre>{systemParts.compactedMemoryBlock}</pre>
+                          </div>
+                        ) : null}
+                        {systemParts.mentions ? (
+                          <div className="xray-code-block">
+                            <div className="xray-code-head">
+                              <span>@ 引用上下文</span>
+                              <CopyRawButton text={systemParts.mentions} />
+                            </div>
+                            <pre>{systemParts.mentions}</pre>
+                          </div>
+                        ) : null}
                       </div>
-                    </div>
-                  ) : null}
-                </>
-              )}
-            </div>
-          ) : null}
-        </section>
-      ) : null}
+                    ) : (
+                      <div className="xray-code-block">
+                        <div className="xray-code-head">
+                          <span>原始上下文载荷</span>
+                          <CopyRawButton text={JSON.stringify(contextEvent.data, null, 2)} />
+                        </div>
+                        <pre>{JSON.stringify(contextEvent.data, null, 2)}</pre>
+                      </div>
+                    )}
+
+                    {contextHistory.length > 0 ? (
+                      <div className="xray-code-block">
+                        <div className="xray-code-head">
+                          <span>
+                            完整会话历史与滑动窗口裁剪（共 {contextHistory.length} 条 · 窗口内{" "}
+                            {contextHistory.filter((h) => h.inWindow).length} 条 · 已滑出{" "}
+                            {contextHistory.filter((h) => h.trimmedByWindow).length} 条）
+                          </span>
+                        </div>
+                        <div className="xray-history-list">
+                          {contextHistory.map((item) => (
+                            <div
+                              key={item.index}
+                              className={
+                                "xray-history-item" + (item.trimmedByWindow ? " is-trimmed" : "")
+                              }
+                            >
+                              <div className="xray-history-item-head">
+                                <span className="xray-badge">#{item.index + 1}</span>
+                                <span className="xray-badge">{item.role}</span>
+                                <span
+                                  className={"xray-badge " + (item.inWindow ? "is-ok" : "is-warn")}
+                                >
+                                  {item.inWindow ? "进入本次窗口" : "已滑出窗口（未发送给模型）"}
+                                </span>
+                                {item.hasActionCards ? (
+                                  <span className="xray-badge is-accent">含隐藏卡片状态回写</span>
+                                ) : null}
+                                {typeof item.tokensEstimated === "number" ? (
+                                  <span className="xray-meta-inline">
+                                    ~{item.tokensEstimated} tokens
+                                  </span>
+                                ) : null}
+                              </div>
+                              <pre>{item.content}</pre>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            ) : null}
+          </section>
+        );
+      })}
 
       {agentStarts.map((startEvent) => {
         const tools = Array.isArray(startEvent.data.tools) ? startEvent.data.tools : [];

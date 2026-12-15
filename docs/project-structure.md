@@ -35,6 +35,7 @@ frontend/
     styles/                        全局样式入口
   client/
     main.ts                        本机客户端入口，默认 127.0.0.1:4317
+    listen-config.ts               客户端监听地址解析、mDNS 域名与启动提示格式化
     server.ts                      页面托管、/local、/api 反代装配
     proxy.ts                       /api 反向代理到后端 FastAPI
     local-routes.ts                目录选择、Git、工具启动、Agent 会话、本机审查接口
@@ -45,7 +46,7 @@ frontend/
       types.ts / frontmatter.ts    Skill Manifest 契约与 YAML Frontmatter 强校验
       registry.ts / runner.ts      内置与本机覆盖发现、渐进式索引与后台长任务 Job 执行器
       skill-routes.ts              /local/skills 与 /local/skill-runs/:jobId 接口
-      shared-tools/                review-tools.ts、repo-fs-tools.ts、code-search-tools.ts、target-resolver.ts
+      shared-tools/                review-tools.ts、repo-fs-tools.ts、code-search-tools.ts、target-resolver.ts、loop-helpers.ts
       builtin/                     staging-review / branch-review / code-search / repo-summary / push-plan
     runtime/                       底层本机运行时（无 UI / Skills / 路由依赖）
       contracts.ts                 本机运行时数据类型契约

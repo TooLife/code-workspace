@@ -375,3 +375,174 @@ async def test_chat_action_cards_support_workflow_intents(client):
     assert len(reloaded_cards) == 4
     assert reloaded_cards[2]["preview"]["stale"] is True
     assert reloaded_cards[3]["payload"]["name"] == "ERP价格模块"
+
+
+@pytest.mark.anyio
+async def test_chat_session_compaction_and_mcp_action_card(client):
+    created = await client.post("/api/chats", json={"title": "压缩与 MCP"})
+    assert created.status_code == 201
+    sid = created.json()["id"]
+    assert created.json()["summary_md"] == ""
+    assert created.json()["summary_upto_seq"] == 0
+    assert created.json()["compacted_at"] is None
+
+    patched = await client.patch(
+        f"/api/chats/{sid}",
+        json={"summary_md": "### 核心实体与上下文\n- 需求 #39001", "summary_upto_seq": 12},
+    )
+    assert patched.status_code == 200
+    body = patched.json()
+    assert body["summary_md"] == "### 核心实体与上下文\n- 需求 #39001"
+    assert body["summary_upto_seq"] == 12
+    assert body["compacted_at"] is not None
+
+    msg = await client.post(
+        f"/api/chats/{sid}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已整理 MCP 写操作确认卡片。",
+            "action_cards": [
+                {
+                    "intent": "call_mcp_tool",
+                    "title": "调用 MCP 工具 Jira / create_ticket",
+                    "payload": {
+                        "server_id": "jira",
+                        "tool_name": "create_ticket",
+                        "arguments": {"title": "补齐监控"},
+                    },
+                    "preview": {"server_name": "Jira", "tool_name": "create_ticket"},
+                }
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    assert msg.json()["action_cards"][0]["intent"] == "call_mcp_tool"
+
+    detail = await client.get(f"/api/chats/{sid}")
+    assert detail.status_code == 200
+    assert detail.json()["summary_upto_seq"] == 12
+    assert detail.json()["messages"][0]["action_cards"][0]["intent"] == "call_mcp_tool"
+
+
+@pytest.mark.anyio
+async def test_chat_message_search_sql_pushdown(client):
+    s1 = (await client.post("/api/chats", json={"title": "订单状态机设计"})).json()["id"]
+    s2 = (await client.post("/api/chats", json={"title": "库存扣减排查"})).json()["id"]
+
+    await client.post(
+        f"/api/chats/{s1}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "订单状态机最终决定采用 PAID -> SHIPPED -> COMPLETED 不可逆迁移。",
+        },
+    )
+    await client.post(
+        f"/api/chats/{s2}/messages",
+        json={"role": "user", "content_md": "请排查 Redis 库存扣减超卖问题"},
+    )
+
+    res = await client.get("/api/chats/messages/search", params={"q": "订单状态机"})
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["total"] == 1
+    assert len(payload["items"]) == 1
+    assert payload["items"][0]["session_id"] == s1
+    assert payload["items"][0]["session_title"] == "订单状态机设计"
+    assert "PAID -> SHIPPED" in payload["items"][0]["snippet"]
+
+    scoped = await client.get(
+        "/api/chats/messages/search", params={"q": "订单状态机", "session_id": s2}
+    )
+    assert scoped.status_code == 200
+    assert scoped.json()["total"] == 0
+    assert scoped.json()["items"] == []
+
+
+@pytest.mark.anyio
+async def test_chat_search_escapes_like_wildcards_terminal_card_guard_and_bulk_delete(client):
+    s1 = await client.post("/api/chats", json={"title": "100%_覆盖率核对"})
+    s2 = await client.post("/api/chats", json={"title": "100xx覆盖率核对"})
+    assert s1.status_code == 201
+    assert s2.status_code == 201
+    sid1 = s1.json()["id"]
+
+    searched = await client.get("/api/chats", params={"q": "100%_"})
+    assert searched.status_code == 200
+    titles = [item["title"] for item in searched.json()["items"]]
+    assert titles == ["100%_覆盖率核对"]
+
+    msg = await client.post(
+        f"/api/chats/{sid1}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "两张待确认卡片。",
+            "action_cards": [
+                {
+                    "intent": "create_requirement",
+                    "title": "卡片一",
+                    "payload": {"key": "D-901", "title": "示例一"},
+                    "preview": {},
+                },
+                {
+                    "intent": "create_requirement",
+                    "title": "卡片二",
+                    "payload": {"key": "D-902", "title": "示例二"},
+                    "preview": {},
+                },
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    card1, card2 = msg.json()["action_cards"]
+
+    done1 = await client.patch(f"/api/chats/actions/{card1['id']}", json={"status": "succeeded"})
+    assert done1.status_code == 200
+    reopen1 = await client.patch(f"/api/chats/actions/{card1['id']}", json={"status": "pending"})
+    assert reopen1.status_code == 409
+    assert reopen1.json()["code"] == "ACTION_CARD_FINAL"
+
+    cancel2 = await client.patch(f"/api/chats/actions/{card2['id']}", json={"status": "cancelled"})
+    assert cancel2.status_code == 200
+    reopen2 = await client.patch(f"/api/chats/actions/{card2['id']}", json={"status": "executing"})
+    assert reopen2.status_code == 409
+    assert reopen2.json()["code"] == "ACTION_CARD_FINAL"
+
+    deleted = await client.delete(f"/api/chats/{sid1}")
+    assert deleted.status_code == 204
+    assert (await client.get(f"/api/chats/{sid1}")).status_code == 404
+    assert (await client.get(f"/api/chats/actions/{card1['id']}")).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_chat_action_cards_accept_upsert_mcp_server_intent(client):
+    created = await client.post("/api/chats", json={"title": "配置本机 MCP"})
+    session_id = created.json()["id"]
+    msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已生成 MCP 配置确认卡片。",
+            "action_cards": [
+                {
+                    "intent": "upsert_mcp_server",
+                    "title": "添加本机 MCP Server：erp-mysql-test",
+                    "payload": {
+                        "id": "erp-mysql-test",
+                        "name": "erp-mysql-test",
+                        "transport": "stdio",
+                        "command": "uvx",
+                        "args": ["--from", "mysql-mcp-server", "mysql_mcp_server"],
+                    },
+                    "preview": {
+                        "id": "erp-mysql-test",
+                        "transport": "stdio",
+                        "masked_env": {"MYSQL_PASSWORD": "••••••••"},
+                    },
+                }
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    cards = msg.json()["action_cards"]
+    assert len(cards) == 1
+    assert cards[0]["intent"] == "upsert_mcp_server"

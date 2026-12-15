@@ -30,7 +30,7 @@ type Repository = {
 async function resolveFromRef(source: string, alias: string, value: string): Promise<string> {
   const ref = value.trim();
   const remoteName = fromBranchName(ref);
-  if (remoteName && (await git(source, ["remote"])).split("\n").includes("origin")) {
+  if (remoteName && (await git(source, ["remote"])).split(/\r?\n/).includes("origin")) {
     try {
       await fetchOriginBranchCommit(source, remoteName);
     } catch {
@@ -129,11 +129,10 @@ export async function editLocalWorkspace(options: {
           throw new Error(item.repo.alias + " 的挂载目录不存在");
       } else {
         source = item.repo.canonical_path;
-        item.repo.canonical_path = source;
       }
       await git(source, ["check-ref-format", "--branch", item.branch]);
       if (item.branchAction) {
-        if ((await git(source, ["remote"])).split("\n").includes("origin")) {
+        if ((await git(source, ["remote"])).split(/\r?\n/).includes("origin")) {
           log("刷新远端分支：" + item.repo.alias);
           await git(source, ["fetch", "origin"]);
         }
@@ -297,7 +296,10 @@ export async function editLocalWorkspace(options: {
       convertedFolders.push(
         ...converted.folders.map((folder) => ({
           ...folder,
-          path: path.relative(directory, path.resolve(conversionDirectory, folder.path)),
+          path: path
+            .relative(directory, path.resolve(conversionDirectory, folder.path))
+            .split(path.sep)
+            .join("/"),
         })),
       );
       convertedMetadata.push(

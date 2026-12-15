@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from app.core.exceptions import AppError, ConflictError, NotFoundError
 from app.infra.db.base import utcnow
 from app.modules.releases.models import ReleaseModel, ReleaseRequirementModel
+from app.modules.repositories.models import RepositoryModel
 from app.modules.requirements.models import (
     AcceptanceItemModel,
     RequirementModel,
@@ -21,9 +23,12 @@ from app.modules.requirements.schemas import (
     ImportRequirementsRequest,
     ImportRequirementsResponse,
     NextDraftKeyResponse,
+    RequirementCollisionItem,
+    RequirementCollisionsResponse,
+    SavePredevAnalysisRequest,
     UpdateRequirementRequest,
 )
-from app.modules.workspaces.models import WorkspaceModel
+from app.modules.workspaces.models import WorkspaceModel, WorkspaceRepositoryModel
 
 _SHORT_DRAFT_KEY = re.compile(r"^D-(\d+)$")
 _IMPORT_KEY = re.compile(r"^(?:#\d+|D-\d{1,12}|DRAFT-[A-Za-z0-9-]{1,58})$")
@@ -35,6 +40,37 @@ def format_draft_key(number: int) -> str:
 
 def is_temporary_key(value: str) -> bool:
     return bool(_SHORT_DRAFT_KEY.fullmatch(value) or value.startswith("DRAFT-"))
+
+
+def _extract_anchor_files(analysis_json: str) -> dict[str, str]:
+    """Return mapping of normalized `repo:path` -> original anchor string from stored JSON."""
+    if not analysis_json or not analysis_json.strip():
+        return {}
+    try:
+        parsed = json.loads(analysis_json)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    anchors = parsed.get("code_anchors")
+    if not isinstance(anchors, list):
+        return {}
+    files: dict[str, str] = {}
+    for raw in anchors:
+        if not isinstance(raw, str):
+            continue
+        text = raw.strip().strip("`")
+        parts = text.split(":")
+        if len(parts) < 2:
+            continue
+        repo_alias = parts[0].strip().lower()
+        rel_path = parts[1].strip().lstrip("./").replace("\\", "/")
+        if not repo_alias or not rel_path:
+            continue
+        key = f"{repo_alias}:{rel_path}"
+        if key not in files:
+            files[key] = f"{parts[0].strip()}:{rel_path}"
+    return files
 
 
 class RequirementService:
@@ -165,8 +201,9 @@ class RequirementService:
 
     async def cancel_requirement(self, requirement_id: uuid.UUID) -> RequirementModel:
         row = await self.get_requirement(requirement_id)
-        row.cancelled_at = datetime.now(UTC)
-        row.updated_at = utcnow()
+        now = utcnow()
+        row.cancelled_at = now
+        row.updated_at = now
         await self.session.commit()
         await self.session.refresh(row)
         return row
@@ -320,3 +357,217 @@ class RequirementService:
         await self.session.commit()
         await self.session.refresh(row)
         return row
+
+    async def save_predev_analysis(
+        self, requirement_id: uuid.UUID, body: SavePredevAnalysisRequest
+    ) -> RequirementModel:
+        row = await self.get_requirement(requirement_id)
+        if row.cancelled_at is not None:
+            raise ConflictError("已取消的需求不能修改", code="REQUIREMENT_CANCELLED")
+        normalized_json = body.analysis_json.strip()
+        if normalized_json:
+            try:
+                parsed = json.loads(normalized_json)
+            except json.JSONDecodeError as exc:
+                raise AppError("结构化前置分析结果必须是合法 JSON") from exc
+            if not isinstance(parsed, dict):
+                raise AppError("结构化前置分析结果必须是 JSON 对象")
+            normalized_json = json.dumps(parsed, ensure_ascii=False)
+        now = utcnow()
+        row.predev_analysis_md = body.markdown.strip()
+        row.predev_analysis_json = normalized_json
+        row.predev_analysis_updated_at = now
+        row.updated_at = now
+        await self.session.commit()
+        await self.session.refresh(row, attribute_names=["acceptance_items"])
+        return row
+
+    async def clear_predev_analysis(self, requirement_id: uuid.UUID) -> RequirementModel:
+        row = await self.get_requirement(requirement_id)
+        if row.cancelled_at is not None:
+            raise ConflictError("已取消的需求不能修改", code="REQUIREMENT_CANCELLED")
+        row.predev_analysis_md = ""
+        row.predev_analysis_json = ""
+        row.predev_analysis_updated_at = None
+        row.updated_at = utcnow()
+        await self.session.commit()
+        await self.session.refresh(row, attribute_names=["acceptance_items"])
+        return row
+
+    async def find_collisions(
+        self,
+        *,
+        requirement_id: uuid.UUID | None = None,
+        repository_ids: list[uuid.UUID] | None = None,
+    ) -> RequirementCollisionsResponse:
+        target_repo_ids: list[uuid.UUID] = list(dict.fromkeys(repository_ids or []))
+        source_anchor_files: dict[str, str] = {}
+
+        if requirement_id is not None:
+            source_req = await self.session.get(RequirementModel, requirement_id)
+            if source_req is None:
+                raise NotFoundError("需求不存在")
+            source_anchor_files = _extract_anchor_files(source_req.predev_analysis_json)
+            mounted_ids = (
+                await self.session.scalars(
+                    select(WorkspaceRepositoryModel.repository_id)
+                    .join(WorkspaceModel, WorkspaceModel.id == WorkspaceRepositoryModel.workspace_id)
+                    .where(
+                        WorkspaceModel.requirement_id == requirement_id,
+                        WorkspaceModel.archived_at.is_(None),
+                    )
+                    .distinct()
+                )
+            ).all()
+            for repo_id in mounted_ids:
+                if repo_id not in target_repo_ids:
+                    target_repo_ids.append(repo_id)
+
+        if not target_repo_ids:
+            return RequirementCollisionsResponse(repository_ids=[], repository_aliases=[], items=[])
+
+        target_repos = (
+            await self.session.execute(
+                select(RepositoryModel.id, RepositoryModel.alias).where(
+                    RepositoryModel.id.in_(target_repo_ids)
+                )
+            )
+        ).all()
+        alias_by_id = {row.id: row.alias for row in target_repos}
+        resolved_ids = [repo_id for repo_id in target_repo_ids if repo_id in alias_by_id]
+        resolved_aliases = [alias_by_id[repo_id] for repo_id in resolved_ids]
+        if not resolved_ids:
+            return RequirementCollisionsResponse(repository_ids=[], repository_aliases=[], items=[])
+
+        archived_req_ids = (
+            select(ReleaseRequirementModel.requirement_id)
+            .join(ReleaseModel, ReleaseModel.id == ReleaseRequirementModel.release_id)
+            .where(ReleaseModel.archived_at.is_not(None))
+        )
+
+        stmt = (
+            select(
+                RequirementModel.id.label("requirement_id"),
+                RequirementModel.key.label("requirement_key"),
+                RequirementModel.title.label("requirement_title"),
+                RequirementModel.updated_at.label("requirement_updated_at"),
+                RequirementModel.predev_analysis_md.label("predev_analysis_md"),
+                RequirementModel.predev_analysis_json.label("predev_analysis_json"),
+                WorkspaceModel.slug.label("workspace_slug"),
+                RepositoryModel.id.label("repository_id"),
+                RepositoryModel.alias.label("repository_alias"),
+            )
+            .join(WorkspaceModel, WorkspaceModel.requirement_id == RequirementModel.id)
+            .join(
+                WorkspaceRepositoryModel,
+                WorkspaceRepositoryModel.workspace_id == WorkspaceModel.id,
+            )
+            .join(RepositoryModel, RepositoryModel.id == WorkspaceRepositoryModel.repository_id)
+            .where(
+                WorkspaceRepositoryModel.repository_id.in_(resolved_ids),
+                WorkspaceModel.archived_at.is_(None),
+                RequirementModel.cancelled_at.is_(None),
+                RequirementModel.id.not_in(archived_req_ids),
+            )
+        )
+        if requirement_id is not None:
+            stmt = stmt.where(RequirementModel.id != requirement_id)
+
+        rows = (await self.session.execute(stmt)).all()
+        if not rows:
+            return RequirementCollisionsResponse(
+                repository_ids=resolved_ids,
+                repository_aliases=resolved_aliases,
+                items=[],
+            )
+
+        grouped: dict[uuid.UUID, dict[str, object]] = {}
+        for row in rows:
+            bucket = grouped.get(row.requirement_id)
+            if bucket is None:
+                bucket = {
+                    "requirement_id": row.requirement_id,
+                    "requirement_key": row.requirement_key,
+                    "requirement_title": row.requirement_title,
+                    "updated_at": row.requirement_updated_at,
+                    "has_predev_analysis": bool(
+                        (row.predev_analysis_md or "").strip()
+                        or (row.predev_analysis_json or "").strip()
+                    ),
+                    "predev_analysis_json": row.predev_analysis_json or "",
+                    "repo_ids": [],
+                    "repo_aliases": [],
+                    "workspace_slugs": [],
+                }
+                grouped[row.requirement_id] = bucket
+            repo_ids = bucket["repo_ids"]
+            assert isinstance(repo_ids, list)
+            if row.repository_id not in repo_ids:
+                repo_ids.append(row.repository_id)
+                repo_aliases = bucket["repo_aliases"]
+                assert isinstance(repo_aliases, list)
+                repo_aliases.append(row.repository_alias)
+            ws_slugs = bucket["workspace_slugs"]
+            assert isinstance(ws_slugs, list)
+            if row.workspace_slug and row.workspace_slug not in ws_slugs:
+                ws_slugs.append(row.workspace_slug)
+
+        colliding_ids = list(grouped.keys())
+        release_rows = (
+            await self.session.execute(
+                select(
+                    ReleaseRequirementModel.requirement_id,
+                    ReleaseModel.id.label("release_id"),
+                    ReleaseModel.name.label("release_name"),
+                    ReleaseModel.release_date.label("release_date"),
+                )
+                .join(ReleaseModel, ReleaseModel.id == ReleaseRequirementModel.release_id)
+                .where(
+                    ReleaseRequirementModel.requirement_id.in_(colliding_ids),
+                    ReleaseModel.archived_at.is_(None),
+                )
+            )
+        ).all()
+        release_by_req = {row.requirement_id: row for row in release_rows}
+
+        items: list[tuple[int, int, datetime, RequirementCollisionItem]] = []
+        for req_id, bucket in grouped.items():
+            other_anchors = _extract_anchor_files(str(bucket["predev_analysis_json"]))
+            overlaps = (
+                [
+                    other_anchors[key]
+                    for key in sorted(set(source_anchor_files).intersection(other_anchors))
+                ]
+                if source_anchor_files
+                else []
+            )
+            release = release_by_req.get(req_id)
+            repo_ids = bucket["repo_ids"]
+            repo_aliases = bucket["repo_aliases"]
+            ws_slugs = bucket["workspace_slugs"]
+            assert isinstance(repo_ids, list)
+            assert isinstance(repo_aliases, list)
+            assert isinstance(ws_slugs, list)
+            item = RequirementCollisionItem(
+                requirement_id=req_id,
+                requirement_key=str(bucket["requirement_key"]),
+                requirement_title=str(bucket["requirement_title"]),
+                shared_repository_ids=repo_ids,
+                shared_repository_aliases=repo_aliases,
+                workspace_slugs=ws_slugs,
+                release_id=release.release_id if release is not None else None,
+                release_name=release.release_name if release is not None else None,
+                release_date=release.release_date if release is not None else None,
+                has_predev_analysis=bool(bucket["has_predev_analysis"]),
+                overlapping_code_anchors=overlaps,
+            )
+            updated_at = bucket["updated_at"]
+            assert isinstance(updated_at, datetime)
+            items.append((len(overlaps), len(repo_ids), updated_at, item))
+
+        items.sort(key=lambda entry: (entry[0], entry[1], entry[2]), reverse=True)
+        return RequirementCollisionsResponse(
+            repository_ids=resolved_ids,
+            repository_aliases=resolved_aliases,
+            items=[entry[3] for entry in items],
+        )

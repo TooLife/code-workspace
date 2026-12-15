@@ -7,46 +7,184 @@ import {
   type TechStackScan,
 } from "./scan-fs.ts";
 
-function scanPom(root: string, relative: string, items: string[], evidence: string[]) {
-  const text = readText(root, relative, 120_000);
-  if (!text) return;
-  evidence.push(relative);
-  uniquePush(items, "Java");
-  if (/spring-boot/i.test(text)) uniquePush(items, "Spring Boot");
-  if (/spring-cloud/i.test(text)) uniquePush(items, "Spring Cloud");
-  if (/mybatis-plus/i.test(text)) uniquePush(items, "MyBatis-Plus");
-  if (/mybatis/i.test(text)) uniquePush(items, "MyBatis");
-  if (/hibernate|spring-data-jpa|jakarta\.persistence|javax\.persistence/i.test(text)) {
-    uniquePush(items, "JPA");
+type PatternRule = [RegExp, string];
+
+function applyPatternRules(text: string, rules: readonly PatternRule[], items: string[]) {
+  for (const [pattern, label] of rules) {
+    if (pattern.test(text)) uniquePush(items, label);
   }
-  if (/dubbo/i.test(text)) uniquePush(items, "Dubbo");
-  if (/lombok/i.test(text)) uniquePush(items, "Lombok");
-  if (/quarkus/i.test(text)) uniquePush(items, "Quarkus");
-  if (/micronaut/i.test(text)) uniquePush(items, "Micronaut");
-  if (/netty/i.test(text)) uniquePush(items, "Netty");
-  if (/grpc/i.test(text)) uniquePush(items, "gRPC");
-  if (/kotlin-stdlib|kotlin-maven-plugin/i.test(text)) uniquePush(items, "Kotlin");
-  if (/maven/i.test(relative) || /<project[\s>]/.test(text)) uniquePush(items, "Maven");
-  const java = text.match(/<maven\.compiler\.(?:source|release)>\s*([\d.]+)\s*</);
-  const javaAlt = text.match(/<java\.version>\s*([\d.]+)\s*</);
-  const version = java?.[1] || javaAlt?.[1];
-  if (version) uniquePush(items, "Java " + version);
 }
 
-function scanGradle(root: string, relative: string, items: string[], evidence: string[]) {
-  const text = readText(root, relative);
-  if (!text) return;
+const POM_RULES: readonly PatternRule[] = [
+  [/spring-boot/i, "Spring Boot"],
+  [/spring-cloud/i, "Spring Cloud"],
+  [/mybatis-plus/i, "MyBatis-Plus"],
+  [/mybatis/i, "MyBatis"],
+  [/hibernate|spring-data-jpa|jakarta\.persistence|javax\.persistence/i, "JPA"],
+  [/dubbo/i, "Dubbo"],
+  [/lombok/i, "Lombok"],
+  [/quarkus/i, "Quarkus"],
+  [/micronaut/i, "Micronaut"],
+  [/netty/i, "Netty"],
+  [/grpc/i, "gRPC"],
+  [/kotlin-stdlib|kotlin-maven-plugin/i, "Kotlin"],
+];
+
+const GRADLE_RULES: readonly PatternRule[] = [
+  [/spring-boot/i, "Spring Boot"],
+  [/spring-cloud/i, "Spring Cloud"],
+  [/mybatis-plus/i, "MyBatis-Plus"],
+  [/mybatis/i, "MyBatis"],
+  [/hibernate|spring-data-jpa|jakarta\.persistence/i, "JPA"],
+  [/com\.android\.(?:application|library)/i, "Android"],
+  [/androidx\.compose|jetbrains\.compose/i, "Jetpack Compose"],
+];
+
+const PYTHON_RULES: readonly PatternRule[] = [
+  [/\bfastapi\b/i, "FastAPI"],
+  [/\bdjango\b/i, "Django"],
+  [/\bflask\b/i, "Flask"],
+  [/\bstarlette\b/i, "Starlette"],
+  [/\btornado\b/i, "Tornado"],
+  [/\bsqlalchemy\b/i, "SQLAlchemy"],
+  [/\balembic\b/i, "Alembic"],
+  [/\bpydantic\b/i, "Pydantic"],
+  [/\btortoise-orm\b/i, "Tortoise ORM"],
+  [/\bsqlmodel\b/i, "SQLModel"],
+  [/\bcelery\b/i, "Celery"],
+  [/\blangchain\b/i, "LangChain"],
+  [/\b(?:torch|pytorch)\b/i, "PyTorch"],
+];
+
+const GO_RULES: readonly PatternRule[] = [
+  [/gin-gonic\/gin/, "Gin"],
+  [/labstack\/echo/, "Echo"],
+  [/gofiber\/fiber/, "Fiber"],
+  [/go-chi\/chi/, "Chi"],
+  [/go-kratos\/kratos/, "Kratos"],
+  [/zeromicro\/go-zero/, "Go-Zero"],
+  [/cloudwego\/hertz/, "Hertz"],
+  [/cloudwego\/kitex/, "Kitex"],
+  [/gorm\.io\/gorm/, "GORM"],
+  [/entgo\.io\/ent/, "Ent"],
+  [/google\.golang\.org\/grpc/, "gRPC"],
+];
+
+const CSPROJ_RULES: readonly PatternRule[] = [
+  [/Microsoft\.AspNetCore|Microsoft\.NET\.Sdk\.Web/i, "ASP.NET Core"],
+  [/EntityFramework/i, "Entity Framework"],
+  [/\bDapper\b/i, "Dapper"],
+  [/\bSqlSugar\b/i, "SqlSugar"],
+  [/Microsoft\.AspNetCore\.Components\.WebAssembly|Blazor/i, "Blazor"],
+  [/Volo\.Abp/i, "ABP"],
+];
+
+const CARGO_RULES: readonly PatternRule[] = [
+  [/\bactix-web\b/i, "Actix Web"],
+  [/\baxum\b/i, "Axum"],
+  [/\brocket\b/i, "Rocket"],
+  [/\btokio\b/i, "Tokio"],
+  [/\bdiesel\b/i, "Diesel"],
+  [/\bsea-orm\b/i, "SeaORM"],
+  [/\bsqlx\b/i, "SQLx"],
+  [/\btauri\b/i, "Tauri"],
+];
+
+const NPM_EXACT_MAP: Record<string, string> = {
+  typescript: "TypeScript",
+  "react-native": "React Native",
+  expo: "React Native",
+  react: "React",
+  "react-dom": "React",
+  vue: "Vue",
+  next: "Next.js",
+  nuxt: "Nuxt",
+  nuxt3: "Nuxt",
+  "@angular/core": "Angular",
+  svelte: "Svelte",
+  "@sveltejs/kit": "Svelte",
+  "solid-js": "SolidJS",
+  astro: "Astro",
+  remix: "Remix",
+  umi: "Umi",
+  electron: "Electron",
+  "@tauri-apps/api": "Tauri",
+  "@tauri-apps/cli": "Tauri",
+  vite: "Vite",
+  webpack: "Webpack",
+  tailwindcss: "Tailwind CSS",
+  unocss: "UnoCSS",
+  antd: "Ant Design",
+  "ant-design-vue": "Ant Design",
+  "element-plus": "Element Plus",
+  "element-ui": "Element UI",
+  "naive-ui": "Naive UI",
+  "@mui/material": "Material UI",
+  vuetify: "Vuetify",
+  pinia: "Pinia",
+  redux: "Redux",
+  "@reduxjs/toolkit": "Redux",
+  zustand: "Zustand",
+  "@tanstack/react-query": "TanStack Query",
+  "@tanstack/vue-query": "TanStack Query",
+  express: "Express",
+  fastify: "Fastify",
+  koa: "Koa",
+  hono: "Hono",
+  egg: "Egg.js",
+  prisma: "Prisma",
+  "@prisma/client": "Prisma",
+  typeorm: "TypeORM",
+  "drizzle-orm": "Drizzle ORM",
+  sequelize: "Sequelize",
+  mongoose: "Mongoose",
+  graphql: "GraphQL",
+};
+
+const NPM_PREFIX_RULES: ReadonlyArray<[string, string]> = [
+  ["vue-", "Vue"],
+  ["@vue/", "Vue"],
+  ["@remix-run/", "Remix"],
+  ["@umijs/", "Umi"],
+  ["@tarojs/", "Taro"],
+  ["@dcloudio/", "uni-app"],
+  ["@rspack/", "Rspack"],
+  ["@ant-design/", "Ant Design"],
+  ["@arco-design/", "Arco Design"],
+  ["@nestjs/", "NestJS"],
+  ["@midwayjs/", "Midway"],
+  ["@mikro-orm/", "MikroORM"],
+  ["@apollo/", "GraphQL"],
+  ["@trpc/", "tRPC"],
+];
+
+const COMPOSER_EXACT_MAP: Record<string, string> = {
+  "laravel/framework": "Laravel",
+  "topthink/framework": "ThinkPHP",
+  "doctrine/orm": "Doctrine",
+};
+
+const COMPOSER_PREFIX_RULES: ReadonlyArray<[string, string]> = [
+  ["symfony/", "Symfony"],
+  ["hyperf/", "Hyperf"],
+  ["yiisoft/", "Yii"],
+];
+
+function scanTextManifest(
+  root: string,
+  relative: string,
+  baseTags: string[],
+  rules: readonly PatternRule[],
+  items: string[],
+  evidence: string[],
+  maxBytes?: number,
+): string | null {
+  const text = readText(root, relative, maxBytes);
+  if (!text) return null;
   evidence.push(relative);
-  uniquePush(items, "Java");
-  uniquePush(items, "Gradle");
-  if (relative.endsWith(".kts") || /\bkotlin\b/i.test(text)) uniquePush(items, "Kotlin");
-  if (/spring-boot/i.test(text)) uniquePush(items, "Spring Boot");
-  if (/spring-cloud/i.test(text)) uniquePush(items, "Spring Cloud");
-  if (/mybatis-plus/i.test(text)) uniquePush(items, "MyBatis-Plus");
-  if (/mybatis/i.test(text)) uniquePush(items, "MyBatis");
-  if (/hibernate|spring-data-jpa|jakarta\.persistence/i.test(text)) uniquePush(items, "JPA");
-  if (/com\.android\.(?:application|library)/i.test(text)) uniquePush(items, "Android");
-  if (/androidx\.compose|jetbrains\.compose/i.test(text)) uniquePush(items, "Jetpack Compose");
+  for (const tag of baseTags) uniquePush(items, tag);
+  applyPatternRules(text, rules, items);
+  return text;
 }
 
 function scanPackageJson(root: string, relative: string, items: string[], evidence: string[]) {
@@ -62,142 +200,18 @@ function scanPackageJson(root: string, relative: string, items: string[], eviden
     evidence.push(relative);
     uniquePush(items, "JavaScript/TypeScript");
     if (json.workspaces) uniquePush(items, "Monorepo");
-    const deps = {
-      ...json.peerDependencies,
-      ...json.dependencies,
-      ...json.devDependencies,
-    };
+    const deps = { ...json.peerDependencies, ...json.dependencies, ...json.devDependencies };
     for (const name of Object.keys(deps || {})) {
-      if (name === "typescript") uniquePush(items, "TypeScript");
-      if (name === "react" || name === "react-dom" || name.startsWith("react-")) {
-        if (name === "react-native") uniquePush(items, "React Native");
-        else uniquePush(items, "React");
+      const exact = NPM_EXACT_MAP[name];
+      if (exact) uniquePush(items, exact);
+      else if (name.startsWith("react-")) uniquePush(items, "React");
+      for (const [prefix, label] of NPM_PREFIX_RULES) {
+        if (name.startsWith(prefix)) uniquePush(items, label);
       }
-      if (name === "expo") uniquePush(items, "React Native");
-      if (name === "vue" || name.startsWith("vue-") || name.startsWith("@vue/")) {
-        uniquePush(items, "Vue");
-      }
-      if (name === "next") uniquePush(items, "Next.js");
-      if (name === "nuxt" || name === "nuxt3") uniquePush(items, "Nuxt");
-      if (name === "@angular/core") uniquePush(items, "Angular");
-      if (name === "svelte" || name === "@sveltejs/kit") uniquePush(items, "Svelte");
-      if (name === "solid-js") uniquePush(items, "SolidJS");
-      if (name === "astro") uniquePush(items, "Astro");
-      if (name === "remix" || name.startsWith("@remix-run/")) uniquePush(items, "Remix");
-      if (name === "umi" || name.startsWith("@umijs/")) uniquePush(items, "Umi");
-      if (name.startsWith("@tarojs/")) uniquePush(items, "Taro");
-      if (name.startsWith("@dcloudio/")) uniquePush(items, "uni-app");
-      if (name === "electron") uniquePush(items, "Electron");
-      if (name === "@tauri-apps/api" || name === "@tauri-apps/cli") uniquePush(items, "Tauri");
-      if (name === "vite") uniquePush(items, "Vite");
-      if (name === "webpack") uniquePush(items, "Webpack");
-      if (name.startsWith("@rspack/")) uniquePush(items, "Rspack");
-      if (name === "tailwindcss") uniquePush(items, "Tailwind CSS");
-      if (name === "unocss") uniquePush(items, "UnoCSS");
-      if (name === "antd" || name === "ant-design-vue" || name.startsWith("@ant-design/")) {
-        uniquePush(items, "Ant Design");
-      }
-      if (name === "element-plus") uniquePush(items, "Element Plus");
-      if (name === "element-ui") uniquePush(items, "Element UI");
-      if (name === "naive-ui") uniquePush(items, "Naive UI");
-      if (name.startsWith("@arco-design/")) uniquePush(items, "Arco Design");
-      if (name === "@mui/material") uniquePush(items, "Material UI");
-      if (name === "vuetify") uniquePush(items, "Vuetify");
-      if (name === "pinia") uniquePush(items, "Pinia");
-      if (name === "redux" || name === "@reduxjs/toolkit") uniquePush(items, "Redux");
-      if (name === "zustand") uniquePush(items, "Zustand");
-      if (name === "@tanstack/react-query" || name === "@tanstack/vue-query") {
-        uniquePush(items, "TanStack Query");
-      }
-      if (name === "express") uniquePush(items, "Express");
-      if (name === "fastify") uniquePush(items, "Fastify");
-      if (name.startsWith("@nestjs/")) uniquePush(items, "NestJS");
-      if (name === "koa") uniquePush(items, "Koa");
-      if (name === "hono") uniquePush(items, "Hono");
-      if (name === "egg") uniquePush(items, "Egg.js");
-      if (name.startsWith("@midwayjs/")) uniquePush(items, "Midway");
-      if (name === "prisma" || name === "@prisma/client") uniquePush(items, "Prisma");
-      if (name === "typeorm") uniquePush(items, "TypeORM");
-      if (name === "drizzle-orm") uniquePush(items, "Drizzle ORM");
-      if (name === "sequelize") uniquePush(items, "Sequelize");
-      if (name === "mongoose") uniquePush(items, "Mongoose");
-      if (name.startsWith("@mikro-orm/")) uniquePush(items, "MikroORM");
-      if (name === "graphql" || name.startsWith("@apollo/")) uniquePush(items, "GraphQL");
-      if (name.startsWith("@trpc/")) uniquePush(items, "tRPC");
     }
   } catch {
     /* ignore malformed manifests */
   }
-}
-
-function scanPythonManifest(root: string, relative: string, items: string[], evidence: string[]) {
-  const text = readText(root, relative);
-  if (!text) return;
-  evidence.push(relative);
-  uniquePush(items, "Python");
-  if (/\bfastapi\b/i.test(text)) uniquePush(items, "FastAPI");
-  if (/\bdjango\b/i.test(text)) uniquePush(items, "Django");
-  if (/\bflask\b/i.test(text)) uniquePush(items, "Flask");
-  if (/\bstarlette\b/i.test(text)) uniquePush(items, "Starlette");
-  if (/\btornado\b/i.test(text)) uniquePush(items, "Tornado");
-  if (/\bsqlalchemy\b/i.test(text)) uniquePush(items, "SQLAlchemy");
-  if (/\balembic\b/i.test(text)) uniquePush(items, "Alembic");
-  if (/\bpydantic\b/i.test(text)) uniquePush(items, "Pydantic");
-  if (/\btortoise-orm\b/i.test(text)) uniquePush(items, "Tortoise ORM");
-  if (/\bsqlmodel\b/i.test(text)) uniquePush(items, "SQLModel");
-  if (/\bcelery\b/i.test(text)) uniquePush(items, "Celery");
-  if (/\blangchain\b/i.test(text)) uniquePush(items, "LangChain");
-  if (/\b(?:torch|pytorch)\b/i.test(text)) uniquePush(items, "PyTorch");
-}
-
-function scanGoMod(root: string, relative: string, items: string[], evidence: string[]) {
-  const text = readText(root, relative);
-  if (!text) return;
-  evidence.push(relative);
-  uniquePush(items, "Go");
-  if (/gin-gonic\/gin/.test(text)) uniquePush(items, "Gin");
-  if (/labstack\/echo/.test(text)) uniquePush(items, "Echo");
-  if (/gofiber\/fiber/.test(text)) uniquePush(items, "Fiber");
-  if (/go-chi\/chi/.test(text)) uniquePush(items, "Chi");
-  if (/go-kratos\/kratos/.test(text)) uniquePush(items, "Kratos");
-  if (/zeromicro\/go-zero/.test(text)) uniquePush(items, "Go-Zero");
-  if (/cloudwego\/hertz/.test(text)) uniquePush(items, "Hertz");
-  if (/cloudwego\/kitex/.test(text)) uniquePush(items, "Kitex");
-  if (/gorm\.io\/gorm/.test(text)) uniquePush(items, "GORM");
-  if (/entgo\.io\/ent/.test(text)) uniquePush(items, "Ent");
-  if (/google\.golang\.org\/grpc/.test(text)) uniquePush(items, "gRPC");
-}
-
-function scanCsproj(root: string, relative: string, items: string[], evidence: string[]) {
-  const text = readText(root, relative);
-  if (!text) return;
-  evidence.push(relative);
-  uniquePush(items, "C# /.NET");
-  if (/Microsoft\.AspNetCore|Microsoft\.NET\.Sdk\.Web/i.test(text)) {
-    uniquePush(items, "ASP.NET Core");
-  }
-  if (/EntityFramework/i.test(text)) uniquePush(items, "Entity Framework");
-  if (/\bDapper\b/i.test(text)) uniquePush(items, "Dapper");
-  if (/\bSqlSugar\b/i.test(text)) uniquePush(items, "SqlSugar");
-  if (/Microsoft\.AspNetCore\.Components\.WebAssembly|Blazor/i.test(text)) {
-    uniquePush(items, "Blazor");
-  }
-  if (/Volo\.Abp/i.test(text)) uniquePush(items, "ABP");
-}
-
-function scanCargo(root: string, relative: string, items: string[], evidence: string[]) {
-  const text = readText(root, relative);
-  if (!text) return;
-  evidence.push(relative);
-  uniquePush(items, "Rust");
-  if (/\bactix-web\b/i.test(text)) uniquePush(items, "Actix Web");
-  if (/\baxum\b/i.test(text)) uniquePush(items, "Axum");
-  if (/\brocket\b/i.test(text)) uniquePush(items, "Rocket");
-  if (/\btokio\b/i.test(text)) uniquePush(items, "Tokio");
-  if (/\bdiesel\b/i.test(text)) uniquePush(items, "Diesel");
-  if (/\bsea-orm\b/i.test(text)) uniquePush(items, "SeaORM");
-  if (/\bsqlx\b/i.test(text)) uniquePush(items, "SQLx");
-  if (/\btauri\b/i.test(text)) uniquePush(items, "Tauri");
 }
 
 function scanComposer(root: string, relative: string, items: string[], evidence: string[]) {
@@ -212,32 +226,15 @@ function scanComposer(root: string, relative: string, items: string[], evidence:
     uniquePush(items, "PHP");
     const deps = { ...json.require, ...json["require-dev"] };
     for (const name of Object.keys(deps || {})) {
-      if (name === "laravel/framework") uniquePush(items, "Laravel");
-      if (name.startsWith("symfony/")) uniquePush(items, "Symfony");
-      if (name === "topthink/framework") uniquePush(items, "ThinkPHP");
-      if (name.startsWith("hyperf/")) uniquePush(items, "Hyperf");
-      if (name.startsWith("yiisoft/")) uniquePush(items, "Yii");
-      if (name === "doctrine/orm") uniquePush(items, "Doctrine");
+      const exact = COMPOSER_EXACT_MAP[name];
+      if (exact) uniquePush(items, exact);
+      for (const [prefix, label] of COMPOSER_PREFIX_RULES) {
+        if (name.startsWith(prefix)) uniquePush(items, label);
+      }
     }
   } catch {
     /* ignore malformed composer.json */
   }
-}
-
-function scanGemfile(root: string, relative: string, items: string[], evidence: string[]) {
-  const text = readText(root, relative);
-  if (!text) return;
-  evidence.push(relative);
-  uniquePush(items, "Ruby");
-  if (/['"]rails['"]/.test(text)) uniquePush(items, "Rails");
-}
-
-function scanPubspec(root: string, relative: string, items: string[], evidence: string[]) {
-  const text = readText(root, relative);
-  if (!text) return;
-  evidence.push(relative);
-  uniquePush(items, "Dart");
-  if (/\bflutter\s*:/m.test(text)) uniquePush(items, "Flutter");
 }
 
 function isWechatMiniProgramAppJson(root: string, relative: string): boolean {
@@ -265,9 +262,34 @@ export function scanTechStackFromSnapshot(snapshot: RepoFileSnapshot): TechStack
     const lowerBase = base.toLowerCase();
 
     if (base === "pom.xml") {
-      scanPom(snapshot.root, entry.relative, items, evidence);
+      const text = scanTextManifest(
+        snapshot.root,
+        entry.relative,
+        ["Java"],
+        POM_RULES,
+        items,
+        evidence,
+        120_000,
+      );
+      if (text) {
+        if (/maven/i.test(entry.relative) || /<project[\s>]/.test(text)) uniquePush(items, "Maven");
+        const version =
+          text.match(/<maven\.compiler\.(?:source|release)>\s*([\d.]+)\s*</)?.[1] ||
+          text.match(/<java\.version>\s*([\d.]+)\s*</)?.[1];
+        if (version) uniquePush(items, "Java " + version);
+      }
     } else if (/^build\.gradle(\.kts)?$/.test(base)) {
-      scanGradle(snapshot.root, entry.relative, items, evidence);
+      const text = scanTextManifest(
+        snapshot.root,
+        entry.relative,
+        ["Java", "Gradle"],
+        GRADLE_RULES,
+        items,
+        evidence,
+      );
+      if (text && (entry.relative.endsWith(".kts") || /\bkotlin\b/i.test(text))) {
+        uniquePush(items, "Kotlin");
+      }
     } else if (base === "package.json") {
       scanPackageJson(snapshot.root, entry.relative, items, evidence);
     } else if (
@@ -277,19 +299,33 @@ export function scanTechStackFromSnapshot(snapshot: RepoFileSnapshot): TechStack
       base === "setup.cfg" ||
       /^requirements(.+)?\.txt$/i.test(base)
     ) {
-      scanPythonManifest(snapshot.root, entry.relative, items, evidence);
+      scanTextManifest(snapshot.root, entry.relative, ["Python"], PYTHON_RULES, items, evidence);
     } else if (base === "go.mod") {
-      scanGoMod(snapshot.root, entry.relative, items, evidence);
+      scanTextManifest(snapshot.root, entry.relative, ["Go"], GO_RULES, items, evidence);
     } else if (base.endsWith(".csproj")) {
-      scanCsproj(snapshot.root, entry.relative, items, evidence);
+      scanTextManifest(snapshot.root, entry.relative, ["C# /.NET"], CSPROJ_RULES, items, evidence);
     } else if (base === "Cargo.toml") {
-      scanCargo(snapshot.root, entry.relative, items, evidence);
+      scanTextManifest(snapshot.root, entry.relative, ["Rust"], CARGO_RULES, items, evidence);
     } else if (base === "composer.json") {
       scanComposer(snapshot.root, entry.relative, items, evidence);
     } else if (base === "Gemfile") {
-      scanGemfile(snapshot.root, entry.relative, items, evidence);
+      scanTextManifest(
+        snapshot.root,
+        entry.relative,
+        ["Ruby"],
+        [[/['"]rails['"]/, "Rails"]],
+        items,
+        evidence,
+      );
     } else if (base === "pubspec.yaml") {
-      scanPubspec(snapshot.root, entry.relative, items, evidence);
+      scanTextManifest(
+        snapshot.root,
+        entry.relative,
+        ["Dart"],
+        [[/\bflutter\s*:/m, "Flutter"]],
+        items,
+        evidence,
+      );
     } else if (base === "Package.swift") {
       uniquePush(items, "Swift");
       evidence.push(entry.relative);

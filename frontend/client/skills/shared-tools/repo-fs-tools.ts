@@ -1,88 +1,37 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { AgentTool } from "../../runtime/index.ts";
+import {
+  CODE_SEARCH_BINARY_EXTENSIONS,
+  CODE_SEARCH_IGNORE_DIRS,
+  isPathInside,
+  type AgentTool,
+} from "../../runtime/index.ts";
 
 const OBJECT = {
   type: "object",
   additionalProperties: false,
 } as const;
 
-const IGNORE_DIRS = new Set([
-  ".git",
-  "node_modules",
-  "target",
-  "build",
-  "dist",
-  "out",
-  "coverage",
-  "vendor",
-  "__pycache__",
-  "venv",
-  ".venv",
-  "env",
-  "bin",
-  "obj",
-  ".gradle",
-  ".idea",
-  ".vscode",
-  ".next",
-  ".nuxt",
-  ".output",
-  ".turbo",
-  ".cache",
-  ".svelte-kit",
-  ".umi",
-  ".pytest_cache",
-  ".ruff_cache",
-  ".mypy_cache",
-  "Pods",
-  "DerivedData",
-]);
-
-const BINARY_EXTENSIONS = new Set([
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".gif",
-  ".webp",
-  ".ico",
-  ".bmp",
-  ".woff",
-  ".woff2",
-  ".ttf",
-  ".eot",
-  ".otf",
-  ".pdf",
-  ".zip",
-  ".gz",
-  ".tar",
-  ".tgz",
-  ".jar",
-  ".war",
-  ".class",
-  ".exe",
-  ".dll",
-  ".so",
-  ".dylib",
-  ".pyc",
-  ".sqlite",
-  ".db",
-]);
-
 function safeRelative(root: string, value: unknown) {
   if (typeof value !== "string" || !value.trim()) throw new Error("path 无效");
   const normalized = value.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!normalized || normalized.split("/").includes("..")) throw new Error("path 无效");
-  const absolute = path.resolve(root, normalized);
-  const rootResolved = path.resolve(root);
-  if (absolute !== rootResolved && !absolute.startsWith(rootResolved + path.sep)) {
+  const rootReal = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+  const absolute = path.resolve(rootReal, normalized);
+  if (!isPathInside(rootReal, absolute)) {
     throw new Error("path 越界");
+  }
+  if (fs.existsSync(absolute)) {
+    const targetReal = fs.realpathSync(absolute);
+    if (!isPathInside(rootReal, targetReal)) {
+      throw new Error("path 越界");
+    }
   }
   return { absolute, relative: normalized };
 }
 
 function shouldSkipDir(name: string): boolean {
-  return IGNORE_DIRS.has(name) || (name.startsWith(".") && name !== ".");
+  return CODE_SEARCH_IGNORE_DIRS.has(name) || (name.startsWith(".") && name !== ".");
 }
 
 /**
@@ -243,7 +192,7 @@ export function createRepoFsTools(root: string): AgentTool[] {
           return { error: "文件不存在" };
         }
         const ext = path.extname(target.relative).toLowerCase();
-        if (BINARY_EXTENSIONS.has(ext)) {
+        if (CODE_SEARCH_BINARY_EXTENSIONS.has(ext)) {
           return { error: "不支持读取二进制文件" };
         }
         const raw = fs.readFileSync(target.absolute);

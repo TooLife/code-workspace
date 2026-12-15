@@ -3,14 +3,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { gitExecution } from "../git/context.ts";
 const git = (cwd: string, ...args: string[]) =>
-  execFileSync(gitExecution.getStore()?.executable || "git", ["-C", cwd, ...args], {
-    encoding: "utf8",
-    timeout: 15000,
-    maxBuffer: 4 * 1024 * 1024,
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  }).trim();
-const inside = (root: string, target: string) => target.startsWith(root + path.sep);
+  execFileSync(
+    gitExecution.getStore()?.executable || "git",
+    [...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []), "-C", cwd, ...args],
+    {
+      encoding: "utf8",
+      timeout: 15000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  ).trim();
+const normalizeForCompare = (value: string) =>
+  process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+const samePath = (left: string, right: string) =>
+  normalizeForCompare(left) === normalizeForCompare(right);
+const inside = (root: string, target: string) => {
+  const rel = path.relative(normalizeForCompare(root), normalizeForCompare(target));
+  return Boolean(rel && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+};
 export function removeLocalWorkspace(options: {
   id: string;
   parentDirectory: string;
@@ -39,7 +50,7 @@ export function removeLocalWorkspace(options: {
   const file = path.join(root, path.basename(requestedFile));
   // Only dedicated, directly managed workspace directories may be removed.
   if (
-    path.dirname(root) !== parent ||
+    !samePath(path.dirname(root), parent) ||
     !/^(cw-|requirements-).+/.test(path.basename(root)) ||
     (hasFile && fs.lstatSync(file).isSymbolicLink())
   )
@@ -49,7 +60,7 @@ export function removeLocalWorkspace(options: {
     const declared = path.resolve(mount.folder_path);
     if (!inside(root, declared) || !fs.existsSync(declared)) continue;
     const real = fs.realpathSync(declared);
-    if (real !== declared) throw new Error("Workspace 内有符号链接挂载，请先移除链接");
+    if (!samePath(real, declared)) throw new Error("Workspace 内有符号链接挂载，请先移除链接");
     const top = fs.realpathSync(git(real, "rev-parse", "--show-toplevel"));
     if (!inside(root, top)) throw new Error("挂载目录并非独立仓库，拒绝清理");
     repositories.add(top);
@@ -140,14 +151,12 @@ export function removeLocalWorkspace(options: {
       );
     if (!linked && git(repo, "stash", "list"))
       warnings.push(`${repo} 存在 stash，将随 Git 数据备份保留，工作目录仍会删除。`);
-    if (
-      !linked &&
-      git(repo, "worktree", "list", "--porcelain")
-        .split("\n")
-        .filter((l) => l.startsWith("worktree ")).length > 1
-    )
+    const worktreeLines = git(repo, "worktree", "list", "--porcelain")
+      .split(/\r?\n/)
+      .map((line) => line.trim());
+    if (!linked && worktreeLines.filter((l) => l.startsWith("worktree ")).length > 1)
       throw new Error("仓库仍有其他 worktree，不能删除其主仓库");
-    if (git(repo, "worktree", "list", "--porcelain").includes("\nlocked"))
+    if (worktreeLines.some((l) => l === "locked" || l.startsWith("locked ")))
       throw new Error("仓库有锁定的 worktree，请先解锁");
     return { repo, common, linked };
   });

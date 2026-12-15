@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,11 +14,19 @@ from app.modules.notifications.schemas import NotificationChannelInput, ReplaceN
 
 def _valid_webhook(channel: NotificationChannelInput) -> None:
     webhook = channel.webhook
-    if not webhook.startswith("https://") or " " in webhook:
+    if not webhook.startswith("https://") or any(ch.isspace() for ch in webhook):
         raise AppError("Webhook 地址无效", code="WEBHOOK_INVALID")
-    if channel.platform == "wecom" and "qyapi.weixin.qq.com/cgi-bin/webhook/send" not in webhook:
+    parsed = urlsplit(webhook)
+    if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
+        raise AppError("Webhook 地址无效", code="WEBHOOK_INVALID")
+    host = (parsed.hostname or "").lower()
+    if channel.platform == "wecom" and (
+        host != "qyapi.weixin.qq.com" or parsed.path != "/cgi-bin/webhook/send"
+    ):
         raise AppError("请填写企业微信官方群机器人地址", code="WEBHOOK_INVALID")
-    if channel.platform == "feishu" and "open.feishu.cn/open-apis/bot/v2/hook/" not in webhook:
+    if channel.platform == "feishu" and (
+        host != "open.feishu.cn" or not parsed.path.startswith("/open-apis/bot/v2/hook/")
+    ):
         raise AppError("请填写飞书官方群机器人地址", code="WEBHOOK_INVALID")
 
 

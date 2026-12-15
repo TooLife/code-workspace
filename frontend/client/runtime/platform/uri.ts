@@ -28,6 +28,7 @@ export function spawnPlatformCommand(
   return new Promise((resolve, reject) => {
     const child = spawn(invocation.command, invocation.args, {
       stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
     });
     let stderr = "";
     const timer = setTimeout(() => {

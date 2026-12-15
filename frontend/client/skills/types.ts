@@ -1,8 +1,10 @@
 import type {
+  AiModelRole,
   AiSettings,
   ChatActionProposal,
   ChatAgentStep,
   FlightRecorder,
+  ResolvedAiRoute,
 } from "../runtime/index.ts";
 import type { ClientState } from "../state.ts";
 
@@ -15,11 +17,15 @@ export type SkillBudgetConfig = {
   timeoutMs?: number;
 };
 
+export type SkillRunnerKind = "builtin" | "declarative";
+
 export type SkillManifest = {
   id: string;
   name: string;
   description: string;
   mode: SkillMode;
+  runner?: SkillRunnerKind;
+  modelRole?: AiModelRole;
   longRunning: boolean;
   targetEntity: SkillTargetEntity;
   tools: string[];
@@ -52,6 +58,7 @@ export type SkillChatInvocation = {
   apiOrigin: string;
   loadState: () => ClientState;
   settings: AiSettings;
+  resolveSettingsForRole?: (role: AiModelRole) => ResolvedAiRoute;
   userMessage: string;
   mentions: Array<{ type: string; id: string; label: string }>;
   params?: Record<string, unknown>;

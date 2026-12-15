@@ -1,5 +1,60 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "./client.ts";
+import { ApiClientError, apiFetch, readSseStream } from "./client.ts";
+
+export type PublicAiModelProfile = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  apiKeySet: boolean;
+  contextLimit?: number;
+};
+
+export type AiModelRole = "chat" | "coordinator" | "worker" | "compact";
+
+export type AvailableAiModel = {
+  id: string;
+  ownedBy?: string;
+};
+
+export type AiModelsResponse = {
+  configured: boolean;
+  baseUrl: string;
+  models: AvailableAiModel[];
+  error?: string;
+};
+
+export type PublicMcpServerConfig = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: "stdio" | "http";
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  secretEnvKeys?: string[];
+  secretHeaderKeys?: string[];
+  approvalPolicy?: "auto_readonly" | "always_confirm_writes" | "confirm_all";
+  timeoutMs?: number;
+  status?: {
+    ok: boolean;
+    toolCount: number;
+    tools: Array<{
+      name: string;
+      qualifiedName: string;
+      description: string;
+      readOnly: boolean;
+      approvalMode?: "auto" | "sql_write_only" | "confirm";
+    }>;
+    latencyMs: number;
+    checkedAt: string;
+    serverInfo?: { name?: string; version?: string };
+    error?: string;
+  } | null;
+};
 
 export type LocalSettings = {
   root: string;
@@ -8,8 +63,12 @@ export type LocalSettings = {
   gitReady?: boolean;
   mountedWorkspaceCount?: number;
   tools?: Record<string, string>;
-  paths?: { workspaces?: string; reports?: string };
+  toolAvailability?: Record<string, boolean>;
+  paths?: { workspaces?: string; reports?: string; skills?: string };
   ai?: { baseUrl: string; model: string; apiKeySet: boolean };
+  aiProfiles?: PublicAiModelProfile[];
+  aiRouting?: Partial<Record<AiModelRole, string>>;
+  mcpServers?: PublicMcpServerConfig[];
 };
 
 export type AgentSession = {
@@ -19,6 +78,10 @@ export type AgentSession = {
   status?: string;
   updatedAt?: string;
   target?: string;
+  latestSummary?: string;
+  touchedFiles?: string[];
+  pendingOrBlocked?: string;
+  turnCount?: number;
 };
 
 export function useLocalMounts() {
@@ -37,6 +100,20 @@ export function isWorkspaceMounted(
   mounts?: Array<{ workspaceId: string }>,
 ): boolean {
   return Boolean(mounts?.some((mount) => mount.workspaceId === workspaceId));
+}
+
+/** 按本机探测结果排序：可用工具排在前面，本机未安装的排在后面并标注 available=false。 */
+export function sortToolsByAvailability<T extends { id: string }>(
+  tools: readonly T[],
+  availability?: Record<string, boolean>,
+): Array<T & { available: boolean }> {
+  const annotated = tools.map((tool) => ({
+    ...tool,
+    available: availability === undefined ? true : availability[tool.id] === true,
+  }));
+  const availableTools = annotated.filter((tool) => tool.available);
+  const unavailableTools = annotated.filter((tool) => !tool.available);
+  return [...availableTools, ...unavailableTools];
 }
 
 export function effectiveWorkspaceKind(
@@ -59,7 +136,31 @@ export function useLocalSettings() {
 
 export function useTestAiModel() {
   return useMutation({
-    mutationFn: () => apiFetch<{ success: boolean }>("/local/ai/test", { method: "POST" }),
+    mutationFn: (profileId?: string) =>
+      apiFetch<{ success: boolean; profileId?: string; model?: string }>("/local/ai/test", {
+        method: "POST",
+        body: JSON.stringify(profileId ? { profileId } : {}),
+      }),
+  });
+}
+
+export function useAiModels(options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: ["local-ai-models"],
+    queryFn: () => apiFetch<AiModelsResponse>("/local/ai/models"),
+    enabled: options?.enabled ?? true,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useRefreshAiModels() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiFetch<AiModelsResponse>("/local/ai/models?refresh=1"),
+    onSuccess: (data) => {
+      client.setQueryData(["local-ai-models"], data);
+    },
   });
 }
 
@@ -70,12 +171,280 @@ export function useSaveLocalSettings() {
       git?: string;
       tools?: Record<string, string>;
       ai?: { baseUrl?: string; model?: string; apiKey?: string };
+      aiProfiles?: Array<{
+        id: string;
+        name: string;
+        baseUrl: string;
+        model: string;
+        apiKey?: string;
+        contextLimit?: number;
+      }>;
+      aiRouting?: Partial<Record<AiModelRole, string>>;
     }) =>
       apiFetch<LocalSettings>("/local/settings", {
         method: "PATCH",
         body: JSON.stringify(body),
       }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["local-settings"] }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["local-ai-models"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export function useMcpServers() {
+  return useQuery({
+    queryKey: ["local-mcp-servers"],
+    queryFn: () => apiFetch<{ items: PublicMcpServerConfig[] }>("/local/mcp/servers"),
+    staleTime: 15_000,
+  });
+}
+
+export function useSaveMcpServer() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (server: {
+      id: string;
+      name: string;
+      enabled: boolean;
+      transport: "stdio" | "http";
+      command?: string;
+      args?: string[];
+      cwd?: string;
+      url?: string;
+      env?: Record<string, string>;
+      headers?: Record<string, string>;
+      approvalPolicy?: "auto_readonly" | "always_confirm_writes" | "confirm_all";
+      timeoutMs?: number;
+    }) =>
+      apiFetch<{ server: PublicMcpServerConfig }>(
+        `/local/mcp/servers/${encodeURIComponent(server.id)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(server),
+        },
+      ),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-mcp-servers"] });
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export function useDeleteMcpServer() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<void>(`/local/mcp/servers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-mcp-servers"] });
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export function useTestMcpServer() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<{
+        ok: boolean;
+        serverId: string;
+        serverName: string;
+        toolCount: number;
+        tools: Array<{
+          name: string;
+          qualifiedName: string;
+          description: string;
+          readOnly: boolean;
+          approvalMode?: "auto" | "sql_write_only" | "confirm";
+        }>;
+        latencyMs: number;
+        checkedAt: string;
+        error?: string;
+      }>(`/local/mcp/servers/${encodeURIComponent(id)}/test`, { method: "POST" }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-mcp-servers"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export type SkillCatalogItem = {
+  id: string;
+  name: string;
+  description: string;
+  mode: "isolated" | "inline";
+  runner?: "builtin" | "declarative";
+  modelRole?: AiModelRole;
+  longRunning: boolean;
+  targetEntity: "release" | "repository" | "workspace" | "requirement" | "none";
+  tools: string[];
+  triggers: string[];
+  budget: { maxRounds?: number; maxTokens?: number; timeoutMs?: number };
+  source: "builtin" | "user";
+  isBuiltin: boolean;
+  hasUserOverride: boolean;
+  runnable: boolean;
+  runnerKind: "inline" | "builtin" | "declarative";
+  enabled: boolean;
+  promptTokens: number;
+  prompt: string;
+};
+
+export type DeclarativeToolOption = {
+  id: string;
+  label: string;
+  category: "code" | "workbench" | "mcp";
+  description: string;
+};
+
+export type AgentToolCatalogItem = {
+  name: string;
+  label: string;
+  category: string;
+  scope: "chat" | "skill";
+  access: "read" | "write_confirm" | "meta";
+  description: string;
+  parameters: Record<string, unknown>;
+  tokens: number;
+  enabled: boolean;
+  canDisable: boolean;
+};
+
+export type AgentToolsCatalogResponse = {
+  items: AgentToolCatalogItem[];
+  disabledTools: string[];
+  summary: {
+    total: number;
+    chatTools: number;
+    skillTools: number;
+    enabledCount: number;
+    disabledCount: number;
+    totalTokens: number;
+  };
+};
+
+export function useAgentToolsCatalog() {
+  return useQuery({
+    queryKey: ["local-agent-tools"],
+    queryFn: () => apiFetch<AgentToolsCatalogResponse>("/local/agent/tools"),
+    staleTime: 15_000,
+  });
+}
+
+export function useToggleAgentTool() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { name: string; enabled: boolean }) =>
+      apiFetch<{ name: string; enabled: boolean; disabledTools: string[] }>(
+        `/local/agent/tools/${encodeURIComponent(input.name)}/enabled`,
+        { method: "PUT", body: JSON.stringify({ enabled: input.enabled }) },
+      ),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-agent-tools"] });
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export function useResetAgentTools() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<{ disabledTools: string[] }>("/local/agent/tools/reset", {
+        method: "POST",
+        body: "{}",
+      }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-agent-tools"] });
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export function useSkillCatalog() {
+  return useQuery({
+    queryKey: ["local-skill-catalog"],
+    queryFn: () =>
+      apiFetch<{
+        items: SkillCatalogItem[];
+        summary?: {
+          total: number;
+          builtinCount: number;
+          customCount: number;
+          enabledCount: number;
+        };
+        declarativeTools: DeclarativeToolOption[];
+        userSkillsDir: string;
+      }>("/local/skills/catalog"),
+    staleTime: 15_000,
+  });
+}
+
+export function useToggleSkillEnabled() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; enabled: boolean }) =>
+      apiFetch<{ id: string; enabled: boolean; disabledSkills: string[] }>(
+        `/local/skills/${encodeURIComponent(input.id)}/enabled`,
+        { method: "PUT", body: JSON.stringify({ enabled: input.enabled }) },
+      ),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-skill-catalog"] });
+      void client.invalidateQueries({ queryKey: ["agent-skills"] });
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export function useSaveCustomSkill() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      id: string;
+      name: string;
+      description: string;
+      mode: "isolated" | "inline";
+      modelRole?: AiModelRole;
+      longRunning?: boolean;
+      targetEntity?: "release" | "repository" | "workspace" | "requirement" | "none";
+      tools?: string[];
+      triggers?: string[];
+      budget?: { maxRounds?: number; maxTokens?: number; timeoutMs?: number };
+      prompt: string;
+    }) =>
+      apiFetch<SkillCatalogItem>(`/local/skills/${encodeURIComponent(input.id)}`, {
+        method: "PUT",
+        body: JSON.stringify(input),
+      }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-skill-catalog"] });
+      void client.invalidateQueries({ queryKey: ["agent-skills"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export function useDeleteCustomSkill() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<{ deleted: boolean; revertedToBuiltin: boolean }>(
+        `/local/skills/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["local-skill-catalog"] });
+      void client.invalidateQueries({ queryKey: ["agent-skills"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
   });
 }
 
@@ -154,23 +523,6 @@ export function useCloneRepository() {
   });
 }
 
-export function useSaveRepositoryPath() {
-  return useMutation({
-    mutationFn: async (repositoryId: string) => {
-      const selected = await apiFetch<{ path?: string } | undefined>("/local/directories/select", {
-        method: "POST",
-        body: JSON.stringify({}),
-      });
-      if (!selected?.path) return "";
-      const saved = await apiFetch<{ path: string }>(`/local/repositories/${repositoryId}/path`, {
-        method: "POST",
-        body: JSON.stringify({ path: selected.path }),
-      });
-      return saved.path;
-    },
-  });
-}
-
 export type MountCommitPage = {
   commits: Array<{
     hash: string;
@@ -204,25 +556,6 @@ export function useMountCommits(
       );
     },
     enabled,
-  });
-}
-
-export function useMergeBranch() {
-  return useMutation({
-    mutationFn: (input: {
-      workspaceId: string;
-      repositoryId: string;
-      branch: string;
-      target: "test" | "staging";
-    }) =>
-      apiFetch<
-        | { status: "merged"; source: string; target: string; commit: string }
-        | { status: "contained"; source: string; target: string }
-        | { status: "conflict"; source: string; target: string; files: string[] }
-      >(`/local/workspaces/${input.workspaceId}/repositories/${input.repositoryId}/merge`, {
-        method: "POST",
-        body: JSON.stringify({ target: input.target, branch: input.branch }),
-      }),
   });
 }
 
@@ -325,28 +658,439 @@ export function useReleaseAudit(releaseId: string) {
   });
 }
 
-export function useAuditRelease() {
-  const client = useQueryClient();
+export type ManagedCliTool =
+  "claudecode-cli" | "codex-cli" | "cursor-cli" | "opencode-cli" | "grok-cli";
+
+export type ManagedCliTier = "tier1" | "tier2";
+export type ManagedCliPermissionMode = "plan" | "edit" | "auto";
+export type ManagedCliResumeMode = "fresh" | "native" | "fallback_handoff";
+
+export type ManagedCliUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd?: number;
+  durationMs?: number;
+  numTurns?: number;
+};
+
+export type ManagedCliEventKind =
+  | "session_init"
+  | "thinking"
+  | "assistant_text"
+  | "tool_use"
+  | "tool_result"
+  | "result"
+  | "error"
+  | "status";
+
+export type ManagedCliStructuredEvent = {
+  seq: number;
+  timestamp: string;
+  kind: ManagedCliEventKind;
+  summary: string;
+  detail?: string;
+  toolName?: string;
+  toolId?: string;
+  filePath?: string;
+  isError?: boolean;
+  sessionId?: string;
+  model?: string;
+  usage?: ManagedCliUsage;
+};
+
+export type AcceptanceFileChange = {
+  path: string;
+  status: "M" | "A" | "D" | "R" | "U" | "??";
+  insertions: number;
+  deletions: number;
+  binary?: boolean;
+  preexistingDirty?: boolean;
+  patch?: string;
+  patchTruncated?: boolean;
+};
+
+export type AcceptanceCommitEntry = {
+  sha: string;
+  subject: string;
+};
+
+export type AcceptanceRepoReport = {
+  repositoryId?: string;
+  alias: string;
+  folderPath: string;
+  branch: string;
+  headBefore: string;
+  headAfter: string;
+  newCommits: AcceptanceCommitEntry[];
+  files: AcceptanceFileChange[];
+  untouchedPreexistingFiles?: string[];
+  insertions: number;
+  deletions: number;
+};
+
+export type ManagedCliAcceptanceReport = {
+  collectedAt: string;
+  hasChanges: boolean;
+  totals: {
+    scannedRepos: number;
+    changedRepos: number;
+    changedFiles: number;
+    insertions: number;
+    deletions: number;
+    newCommits: number;
+    untouchedPreexistingFiles?: number;
+  };
+  repos: AcceptanceRepoReport[];
+  requirement?: {
+    id: string;
+    key?: string;
+    title: string;
+    acceptanceItems: Array<{ content: string; checked: boolean }>;
+  };
+};
+
+export type ManagedCliRun = {
+  runId: string;
+  threadId: string;
+  parentRunId?: string;
+  turnIndex: number;
+  workspaceId: string;
+  tool: ManagedCliTool;
+  tier: ManagedCliTier;
+  permissionMode: ManagedCliPermissionMode;
+  cwd: string;
+  prompt: string;
+  commandPreview: string;
+  briefPath?: string;
+  resumeMode?: ManagedCliResumeMode;
+  resumeFallbackReason?: string;
+  resumedFromSessionId?: string;
+  externalSessionId?: string;
+  model?: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  exitCode: number | null;
+  signal: string | null;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  output: string;
+  outputTruncated?: boolean;
+  events: ManagedCliStructuredEvent[];
+  eventsTruncated?: boolean;
+  finalSummary?: string;
+  usage?: ManagedCliUsage;
+  acceptance?: ManagedCliAcceptanceReport;
+  error?: string;
+};
+
+export const MANAGED_CLI_TOOL_OPTIONS: Array<{
+  id: ManagedCliTool;
+  label: string;
+  tier: ManagedCliTier;
+  summary: string;
+}> = [
+  {
+    id: "claudecode-cli",
+    label: "Claude Code CLI",
+    tier: "tier1",
+    summary: "Tier 1 · 结构化流式 + 多轮续聊",
+  },
+  {
+    id: "cursor-cli",
+    label: "Cursor Agent CLI",
+    tier: "tier1",
+    summary: "Tier 1 · 结构化流式 + 多轮续聊",
+  },
+  { id: "codex-cli", label: "Codex CLI", tier: "tier2", summary: "Tier 2 · 通用托管 + Diff 验收" },
+  {
+    id: "opencode-cli",
+    label: "OpenCode CLI",
+    tier: "tier2",
+    summary: "Tier 2 · 通用托管 + Diff 验收",
+  },
+  {
+    id: "grok-cli",
+    label: "Grok Build CLI",
+    tier: "tier1",
+    summary: "Tier 1 · 结构化流式 + 多轮续聊",
+  },
+];
+
+export const MANAGED_CLI_PERMISSION_OPTIONS: Array<{
+  id: ManagedCliPermissionMode;
+  label: string;
+  hint: string;
+}> = [
+  { id: "plan", label: "只读分析（plan）", hint: "仅分析代码与输出方案，不修改本地文件" },
+  { id: "edit", label: "编辑代码（edit，默认）", hint: "允许编辑工作区代码，不放开高危全权命令" },
+  {
+    id: "auto",
+    label: "全自动高权限（auto）",
+    hint: "跳过交互权限审批直接执行编辑与命令，请仅在受控分支使用",
+  },
+];
+
+export function useLaunchTool() {
   return useMutation({
-    mutationFn: (releaseId: string) =>
-      apiFetch<{ id: string; result: string; summary: string }>(
-        `/local/releases/${releaseId}/audit`,
-        { method: "POST" },
+    mutationFn: (input: {
+      workspaceId: string;
+      ide: string;
+      repositoryId?: string;
+      writeHandoff?: boolean;
+      handoffNote?: string;
+      injectPrompt?: boolean;
+      initialPrompt?: string;
+      copyPromptToClipboard?: boolean;
+    }) =>
+      apiFetch<{
+        opened: boolean;
+        injectedPrompt?: boolean;
+        copiedPrompt?: boolean;
+        guiPrompt?: string;
+        briefPath?: string;
+        briefFilename?: string;
+        launchPrompt?: string;
+      }>("/local/tools/launch", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+  });
+}
+
+export function useHandoffCliRunToGui() {
+  return useMutation({
+    mutationFn: (input: { runId: string }) =>
+      apiFetch<{
+        opened: boolean;
+        mode: "session_resume" | "workspace_open";
+        tool: string;
+        label: string;
+        target?: string;
+        copiedPrompt?: boolean;
+      }>(`/local/cli-runs/${encodeURIComponent(input.runId)}/handoff-gui`, {
+        method: "POST",
+      }),
+  });
+}
+
+export function useWorkspaceCliRuns(workspaceId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["workspace-cli-runs", workspaceId],
+    queryFn: () =>
+      apiFetch<{ items: ManagedCliRun[] }>(
+        `/local/workspaces/${encodeURIComponent(workspaceId)}/cli-runs`,
       ),
-    onSuccess: (_result, releaseId) => {
-      client.invalidateQueries({ queryKey: ["reviews"] });
-      client.invalidateQueries({ queryKey: ["release-audit", releaseId] });
+    enabled: enabled && Boolean(workspaceId),
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? [];
+      return items.some((item) => item.status === "running") ? 3000 : false;
     },
   });
 }
 
-export function useLaunchTool() {
+export function useCliRunThread(runId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["cli-run-thread", runId],
+    queryFn: () =>
+      apiFetch<{ threadId: string; items: ManagedCliRun[] }>(
+        `/local/cli-runs/${encodeURIComponent(runId)}/thread`,
+      ),
+    enabled: enabled && Boolean(runId),
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? [];
+      return items.some((item) => item.status === "running") ? 3000 : false;
+    },
+  });
+}
+
+export function useStartManagedCliRun() {
+  const client = useQueryClient();
   return useMutation({
-    mutationFn: (input: { workspaceId: string; ide: string; repositoryId?: string }) =>
-      apiFetch<{ opened: boolean }>("/local/tools/launch", {
+    mutationFn: (input: {
+      workspaceId: string;
+      tool?: ManagedCliTool;
+      prompt: string;
+      writeHandoff?: boolean;
+      handoffNote?: string;
+      repositoryId?: string;
+      permissionMode?: ManagedCliPermissionMode;
+      resumeRunId?: string;
+    }) =>
+      apiFetch<{ run: ManagedCliRun }>(
+        `/local/workspaces/${encodeURIComponent(input.workspaceId)}/cli-runs`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ...(input.tool ? { tool: input.tool } : {}),
+            prompt: input.prompt,
+            ...(input.writeHandoff !== undefined ? { writeHandoff: input.writeHandoff } : {}),
+            ...(input.handoffNote ? { handoffNote: input.handoffNote } : {}),
+            ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}),
+            ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+            ...(input.resumeRunId ? { resumeRunId: input.resumeRunId } : {}),
+          }),
+        },
+      ),
+    onSuccess: (data, vars) => {
+      void client.invalidateQueries({
+        queryKey: ["workspace-cli-runs", data.run.workspaceId],
+      });
+      void client.invalidateQueries({
+        queryKey: ["cli-run-thread", data.run.threadId],
+      });
+      if (vars.resumeRunId) {
+        void client.invalidateQueries({
+          queryKey: ["cli-run-thread", vars.resumeRunId],
+        });
+      }
+    },
+  });
+}
+
+export function useCancelManagedCliRun() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { runId: string; workspaceId: string; threadId?: string }) =>
+      apiFetch<{ run: ManagedCliRun }>(
+        `/local/cli-runs/${encodeURIComponent(input.runId)}/cancel`,
+        { method: "POST" },
+      ),
+    onSuccess: (data, vars) => {
+      void client.invalidateQueries({ queryKey: ["workspace-cli-runs", vars.workspaceId] });
+      void client.invalidateQueries({ queryKey: ["agent-sessions", vars.workspaceId] });
+      void client.invalidateQueries({
+        queryKey: ["cli-run-thread", vars.threadId || data.run.threadId || vars.runId],
+      });
+    },
+  });
+}
+
+export type ManagedCliEventStreamPayload = {
+  event: ManagedCliStructuredEvent;
+  externalSessionId?: string;
+  model?: string;
+  usage?: ManagedCliUsage;
+  finalSummary?: string;
+};
+
+export async function streamManagedCliRun(
+  runId: string,
+  handlers: {
+    onMeta?: (run: ManagedCliRun) => void;
+    onEvent?: (payload: ManagedCliEventStreamPayload) => void;
+    onChunk?: (chunk: string, stream: "stdout" | "stderr") => void;
+    onDone?: (run: ManagedCliRun) => void;
+  },
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`/local/cli-runs/${encodeURIComponent(runId)}/stream`, {
+    method: "GET",
+    signal,
+  });
+  if (!response.ok) {
+    throw new ApiClientError("连接托管 CLI 日志流失败", response.status);
+  }
+  if (!response.body) return;
+  await readSseStream(response.body, (eventName, parsed) => {
+    if (eventName === "cli_meta" && parsed.run) {
+      handlers.onMeta?.(parsed.run as ManagedCliRun);
+    } else if (eventName === "cli_event" && parsed.event) {
+      handlers.onEvent?.({
+        event: parsed.event as ManagedCliStructuredEvent,
+        ...(typeof parsed.externalSessionId === "string"
+          ? { externalSessionId: parsed.externalSessionId }
+          : {}),
+        ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+        ...(parsed.usage ? { usage: parsed.usage as ManagedCliUsage } : {}),
+        ...(typeof parsed.finalSummary === "string" ? { finalSummary: parsed.finalSummary } : {}),
+      });
+    } else if (eventName === "cli_chunk" && typeof parsed.chunk === "string") {
+      handlers.onChunk?.(parsed.chunk, parsed.stream === "stderr" ? "stderr" : "stdout");
+    } else if (eventName === "cli_done" && parsed.run) {
+      handlers.onDone?.(parsed.run as ManagedCliRun);
+    }
+  });
+}
+
+export function useGenerateWorkspaceHandoff() {
+  return useMutation({
+    mutationFn: (input: { workspaceId: string; note?: string }) =>
+      apiFetch<{
+        path: string;
+        filename: string;
+        markdown: string;
+        launchPrompt: string;
+        updatedAt: string;
+      }>(`/local/workspaces/${encodeURIComponent(input.workspaceId)}/handoff-brief`, {
         method: "POST",
-        body: JSON.stringify(input),
+        body: JSON.stringify({ note: input.note || "" }),
       }),
+  });
+}
+
+export type RequirementPredevJobStep = {
+  id: string;
+  kind: string;
+  title: string;
+  subtitle?: string;
+  status: string;
+  summary?: string;
+  duration_ms?: number;
+};
+
+export type RequirementPredevJob = {
+  id: string;
+  skillId: string;
+  state: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  steps: RequirementPredevJobStep[];
+  markdown: string;
+  usageTokens: number;
+  error: string;
+  startedAt: string;
+  finishedAt?: string;
+};
+
+export function useTriggerRequirementPredevAnalysis() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      requirementId: string;
+      repositories?: string[];
+      extraQuestion?: string;
+    }) =>
+      apiFetch<{ jobId: string; alreadyRunning: boolean; job: RequirementPredevJob }>(
+        `/local/requirements/${encodeURIComponent(input.requirementId)}/predev-analysis`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ...(input.repositories?.length ? { repositories: input.repositories } : {}),
+            ...(input.extraQuestion ? { extraQuestion: input.extraQuestion } : {}),
+          }),
+        },
+      ),
+    onSuccess: (_data, variables) => {
+      client.invalidateQueries({
+        queryKey: ["requirement-predev-job", variables.requirementId],
+      });
+    },
+  });
+}
+
+export function useRequirementPredevJob(requirementId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["requirement-predev-job", requirementId],
+    queryFn: () =>
+      apiFetch<{ job: RequirementPredevJob | null }>(
+        `/local/requirements/${encodeURIComponent(requirementId)}/predev-analysis/job`,
+      ),
+    enabled: Boolean(requirementId) && enabled,
+    refetchInterval: (query) => {
+      const state = query.state.data?.job?.state;
+      return state === "queued" || state === "running" ? 1500 : false;
+    },
+    staleTime: 1000,
   });
 }
 
@@ -364,6 +1108,8 @@ const SESSION_TOOL: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
+  antigravity: "Antigravity",
+  grok: "Grok",
 };
 
 export function sessionStatusLabel(status?: string) {
@@ -423,12 +1169,5 @@ export function useRecognizeWorkspace() {
       client.invalidateQueries({ queryKey: ["local-mounts"] });
       client.invalidateQueries({ queryKey: ["local-settings"] });
     },
-  });
-}
-
-export function useReadAgentSessions() {
-  return useMutation({
-    mutationFn: (workspaceId: string) =>
-      apiFetch<{ sessions: AgentSession[] }>(`/local/workspaces/${workspaceId}/agent-sessions`),
   });
 }

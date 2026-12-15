@@ -6,15 +6,12 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from app.api.deps import repository_group_service, repository_service
 from app.core.exceptions import LocalExecutionRequired
-from app.modules.archive.guard import reject_archived_mutation
-from app.modules.repositories.group_service import RepositoryGroupService, groups_by_repository
-from app.modules.repositories.models import RepositoryModel
+from app.modules.repositories.group_service import RepositoryGroupService
 from app.modules.repositories.schemas import (
     CreateRepositoryGroupRequest,
     CreateRepositoryRequest,
     LinkedRequirementResponse,
     PaginatedRepositoriesResponse,
-    RepositoryGroupBrief,
     RepositoryGroupListResponse,
     RepositoryGroupResponse,
     RepositoryResponse,
@@ -23,26 +20,9 @@ from app.modules.repositories.schemas import (
 )
 from app.modules.repositories.service import RepositoryService
 
-router = APIRouter(
-    prefix="/repositories",
-    tags=["repositories"],
-    dependencies=[Depends(reject_archived_mutation)],
-)
+router = APIRouter(prefix="/repositories", tags=["repositories"])
 
-group_router = APIRouter(
-    prefix="/repository-groups",
-    tags=["repository-groups"],
-    dependencies=[Depends(reject_archived_mutation)],
-)
-
-
-def _to_repository_response(
-    row: RepositoryModel,
-    groups: list[RepositoryGroupBrief],
-) -> RepositoryResponse:
-    return RepositoryResponse.model_validate(row, from_attributes=True).model_copy(
-        update={"groups": groups}
-    )
+group_router = APIRouter(prefix="/repository-groups", tags=["repository-groups"])
 
 
 @router.get("", response_model=PaginatedRepositoriesResponse)
@@ -52,9 +32,8 @@ async def list_repositories(
     service: RepositoryService = Depends(repository_service),
 ) -> PaginatedRepositoriesResponse:
     rows, total = await service.list_repositories(page, page_size)
-    groups_map = await groups_by_repository(service.session, [row.id for row in rows])
     return PaginatedRepositoriesResponse(
-        items=[_to_repository_response(row, groups_map.get(row.id, [])) for row in rows],
+        items=await service.present_many(rows),
         total=total,
         page=page,
         page_size=page_size,
@@ -67,7 +46,7 @@ async def create_repository(
     service: RepositoryService = Depends(repository_service),
 ) -> RepositoryResponse:
     row = await service.create_repository(body)
-    return _to_repository_response(row, [])
+    return RepositoryResponse.model_validate(row, from_attributes=True)
 
 
 @router.get("/{repository_id}", response_model=RepositoryResponse)
@@ -76,8 +55,7 @@ async def get_repository(
     service: RepositoryService = Depends(repository_service),
 ) -> RepositoryResponse:
     row = await service.get_repository(repository_id)
-    groups_map = await groups_by_repository(service.session, [row.id])
-    return _to_repository_response(row, groups_map.get(row.id, []))
+    return await service.present(row)
 
 
 @router.get("/{repository_id}/requirements", response_model=list[LinkedRequirementResponse])
@@ -91,6 +69,7 @@ async def repository_requirements(
 
 @router.post("/{repository_id}/clone")
 async def clone_repository(repository_id: uuid.UUID) -> None:
+    _ = repository_id
     raise LocalExecutionRequired("仓库克隆由当前电脑的客户端执行")
 
 
@@ -101,8 +80,7 @@ async def update_repository(
     service: RepositoryService = Depends(repository_service),
 ) -> RepositoryResponse:
     row = await service.update_repository(repository_id, body)
-    groups_map = await groups_by_repository(service.session, [row.id])
-    return _to_repository_response(row, groups_map.get(row.id, []))
+    return await service.present(row)
 
 
 @router.delete("/{repository_id}", status_code=204)

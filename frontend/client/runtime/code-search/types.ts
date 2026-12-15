@@ -36,6 +36,8 @@ export type SearchableRepo = {
   branch: string;
   headSha: string;
   compareBranch: string;
+  defaultRef?: string;
+  isShallow?: boolean;
   isGitRepo: boolean;
   profile: RepoProfileDigest | null;
 };
@@ -136,6 +138,7 @@ export type FindRepoFilesOptions = {
   extensions?: string[];
   pathPrefix?: string;
   repos?: string[];
+  ref?: string;
   maxFiles?: number;
 };
 

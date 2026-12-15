@@ -132,7 +132,7 @@ test("设置页支持版本号开关、编辑开始版本号、全量预览，�
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/settings"]}>
+      <MemoryRouter initialEntries={["/settings#settings-version-numbering"]}>
         <Routes>
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
@@ -153,6 +153,7 @@ test("设置页支持版本号开关、编辑开始版本号、全量预览，�
     expect(calls.some((call) => call === "PUT /api/settings/version-numbering")).toBe(true);
   });
 
+  fireEvent.click(screen.getByRole("button", { name: /^通知配置/ }));
   fireEvent.change(screen.getAllByLabelText("Webhook")[0], {
     target: { value: "https://example.com/bad-hook" },
   });

@@ -14,6 +14,7 @@ import {
 } from "./commands.ts";
 import { resolveCursorAgent } from "./cursor-agent.ts";
 import { resolveGrokCli } from "./grok-cli.ts";
+import { buildInteractiveCliArgs } from "./managed-cli.ts";
 import { spawnIdeCommand } from "./process.ts";
 import {
   launchWindowsCli,
@@ -22,11 +23,19 @@ import {
   windowsCodexExecutable,
 } from "./windows.ts";
 
+export type LaunchIdeOptions = {
+  /** 可选，启动 CLI Agent 时免复制直接注入的初始 Prompt。 */
+  initialPrompt?: string;
+  /** 可选，透传给 CLI Agent 的额外参数（如 Grok `--resume <sessionId>`）。 */
+  extraArgs?: string[];
+};
+
 export function launchIde(
   workspaceFile: string,
   ide: Ide,
   configuredCommand = "",
   targetKind: "workspace" | "directory" = "workspace",
+  options?: LaunchIdeOptions,
 ): Promise<void> {
   if (
     !path.isAbsolute(workspaceFile) ||
@@ -46,8 +55,14 @@ export function launchIde(
     "claudecode-cli": "claude",
   };
   if (cliCommands[ide]) {
+    const cliArgs = [
+      ...(options?.extraArgs ?? []),
+      ...(options?.initialPrompt?.trim()
+        ? buildInteractiveCliArgs(ide, options.initialPrompt)
+        : []),
+    ];
     if (process.platform === "win32")
-      return launchWindowsCli(ide, configuredCommand, cliCommands[ide]!, workingDirectory);
+      return launchWindowsCli(ide, configuredCommand, cliCommands[ide]!, workingDirectory, cliArgs);
     if (process.platform !== "darwin")
       return Promise.reject(new Error("系统默认终端启动目前仅接入 macOS 和 Windows"));
     const command =
@@ -57,6 +72,7 @@ export function launchIde(
           ? resolveGrokCli(configuredCommand)
           : configuredCommand || cliCommands[ide]!;
     const quote = (value: string) => "'" + value.replace(/'/g, "'\"'\"'") + "'";
+    const quotedArgs = cliArgs.length > 0 ? " " + cliArgs.map(quote).join(" ") : "";
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-launch-"));
     const script = path.join(directory, ide + ".command");
     const shell =
@@ -66,6 +82,7 @@ export function launchIde(
       quote(command) +
       " >/dev/null 2>&1; then exec " +
       quote(command) +
+      quotedArgs +
       "; else printf '%s\\n' " +
       quote("Command not found: " + command + ". Configure its path in Workbench settings.") +
       "; read reply; fi";
@@ -116,35 +133,12 @@ export function launchIde(
   }
   if (ide === "claude" || ide === "opencode") {
     if (process.platform === "win32") return launchWindowsDesktopApp(ide, workingDirectory);
-    if (process.platform !== "darwin") {
-      return openPlatformUri(
-        (ide === "opencode" ? "opencode://open-project?directory=" : "claude://code/new?folder=") +
-          encodeURIComponent(workingDirectory),
-      );
-    }
     const url =
       (ide === "opencode" ? "opencode://open-project?directory=" : "claude://code/new?folder=") +
       encodeURIComponent(workingDirectory);
-    return new Promise((resolve, reject) => {
-      const child = spawn("/usr/bin/open", [url], { stdio: ["ignore", "ignore", "pipe"] });
-      let stderr = "";
-      const timeout = setTimeout(() => {
-        child.kill();
-        reject(new Error("打开桌面应用超时，请检查应用安装"));
-      }, 20_000);
-      child.stderr?.on("data", (data: Buffer) => {
-        stderr = (stderr + data.toString()).slice(-8000);
-      });
-      child.once("error", (error) => {
-        clearTimeout(timeout);
-        reject(error);
-      });
-      child.once("close", (code) => {
-        clearTimeout(timeout);
-        if (code === 0) resolve();
-        else
-          reject(new Error("无法打开 " + ide + "，请确认已安装最新版桌面应用：" + stderr.trim()));
-      });
+    return openPlatformUri(url).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error("无法打开 " + ide + "，请确认已安装最新版桌面应用：" + message);
     });
   }
   if (ide === "idea") return launchIntelliJIdea(workingDirectory, configuredCommand);
@@ -207,49 +201,12 @@ export function launchIde(
   }
   command ||= ide === "codex" ? "codex" : grokBuild ? "grok-build" : cursorLike ? "cursor" : "code";
   if (process.platform === "darwin" && command.endsWith(".app")) {
-    const openArgs =
-      ide === "cursor-agent" || ide === "grok-build"
-        ? ["-a", command, "--args", "--classic", workingDirectory]
-        : ["-a", command, workingDirectory];
-    return spawnIdeCommand("/usr/bin/open", openArgs, grokBuild ? "Grok Build" : ide);
+    return spawnIdeCommand(
+      "/usr/bin/open",
+      ["-a", command, workspaceFile],
+      grokBuild ? "Grok Build" : cursorLike ? "Cursor" : ide,
+    );
   }
-  const args =
-    ide === "codex"
-      ? ["app", workingDirectory]
-      : ide === "cursor-agent" || ide === "grok-build"
-        ? ["--classic", workingDirectory]
-        : ["--new-window", workspaceFile];
-  if (process.platform === "win32") return spawnIdeCommand(command, args, ide);
-  return new Promise((resolve, reject) => {
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    delete env.VSCODE_IPC_HOOK_CLI;
-    const child = spawn(command, args, { env, stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    const timeout = setTimeout(() => {
-      child.kill();
-      reject(new Error("IDE 启动命令超时，请检查应用窗口或设置中的 CLI 路径"));
-    }, 20_000);
-    child.stderr?.on("data", (data: Buffer) => {
-      stderr = (stderr + data.toString()).slice(-8000);
-    });
-    child.once("error", (error) => {
-      clearTimeout(timeout);
-      reject(new Error("无法启动 " + ide + "：" + error.message));
-    });
-    child.once("close", (code) => {
-      clearTimeout(timeout);
-      if (code === 0) resolve();
-      else
-        reject(
-          new Error(
-            ide +
-              " 启动失败（退出码 " +
-              code +
-              "）：" +
-              (stderr.trim() || "请检查 IDE 安装及 CLI 路径"),
-          ),
-        );
-    });
-  });
+  const args = ide === "codex" ? ["app", workingDirectory] : ["--new-window", workspaceFile];
+  return spawnIdeCommand(command, args, ide);
 }

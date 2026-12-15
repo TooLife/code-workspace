@@ -2,6 +2,7 @@ import { ApiClientError, apiFetch } from "../../api/client.ts";
 import {
   useCancelRequirement,
   useCreateRequirement,
+  useCreateWorkspace,
   useReleases,
   useRepositories,
   useRequirements,
@@ -19,6 +20,7 @@ import {
   useMaterializeLog,
   useMaterializeWorkspace,
   useOpenAgentSession,
+  useTriggerRequirementPredevAnalysis,
 } from "../../api/local.ts";
 import {
   ArrowRight,
@@ -39,10 +41,23 @@ import { isTemporaryRequirementKey } from "../../lib/requirement-key.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { releaseDisplayName } from "../versions/release-calendar.ts";
 import { AssociateWorkspaceDialog } from "./BindDialogs.tsx";
+import { NewRequirementDialog } from "./NewRequirementDialog.tsx";
+import { RequirementPredevPanel } from "./RequirementPredevPanel.tsx";
 import { ScheduleListDialog } from "./ScheduleListDialog.tsx";
 import { VirtualWorkspaceDialog } from "./VirtualWorkspaceDialog.tsx";
-import { ArchivedNotice, Empty, ModalPortal, notify, Search } from "../../components/Ui.tsx";
-import { archivedRequirementIds, WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
+import { AppShell } from "../../components/AppShell.tsx";
+import {
+  ArchivedNotice,
+  Empty,
+  ErrorState,
+  formatShortStamp,
+  ModalPortal,
+  NotFoundState,
+  notify,
+  Search,
+} from "../../components/Ui.tsx";
+import { archivedRequirementIds } from "../workbench/WorkbenchPage.tsx";
+import { workspaceSlugFrom } from "../workbench/WorkspaceEditorParts.tsx";
 
 type RequirementFilter = "all" | "unscheduled" | "scheduled" | "unlinked" | "draft";
 
@@ -52,10 +67,15 @@ export function RequirementsPage() {
   const workspaces = useWorkspaces(100);
   const repositories = useRepositories(100);
   const mounts = useLocalMounts();
+  const navigate = useNavigate();
   const create = useCreateRequirement();
+  const createWorkspace = useCreateWorkspace();
+  const materializeWorkspace = useMaterializeWorkspace();
+  const triggerPredev = useTriggerRequirementPredevAnalysis();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<RequirementFilter>("all");
   const [creating, setCreating] = useState(false);
+  const [submittingCreate, setSubmittingCreate] = useState(false);
   const [createError, setCreateError] = useState("");
   const keyword = search.trim().toLowerCase();
   const repoAliases = useMemo(
@@ -127,7 +147,7 @@ export function RequirementsPage() {
   });
 
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter rq-page">
         <header className="agent-page-header">
           <div className="agent-page-title-group">
@@ -173,9 +193,14 @@ export function RequirementsPage() {
             </div>
           </div>
         ) : null}
-        {requirements.isError ? <div className="error-box">需求加载失败</div> : null}
         {requirements.isLoading ? (
           <p className="muted">正在加载需求…</p>
+        ) : requirements.isError ? (
+          <ErrorState
+            title="需求列表加载失败"
+            error={requirements.error}
+            onRetry={() => void requirements.refetch()}
+          />
         ) : items.length ? (
           <div className="rq-table">
             <div className="rq-table-head">
@@ -329,16 +354,18 @@ export function RequirementsPage() {
         )}
         {creating ? (
           <NewRequirementDialog
-            pending={create.isPending}
+            pending={submittingCreate || create.isPending || createWorkspace.isPending}
             error={
               createError || (create.error instanceof ApiClientError ? create.error.message : "")
             }
+            repositories={repositories.data?.items ?? []}
             onClose={() => {
               setCreateError("");
               setCreating(false);
             }}
             onCreate={async (body) => {
               setCreateError("");
+              setSubmittingCreate(true);
               try {
                 const created = await create.mutateAsync({
                   ...(body.key ? { key: body.key } : {}),
@@ -351,104 +378,81 @@ export function RequirementsPage() {
                     body: JSON.stringify({ content }),
                   });
                 }
+
+                if (body.repositoryIds.length > 0) {
+                  const allRepos = repositories.data?.items ?? [];
+                  const repoById = new Map(allRepos.map((repo) => [repo.id, repo]));
+                  const existingSlugs = (workspaces.data?.items ?? []).map((ws) => ws.slug);
+                  const slug = workspaceSlugFrom(created.key, existingSlugs);
+                  const defaultBranch =
+                    body.branchName || `feat/${created.key.replace(/^#/, "").toLowerCase()}`;
+                  const selectedAliases: string[] = [];
+                  const wsRepos = body.repositoryIds
+                    .map((repoId) => {
+                      const repo = repoById.get(repoId);
+                      if (!repo) return null;
+                      selectedAliases.push(repo.alias);
+                      return {
+                        repository_id: repo.id,
+                        branch: defaultBranch,
+                        from_ref: repo.commit_compare_branch || "production",
+                        mode: "worktree" as const,
+                        subpath: repo.subpath || "",
+                      };
+                    })
+                    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+                  if (wsRepos.length > 0) {
+                    const ws = await createWorkspace.mutateAsync({
+                      slug,
+                      description: created.title,
+                      kind: body.workspaceKind,
+                      requirement_id: created.id,
+                      repositories: wsRepos,
+                    });
+                    if (body.workspaceKind === "local") {
+                      materializeWorkspace.mutate(ws.id);
+                    }
+                  }
+
+                  if (body.autoPredevAnalysis) {
+                    try {
+                      await triggerPredev.mutateAsync({
+                        requirementId: created.id,
+                        repositories: selectedAliases,
+                      });
+                      notify(
+                        `需求 ${created.key} 已创建并启动后台前置分析（锚定 ${selectedAliases.length} 仓）`,
+                        "success",
+                      );
+                    } catch (predevErr) {
+                      notify(
+                        `需求 ${created.key} 与 Workspace 已创建，但未能启动前置分析：${
+                          predevErr instanceof Error ? predevErr.message : "请检查本机 AI 配置"
+                        }`,
+                        "warning",
+                      );
+                    }
+                  } else {
+                    notify(`需求 ${created.key} 与关联 Workspace 已创建`, "success");
+                  }
+
+                  setCreating(false);
+                  navigate(`/requirements/${created.id}`);
+                  return;
+                }
+
                 setCreating(false);
               } catch (failure) {
                 setCreateError(failure instanceof Error ? failure.message : "创建需求失败");
+              } finally {
+                setSubmittingCreate(false);
               }
             }}
           />
         ) : null}
       </section>
-    </WorkbenchFrame>
-  );
-}
-
-function NewRequirementDialog({
-  pending,
-  error,
-  onClose,
-  onCreate,
-}: {
-  pending: boolean;
-  error?: string;
-  onClose: () => void;
-  onCreate: (body: { key: string; title: string; content: string; acceptance: string[] }) => void;
-}) {
-  const [key, setKey] = useState("");
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState("");
-  const [acceptance, setAcceptance] = useState("");
-  return (
-    <ModalPortal>
-      <div className="dialog-overlay" onClick={() => !pending && onClose()} />
-      <div className="dialog-content" role="dialog" aria-label="创建需求">
-        <h2>创建需求</h2>
-        <p>需求只管理编号、标题、正文与验收项；代码仓库统一在关联的 Workspace 中挂载。</p>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            onCreate({
-              key: key.trim(),
-              title: title.trim(),
-              content,
-              acceptance: acceptance
-                .split("\n")
-                .map((line) => line.trim())
-                .filter(Boolean),
-            });
-          }}
-        >
-          <label>
-            需求编号
-            <input
-              aria-label="需求编号"
-              value={key}
-              placeholder="#31584（留空自动生成 D-xxx）"
-              onChange={(event) => setKey(event.target.value)}
-            />
-          </label>
-          <label>
-            标题
-            <input
-              aria-label="标题"
-              value={title}
-              required
-              placeholder="例如：工作台启动桥接"
-              onChange={(event) => setTitle(event.target.value)}
-            />
-          </label>
-          <label>
-            需求内容
-            <textarea
-              aria-label="需求内容"
-              rows={5}
-              value={content}
-              placeholder="支持 Markdown"
-              onChange={(event) => setContent(event.target.value)}
-            />
-          </label>
-          <label>
-            验收项
-            <textarea
-              aria-label="验收项"
-              rows={3}
-              value={acceptance}
-              placeholder="每行一项"
-              onChange={(event) => setAcceptance(event.target.value)}
-            />
-          </label>
-          {error ? <p role="alert">{error}</p> : null}
-          <div className="dialog-actions">
-            <button type="button" disabled={pending} onClick={onClose}>
-              取消
-            </button>
-            <button className="primary" disabled={pending}>
-              {pending ? "提交中" : "创建"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </ModalPortal>
+    </AppShell>
   );
 }
 
@@ -525,9 +529,15 @@ export function RequirementDetailPage() {
   const repoAliases = new Map(
     (repositories.data?.items ?? []).map((repo) => [repo.id, repo.alias]),
   );
-  const uniqueRepoCount = new Set(
-    linked.flatMap((ws) => (ws.repositories ?? []).map((entry) => entry.repository_id)),
-  ).size;
+  const mountedRepoAliases = [
+    ...new Set(
+      linked.flatMap((ws) =>
+        (ws.repositories ?? [])
+          .map((mount) => repoAliases.get(mount.repository_id))
+          .filter((alias): alias is string => Boolean(alias)),
+      ),
+    ),
+  ];
   const acceptanceItems = item?.acceptance_items ?? [];
   const statusTone = item?.cancelled_at
     ? "archived"
@@ -545,7 +555,7 @@ export function RequirementDetailPage() {
         : "待排期";
 
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter vd-page rd-page">
         {item ? (
           <ArchivedNotice
@@ -560,7 +570,21 @@ export function RequirementDetailPage() {
           <span>{item?.key || "需求"}</span>
         </div>
         {!item && requirements.isLoading ? <div className="skeleton detail" /> : null}
-        {!item && !requirements.isLoading && requirements.data ? <p>找不到需求</p> : null}
+        {!item && requirements.isError ? (
+          <ErrorState
+            title="需求详情加载失败"
+            error={requirements.error}
+            onRetry={() => void requirements.refetch()}
+          />
+        ) : null}
+        {!item && !requirements.isLoading && !requirements.isError && requirements.data ? (
+          <NotFoundState
+            title="找不到该需求"
+            detail="该需求可能已被删除，或当前访问链接已失效。"
+            backTo="/requirements"
+            backLabel="返回需求列表"
+          />
+        ) : null}
         {item ? (
           <>
             <header className="vd-header">
@@ -608,7 +632,7 @@ export function RequirementDetailPage() {
                   {item.updated_at ? (
                     <span className="rd-updated-at">
                       <Clock size={12} />
-                      更新于 {formatStamp(item.updated_at)}
+                      更新于 {formatShortStamp(item.updated_at)}
                     </span>
                   ) : null}
                 </div>
@@ -625,6 +649,31 @@ export function RequirementDetailPage() {
                         materialize.mutate(workspace.id);
                       }}
                     />
+                  ) : null}
+                  {!item.cancelled_at ? (
+                    <ScheduleListDialog
+                      requirement={item}
+                      release={linkedReleases[0]}
+                      compactTrigger
+                    />
+                  ) : null}
+                  {!item.cancelled_at ? (
+                    <Link
+                      className="vd-skill-pill"
+                      to="/chat"
+                      state={buildChatHandoffState({
+                        prefillMentions: [
+                          {
+                            type: "requirement",
+                            id: item.id,
+                            label: `${item.key} ${item.title}`,
+                          },
+                        ],
+                      })}
+                    >
+                      <Sparkles size={13} />
+                      <span>带入对话</span>
+                    </Link>
                   ) : null}
                   {item.cancelled_at ? (
                     <button type="button" onClick={() => restore.mutate(item.id)}>
@@ -644,50 +693,6 @@ export function RequirementDetailPage() {
                 </div>
               ) : null}
             </header>
-
-            <div className="vd-command-bar">
-              <div className="vd-metrics">
-                <div className="vd-metric">
-                  <span>关联 Workspace</span>
-                  <strong>{linked.length}</strong>
-                </div>
-                <span className="vd-metric-sep" />
-                <div className="vd-metric">
-                  <span>涉及仓库</span>
-                  <strong>{uniqueRepoCount}</strong>
-                </div>
-                <span className="vd-metric-sep" />
-                <div className="vd-metric">
-                  <span>验收项</span>
-                  <strong>{acceptanceItems.length}</strong>
-                </div>
-              </div>
-              {!readOnly && !item.cancelled_at ? (
-                <div className="vd-agent-actions">
-                  <ScheduleListDialog
-                    requirement={item}
-                    release={linkedReleases[0]}
-                    compactTrigger
-                  />
-                  <Link
-                    className="vd-skill-pill"
-                    to="/chat"
-                    state={buildChatHandoffState({
-                      prefillMentions: [
-                        {
-                          type: "requirement",
-                          id: item.id,
-                          label: `${item.key} ${item.title}`,
-                        },
-                      ],
-                    })}
-                  >
-                    <Sparkles size={13} />
-                    <span>带入对话</span>
-                  </Link>
-                </div>
-              ) : null}
-            </div>
 
             <div className="vd-grid rd-grid">
               <section className="vd-panel">
@@ -847,10 +852,16 @@ export function RequirementDetailPage() {
                 )}
               </section>
             </div>
+
+            <RequirementPredevPanel
+              requirement={item}
+              mountedRepoAliases={mountedRepoAliases}
+              readOnly={readOnly}
+            />
           </>
         ) : null}
       </section>
-    </WorkbenchFrame>
+    </AppShell>
   );
 }
 
@@ -891,7 +902,7 @@ function RequirementSessions({ workspaceId, virtual }: { workspaceId: string; vi
                 <span className="session-tool">{sessionToolLabel(item.tool)}</span>
                 <span>
                   <strong>{item.title || item.id}</strong>
-                  {item.updatedAt ? <small>{formatStamp(item.updatedAt)}</small> : null}
+                  {item.updatedAt ? <small>{formatShortStamp(item.updatedAt)}</small> : null}
                 </span>
               </button>
               <span
@@ -918,18 +929,6 @@ function RequirementSessions({ workspaceId, virtual }: { workspaceId: string; vi
       )}
     </div>
   );
-}
-
-function formatStamp(value?: string | null) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
 }
 
 function EditRequirementDialog({
@@ -966,13 +965,15 @@ function EditRequirementDialog({
         <ModalPortal>
           <div className="dialog-overlay" onClick={() => !update.isPending && setOpen(false)} />
           <div
-            className="dialog-content requirement-edit-dialog"
+            className="dialog-content req-form-dialog requirement-edit-dialog"
             role="dialog"
             aria-label="编辑需求"
           >
-            <h2>编辑需求</h2>
-            <p>修改需求标题、Markdown 正文与验收项，保存后即时生效。</p>
+            <header className="req-form-head">
+              <h2>编辑需求</h2>
+            </header>
             <form
+              className="req-form"
               onSubmit={(event) => {
                 event.preventDefault();
                 const trimmedTitle = title.trim();
@@ -996,43 +997,47 @@ function EditRequirementDialog({
                 );
               }}
             >
-              <label>
-                标题
-                <input
-                  aria-label="需求标题"
-                  value={title}
-                  required
-                  maxLength={200}
-                  disabled={update.isPending}
-                  onChange={(event) => setTitle(event.target.value)}
-                />
-              </label>
-              <label>
-                需求内容
-                <textarea
-                  aria-label="需求内容"
-                  rows={7}
-                  value={content}
-                  placeholder="支持 Markdown"
-                  disabled={update.isPending}
-                  onChange={(event) => setContent(event.target.value)}
-                />
-              </label>
-              <label>
-                验收项
-                <textarea
-                  aria-label="验收项"
-                  rows={4}
-                  value={acceptance}
-                  placeholder="每行一项，留空表示清空"
-                  disabled={update.isPending}
-                  onChange={(event) => setAcceptance(event.target.value)}
-                />
-              </label>
-              {update.error instanceof ApiClientError ? (
-                <p role="alert">{update.error.message}</p>
-              ) : null}
-              <div className="dialog-actions">
+              <div className="req-form-body">
+                <label>
+                  标题
+                  <input
+                    aria-label="需求标题"
+                    value={title}
+                    required
+                    maxLength={200}
+                    disabled={update.isPending}
+                    onChange={(event) => setTitle(event.target.value)}
+                  />
+                </label>
+                <label>
+                  需求内容
+                  <textarea
+                    aria-label="需求内容"
+                    rows={7}
+                    value={content}
+                    placeholder="支持 Markdown"
+                    disabled={update.isPending}
+                    onChange={(event) => setContent(event.target.value)}
+                  />
+                </label>
+                <label>
+                  验收项
+                  <textarea
+                    aria-label="验收项"
+                    rows={4}
+                    value={acceptance}
+                    placeholder="每行一项，留空表示清空"
+                    disabled={update.isPending}
+                    onChange={(event) => setAcceptance(event.target.value)}
+                  />
+                </label>
+                {update.error instanceof ApiClientError ? (
+                  <div className="error-box" role="alert">
+                    {update.error.message}
+                  </div>
+                ) : null}
+              </div>
+              <div className="dialog-actions req-form-footer">
                 <button type="button" disabled={update.isPending} onClick={() => setOpen(false)}>
                   取消
                 </button>

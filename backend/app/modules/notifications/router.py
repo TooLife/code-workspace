@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import notification_service
-from app.modules.archive.guard import reject_archived_mutation
+from app.infra.db.session import get_db_session
 from app.modules.notifications.delivery import send_notification_test
 from app.modules.notifications.schemas import (
     NotificationChannelResponse,
@@ -11,11 +12,7 @@ from app.modules.notifications.schemas import (
 )
 from app.modules.notifications.service import NotificationService
 
-router = APIRouter(
-    prefix="/notifications",
-    tags=["notifications"],
-    dependencies=[Depends(reject_archived_mutation)],
-)
+router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 
 def _present(rows: list) -> list[NotificationChannelResponse]:
@@ -57,6 +54,6 @@ async def delete_notification(
 @router.post("/{purpose}/test")
 async def test_notification(
     purpose: str,
-    service: NotificationService = Depends(notification_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, str]:
-    return await send_notification_test(service.session, purpose)
+    return await send_notification_test(session, purpose)

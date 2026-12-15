@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { WorkspaceDetailPage } from "../../src/pages/workbench/WorkspaceDetailPage.tsx";
 import { WorkbenchPage } from "../../src/pages/workbench/WorkbenchPage.tsx";
@@ -554,7 +554,7 @@ test("打开工具和读取会话走客户端", async () => {
     expect(openTrigger).toHaveProperty("disabled", false);
   });
   fireEvent.click(openTrigger);
-  fireEvent.click(screen.getByRole("button", { name: /Cursor Agent/ }));
+  fireEvent.click(screen.getByRole("button", { name: "CA Cursor Agent" }));
   await waitFor(() => {
     expect(calls.some((call) => call.includes('"ide":"cursor-agent"'))).toBe(true);
     expect(openTrigger).toHaveProperty("disabled", false);
@@ -625,6 +625,126 @@ test("打开工具和读取会话走客户端", async () => {
     expect(calls.some((call) => call.startsWith("POST /api/workspaces/ws-1/archive"))).toBe(true);
   });
   expect(calls.some((call) => call.includes("/local/workspaces/ws-1/archive"))).toBe(false);
+  vi.unstubAllGlobals();
+});
+
+test("本机未安装的打开工具默认置灰不可点击，可用工具排在前面", async () => {
+  const launchCalls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/local/tools/launch")) {
+        launchCalls.push(String(init?.body || ""));
+        return json({ opened: true });
+      }
+      if (String(url).includes("/api/workspaces")) {
+        return json({
+          items: [
+            {
+              id: "ws-avail",
+              slug: "billing",
+              kind: "local",
+              description: "",
+              revision: 1,
+              repositories: [],
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (String(url).includes("/local/mounts")) {
+        return json({
+          items: [
+            {
+              workspaceId: "ws-avail",
+              directory: "/tmp/billing",
+              workspaceFile: "/tmp/billing/billing.code-workspace",
+            },
+          ],
+        });
+      }
+      if (String(url).includes("/local/settings")) {
+        return json({
+          root: "/tmp",
+          tools: {},
+          toolAvailability: {
+            vscode: true,
+            "cursor-agent": true,
+            idea: true,
+            claude: true,
+            opencode: true,
+            antigravity: true,
+            "grok-build": false,
+            "grok-cli": false,
+            codex: false,
+          },
+        });
+      }
+      if (String(url).includes("/agent-sessions")) {
+        return json({ sessions: [] });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 20, root: "" });
+    }),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/workspaces/ws-avail"]}>
+        <Routes>
+          <Route path="/workspaces/:id" element={<WorkspaceDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  const openTrigger = await screen.findByRole("button", { name: "V 打开" });
+  fireEvent.click(openTrigger);
+
+  await waitFor(() => {
+    expect(screen.getAllByText("未安装").length).toBe(3);
+  });
+
+  const popover = screen.getByLabelText("打开方式");
+  const buttons = Array.from(
+    popover.querySelectorAll("button.open-menu-item"),
+  ) as HTMLButtonElement[];
+  const labels = buttons.map(
+    (btn) => btn.querySelector(".open-menu-label")?.textContent?.trim() || "",
+  );
+  expect(labels).toEqual([
+    "VS Code",
+    "Cursor Agent",
+    "IntelliJ IDEA",
+    "Claude Code App",
+    "OpenCode App",
+    "Antigravity Agent",
+    "Grok Build",
+    "Grok Build 终端",
+    "Codex",
+  ]);
+
+  // 前 6 个可用工具可点击，后 3 个未安装工具置灰且 disabled
+  for (const btn of buttons.slice(0, 6)) {
+    expect(btn.disabled).toBe(false);
+    expect(btn.classList.contains("is-unavailable")).toBe(false);
+  }
+  for (const btn of buttons.slice(6)) {
+    expect(btn.disabled).toBe(true);
+    expect(btn.classList.contains("is-unavailable")).toBe(true);
+    expect(btn.textContent).toContain("未安装");
+  }
+
+  // 点击置灰工具不会触发启动请求
+  fireEvent.click(buttons[6]);
+  expect(launchCalls).toHaveLength(0);
+
+  // 点击可用的 Cursor Agent 正常触发启动
+  fireEvent.click(buttons[1]);
+  await waitFor(() => {
+    expect(launchCalls.some((body) => body.includes('"ide":"cursor-agent"'))).toBe(true);
+  });
   vi.unstubAllGlobals();
 });
 
@@ -731,8 +851,9 @@ test("编辑时标出挂载方式转换和新分支来源", async () => {
   );
   fireEvent.click(await screen.findByRole("button", { name: "编辑 Workspace" }));
   const preview = screen.getByRole("region", { name: "已选择的仓库" });
-  expect(preview.textContent).toContain("feature/pay");
+  expect(within(preview).getByDisplayValue("feature/pay")).toBeTruthy();
   expect(preview.textContent).not.toContain("From:");
+  fireEvent.click(within(preview).getByRole("button", { name: "高级配置 api" }));
   fireEvent.change(screen.getByLabelText("挂载方式"), { target: { value: "checkout" } });
   expect(preview.textContent).toContain("转换");
   fireEvent.change(screen.getByLabelText("分支操作"), { target: { value: "create" } });
@@ -933,6 +1054,283 @@ test("工作台支持按状态/关联筛选以及卡片与列表视图切换", a
   expect(screen.getByText("挂载仓库")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "卡片" }));
   expect(screen.getByRole("heading", { name: "渠道果标导入" })).toBeTruthy();
+  vi.unstubAllGlobals();
+});
+
+test("创建 Workspace 弹窗中点击模块模板可选入，再次点击可取消，并支持清空已选", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url).split("?")[0];
+      if (target === "/api/repositories") {
+        return json({
+          items: [
+            { id: "r1", alias: "erp-price-pc", remote_url: "git@example.com:a/p1.git" },
+            { id: "r2", alias: "ms-price", remote_url: "git@example.com:a/p2.git" },
+            { id: "r3", alias: "supply-goods-ms", remote_url: "git@example.com:a/b1.git" },
+          ],
+          total: 3,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (target === "/api/repository-groups") {
+        return json({
+          items: [
+            {
+              id: "g1",
+              name: "ERP价格管理",
+              primary_count: 2,
+              members: [
+                { repository_id: "r1", alias: "erp-price-pc", is_primary: true },
+                { repository_id: "r2", alias: "ms-price", is_primary: true },
+              ],
+            },
+            {
+              id: "g2",
+              name: "ERP基础数据",
+              primary_count: 1,
+              members: [{ repository_id: "r3", alias: "supply-goods-ms", is_primary: true }],
+            },
+          ],
+        });
+      }
+      if (target === "/local/settings") return json({ root: "/Users/demo/code-workspace" });
+      if (target === "/local/mounts" || target === "/local/workspaces/discover") {
+        return json({ items: [] });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 20 });
+    }),
+  );
+
+  renderWorkbench("/workspaces");
+  fireEvent.click(await screen.findByRole("button", { name: "创建 Workspace" }));
+
+  const priceChip = await screen.findByRole("button", { name: /ERP价格管理/ });
+  const baseChip = screen.getByRole("button", { name: /ERP基础数据/ });
+  const preview = screen.getByRole("region", { name: "已选择的仓库" });
+
+  expect(priceChip.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(priceChip);
+  expect(priceChip.getAttribute("aria-pressed")).toBe("true");
+  expect(preview.textContent).toContain("已选 2");
+  expect(preview.textContent).toContain("erp-price-pc");
+  expect(preview.textContent).toContain("ms-price");
+
+  // 再次点击已选中模板应取消该模板下的仓库
+  fireEvent.click(priceChip);
+  expect(priceChip.getAttribute("aria-pressed")).toBe("false");
+  expect(preview.textContent).toContain("尚未选择仓库");
+
+  // 选中两个模板后，单独取消其中一个不应影响另一个；点击清空全部取消
+  fireEvent.click(priceChip);
+  fireEvent.click(baseChip);
+  expect(preview.textContent).toContain("已选 3");
+  fireEvent.click(priceChip);
+  expect(preview.textContent).toContain("已选 1");
+  expect(preview.textContent).toContain("supply-goods-ms");
+  fireEvent.click(priceChip);
+  expect(preview.textContent).toContain("已选 3");
+  fireEvent.click(screen.getByRole("button", { name: "清空" }));
+  expect(preview.textContent).toContain("尚未选择仓库");
+  vi.unstubAllGlobals();
+});
+
+test("Workspace 详情页支持展示 Antigravity/Grok 会话、分离长摘要避免重叠，以及免复制启动与托管运行 CLI Agent", async () => {
+  const launchPayloads: Array<Record<string, unknown>> = [];
+  const cliRunPayloads: Array<Record<string, unknown>> = [];
+  let createdRun = false;
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url).split("?")[0];
+      if (target === "/api/workspaces") {
+        return json({
+          items: [
+            {
+              id: "ws-cli",
+              slug: "cli-demo",
+              description: "CLI 联调工作台",
+              kind: "local",
+              local_state: "ready",
+              archived_at: null,
+              repositories: [],
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 20,
+        });
+      }
+      if (target === "/local/mounts") {
+        return json({
+          items: [
+            {
+              workspaceId: "ws-cli",
+              directory: "/tmp/cw-cli-demo",
+              workspaceFile: "/tmp/cw-cli-demo/cw-cli-demo.code-workspace",
+            },
+          ],
+        });
+      }
+      if (target === "/local/workspaces/ws-cli/folders") {
+        return json({ directory: "/tmp/cw-cli-demo", needsSync: false, folders: [] });
+      }
+      if (target === "/local/workspaces/ws-cli/agent-sessions") {
+        return json({
+          sessions: [
+            {
+              id: "agy-1",
+              tool: "antigravity",
+              title: "厘清机构商品的几个库房以及含义",
+              status: "completed",
+              updatedAt: "2026-12-13T06:00:00Z",
+              latestSummary:
+                "Coder，按货正常卖出的方向，交易方是发货的卖方，被交易方是收货的买方。退货时货向反走，两边对调。",
+              target: "antigravity://open?directory=%2Ftmp%2Fcw-cli-demo&conversation=agy-1",
+            },
+            {
+              id: "grok-1",
+              tool: "grok",
+              title: "排查果标接口",
+              status: "completed",
+              updatedAt: "2026-12-13T05:30:00Z",
+              target: "grok://resume?session=grok-1&cwd=%2Ftmp%2Fcw-cli-demo",
+            },
+          ],
+        });
+      }
+      if (
+        target === "/local/workspaces/ws-cli/cli-runs" &&
+        (!init?.method || init.method === "GET")
+      ) {
+        return json({
+          items: createdRun
+            ? [
+                {
+                  runId: "cli-run-1",
+                  workspaceId: "ws-cli",
+                  tool: "grok-cli",
+                  cwd: "/tmp/cw-cli-demo",
+                  prompt: "核对价格单测",
+                  commandPreview: "grok -p 核对价格单测 --output-format plain",
+                  status: "succeeded",
+                  exitCode: 0,
+                  signal: null,
+                  startedAt: "2026-12-13T06:45:00Z",
+                  output: "ALL_TESTS_PASSED\n",
+                },
+              ]
+            : [],
+        });
+      }
+      if (target === "/local/tools/launch" && init?.method === "POST") {
+        launchPayloads.push(JSON.parse(String(init.body || "{}")) as Record<string, unknown>);
+        return json({
+          opened: true,
+          injectedPrompt: true,
+          briefFilename: ".cwm-handoff.md",
+          briefPath: "/tmp/cw-cli-demo/.cwm-handoff.md",
+        });
+      }
+      if (target === "/local/workspaces/ws-cli/cli-runs" && init?.method === "POST") {
+        cliRunPayloads.push(JSON.parse(String(init.body || "{}")) as Record<string, unknown>);
+        createdRun = true;
+        return json({
+          run: {
+            runId: "cli-run-1",
+            workspaceId: "ws-cli",
+            tool: "grok-cli",
+            cwd: "/tmp/cw-cli-demo",
+            prompt: "核对价格单测",
+            commandPreview: "grok -p 核对价格单测 --output-format plain",
+            status: "running",
+            exitCode: null,
+            signal: null,
+            startedAt: "2026-12-13T06:45:00Z",
+            output: "",
+          },
+        });
+      }
+      if (target === "/local/cli-runs/cli-run-1/stream") {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `event: cli_chunk\ndata: ${JSON.stringify({ chunk: "ALL_TESTS_PASSED\n", stream: "stdout" })}\n\n` +
+                  `event: cli_done\ndata: ${JSON.stringify({
+                    run: {
+                      runId: "cli-run-1",
+                      workspaceId: "ws-cli",
+                      tool: "grok-cli",
+                      cwd: "/tmp/cw-cli-demo",
+                      prompt: "核对价格单测",
+                      commandPreview: "grok -p 核对价格单测 --output-format plain",
+                      status: "succeeded",
+                      exitCode: 0,
+                      signal: null,
+                      startedAt: "2026-12-13T06:45:00Z",
+                      output: "ALL_TESTS_PASSED\n",
+                    },
+                  })}\n\n`,
+              ),
+            );
+            controller.close();
+          },
+        });
+        return { ok: true, status: 200, body: stream };
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 20 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/workspaces/ws-cli"]}>
+        <Routes>
+          <Route path="/workspaces/:id" element={<WorkspaceDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  // 1. Antigravity & Grok sessions render with structured .session-main / .session-headline separation
+  expect(await screen.findByText("Antigravity")).toBeTruthy();
+  expect(screen.getByText("Grok")).toBeTruthy();
+  const agyTitle = screen.getByText("厘清机构商品的几个库房以及含义");
+  expect(agyTitle.closest(".session-headline")).toBeTruthy();
+  expect(agyTitle.closest(".session-main")?.querySelector(".session-digest-summary")).toBeTruthy();
+
+  // 2. Open CLI dispatch panel -> interactive inject + managed run streaming
+  fireEvent.click(screen.getByRole("button", { name: "派发给 CLI Agent" }));
+  fireEvent.change(screen.getByLabelText("选择本机 CLI Agent"), {
+    target: { value: "grok-cli" },
+  });
+  fireEvent.change(screen.getByLabelText("派发给 CLI Agent 的任务指令"), {
+    target: { value: "核对价格单测" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "免复制启动终端" }));
+  await waitFor(() => expect(launchPayloads.length).toBe(1));
+  expect(launchPayloads[0]).toMatchObject({
+    workspaceId: "ws-cli",
+    ide: "grok-cli",
+    writeHandoff: true,
+    injectPrompt: true,
+    initialPrompt: "核对价格单测",
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "后台托管运行" }));
+  await waitFor(() => expect(cliRunPayloads.length).toBe(1));
+  expect(cliRunPayloads[0]).toMatchObject({
+    tool: "grok-cli",
+    prompt: "核对价格单测",
+    writeHandoff: true,
+  });
+  expect(await screen.findByText(/ALL_TESTS_PASSED/)).toBeTruthy();
   vi.unstubAllGlobals();
 });
 

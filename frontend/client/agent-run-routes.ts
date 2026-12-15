@@ -1,21 +1,69 @@
 import type { FastifyInstance } from "fastify";
 import {
   clearAgentXRayRuns,
+  FileCheckpointer,
   isAgentXRayRunActive,
+  listActiveAgentRuns,
   listAgentXRayRuns,
+  MAX_CHECKPOINT_THREADS,
   MAX_XRAY_RUNS,
   readAgentXRayEvent,
   readAgentXRayRawFile,
   readAgentXRayRun,
   subscribeAgentXRayRun,
 } from "./runtime/index.ts";
+import { listActiveSkillJobs } from "./skills/runner.ts";
 import { stateDirectory } from "./state.ts";
 
-function sendSse(raw: NodeJS.WritableStream, event: string, data: unknown) {
+function sendSse(
+  raw: NodeJS.WritableStream & { writableEnded?: boolean; destroyed?: boolean },
+  event: string,
+  data: unknown,
+) {
+  if (raw.writableEnded || raw.destroyed) return;
   raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
 export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirectory()) {
+  app.get("/local/agent/active-sessions", async () => {
+    const bySession = new Map<
+      string,
+      {
+        sessionId: string;
+        kind: "chat" | "skill";
+        skillId?: string;
+        startedAt: string;
+      }
+    >();
+
+    for (const run of listActiveAgentRuns(home)) {
+      if (!run.sessionId || run.sessionId.startsWith("predev:")) continue;
+      if (run.kind !== "chat" && run.kind !== "skill") continue;
+      if (!bySession.has(run.sessionId)) {
+        bySession.set(run.sessionId, {
+          sessionId: run.sessionId,
+          kind: run.kind,
+          ...(run.skillId ? { skillId: run.skillId } : {}),
+          startedAt: run.startedAt,
+        });
+      }
+    }
+
+    for (const job of listActiveSkillJobs(home)) {
+      if (!job.sessionId || job.sessionId.startsWith("predev:")) continue;
+      if (!bySession.has(job.sessionId)) {
+        bySession.set(job.sessionId, {
+          sessionId: job.sessionId,
+          kind: "skill",
+          skillId: job.skillId,
+          startedAt: job.startedAt,
+        });
+      }
+    }
+
+    return { items: [...bySession.values()] };
+  });
+
   app.get("/local/agent/runs", async (request) => {
     const query = (request.query ?? {}) as { sessionId?: string; includeLegacy?: string };
     const sessionId = typeof query.sessionId === "string" ? query.sessionId.trim() : "";
@@ -28,7 +76,7 @@ export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirecto
   });
 
   app.get("/local/agent/runs/:runId", async (request, reply) => {
-    const runId = decodeURIComponent((request.params as { runId: string }).runId);
+    const runId = (request.params as { runId: string }).runId;
     const query = (request.query ?? {}) as { full?: string };
     const full = query.full === "1" || query.full === "true";
     const detail = readAgentXRayRun(home, runId, { full });
@@ -43,7 +91,7 @@ export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirecto
 
   app.get("/local/agent/runs/:runId/events/:seq", async (request, reply) => {
     const params = request.params as { runId: string; seq: string };
-    const runId = decodeURIComponent(params.runId);
+    const runId = params.runId;
     const seq = Number(params.seq);
     if (!Number.isInteger(seq) || seq < 1) {
       return reply.code(400).send({ code: "INVALID_SEQ", message: "无效的事件序号" });
@@ -56,7 +104,7 @@ export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirecto
   });
 
   app.get("/local/agent/runs/:runId/raw", async (request, reply) => {
-    const runId = decodeURIComponent((request.params as { runId: string }).runId);
+    const runId = (request.params as { runId: string }).runId;
     const query = (request.query ?? {}) as { download?: string };
     const rawFile = readAgentXRayRawFile(home, runId);
     if (!rawFile) {
@@ -73,7 +121,7 @@ export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirecto
   });
 
   app.get("/local/agent/runs/:runId/stream", async (request, reply) => {
-    const runId = decodeURIComponent((request.params as { runId: string }).runId);
+    const runId = (request.params as { runId: string }).runId;
     const detail = readAgentXRayRun(home, runId, { full: true });
     if (!detail) {
       return reply.code(404).send({
@@ -123,7 +171,7 @@ export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirecto
       }
     });
 
-    request.raw.on("close", () => {
+    raw.on("close", () => {
       unsubscribe();
     });
   });
@@ -131,5 +179,26 @@ export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirecto
   app.delete("/local/agent/runs", async () => {
     const result = clearAgentXRayRuns(home);
     return { ok: true, ...result };
+  });
+
+  app.get("/local/agent/checkpoints", async () => {
+    const checkpointer = new FileCheckpointer(home);
+    return {
+      items: checkpointer.listThreads(),
+      maxThreads: MAX_CHECKPOINT_THREADS,
+    };
+  });
+
+  app.get("/local/agent/checkpoints/:threadId", async (request, reply) => {
+    const threadId = (request.params as { threadId: string }).threadId;
+    const checkpointer = new FileCheckpointer(home);
+    const checkpoints = checkpointer.loadThread(threadId);
+    if (checkpoints.length === 0) {
+      return reply.code(404).send({
+        code: "CHECKPOINT_THREAD_NOT_FOUND",
+        message: "未找到该工作流检查点线程",
+      });
+    }
+    return { threadId, checkpoints };
   });
 }

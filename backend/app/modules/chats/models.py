@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.infra.db.base import Base, TimestampMixin
@@ -16,25 +16,24 @@ class ChatSessionModel(TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(200), default="新对话")
     pinned: Mapped[bool] = mapped_column(Boolean, default=False)
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    summary_md: Mapped[str] = mapped_column(Text, default="", server_default="")
+    summary_upto_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    compacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     messages: Mapped[list[ChatMessageModel]] = relationship(
         back_populates="session",
         cascade="all, delete-orphan",
-        order_by="ChatMessageModel.seq",
-    )
-    action_cards: Mapped[list[ChatActionCardModel]] = relationship(
-        back_populates="session",
-        cascade="all, delete-orphan",
-        order_by="ChatActionCardModel.created_at",
+        order_by="ChatMessageModel.seq, ChatMessageModel.created_at, ChatMessageModel.id",
     )
 
 
 class ChatMessageModel(TimestampMixin, Base):
     __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_session_seq", "session_id", "seq"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     session_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True
+        ForeignKey("chat_sessions.id", ondelete="CASCADE")
     )
     seq: Mapped[int] = mapped_column(Integer)
     role: Mapped[str] = mapped_column(String(16))
@@ -54,13 +53,17 @@ class ChatMessageModel(TimestampMixin, Base):
 
 class ChatActionCardModel(TimestampMixin, Base):
     __tablename__ = "chat_action_cards"
+    __table_args__ = (
+        Index("ix_chat_action_cards_session", "session_id"),
+        Index("ix_chat_action_cards_message", "message_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     session_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True
+        ForeignKey("chat_sessions.id", ondelete="CASCADE")
     )
     message_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("chat_messages.id", ondelete="CASCADE"), index=True
+        ForeignKey("chat_messages.id", ondelete="CASCADE")
     )
     intent: Mapped[str] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(String(200))
@@ -70,5 +73,4 @@ class ChatActionCardModel(TimestampMixin, Base):
     result_json: Mapped[str] = mapped_column(Text, default="{}")
     error_message: Mapped[str] = mapped_column(Text, default="")
 
-    session: Mapped[ChatSessionModel] = relationship(back_populates="action_cards")
     message: Mapped[ChatMessageModel] = relationship(back_populates="action_cards")

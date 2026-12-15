@@ -1,8 +1,57 @@
+export type PredevRepoHint = {
+  alias: string;
+  reason: string;
+};
+
+export type PredevCollisionItem = {
+  requirement_id: string;
+  requirement_key: string;
+  requirement_title: string;
+  shared_repository_ids?: string[];
+  shared_repository_aliases: string[];
+  workspace_slugs?: string[];
+  release_id?: string | null;
+  release_name?: string | null;
+  release_date?: string | null;
+  has_predev_analysis?: boolean;
+  overlapping_code_anchors?: string[];
+};
+
+export type RequirementCollisionsResponse = {
+  repository_ids: string[];
+  repository_aliases: string[];
+  items: PredevCollisionItem[];
+};
+
+export type PredevAnalysisStructured = {
+  version: 1;
+  mode: "anchored" | "discovery";
+  specified_repos: string[];
+  impacted_repos: string[];
+  suggested_extra_repos: PredevRepoHint[];
+  unneeded_repos: PredevRepoHint[];
+  clarification_questions: string[];
+  acceptance_drafts: string[];
+  code_anchors: string[];
+  contracts_and_order: string[];
+  risk_alerts: string[];
+  collision_warnings: PredevCollisionItem[];
+  verification?: {
+    touched_repos: number;
+    touched_files: number;
+    verified_refs: number;
+    total_refs: number;
+  };
+};
+
 export type Requirement = {
   id: string;
   key: string;
   title: string;
   content_md: string;
+  predev_analysis_md?: string;
+  predev_analysis_json?: string;
+  predev_analysis_updated_at?: string | null;
   cancelled_at: string | null;
   updated_at?: string | null;
   acceptance_items?: Array<{ id: string; content: string; checked_at: string | null }>;

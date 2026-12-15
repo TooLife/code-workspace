@@ -97,7 +97,7 @@ async function latestComparison(
   branch: string,
   force: boolean,
 ): Promise<ComparisonSnapshot> {
-  if (!(await git(cwd, ["remote"])).split("\n").includes("origin"))
+  if (!(await git(cwd, ["remote"])).split(/\r?\n/).includes("origin"))
     return { unavailable: "仓库未配置 origin，无法读取最新 " + branch };
   // Linked worktrees share remote refs; coalesce their concurrent refreshes.
   const common = fs.realpathSync(
@@ -253,7 +253,7 @@ function prepareBareCache(dir: string, remoteUrl: string) {
     fs.mkdirSync(dir, { recursive: true });
     // 裸仓库只保存远端引用，不检出分支，也不改用户正在使用的仓库。
     if (!fs.existsSync(path.join(dir, "HEAD"))) await runGit(dir, ["init", "--bare"]);
-    const remotes = (await runGit(dir, ["remote"])).split("\n").filter(Boolean);
+    const remotes = (await runGit(dir, ["remote"])).split(/\r?\n/).filter(Boolean);
     if (!remotes.includes("origin")) await runGit(dir, ["remote", "add", "origin", remoteUrl]);
   })();
   bareCaches.set(dir, created);

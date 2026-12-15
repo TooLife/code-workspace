@@ -1,5 +1,7 @@
 import {
   Activity,
+  ChevronDown,
+  ChevronRight,
   Download,
   Loader2,
   Maximize2,
@@ -55,6 +57,7 @@ export function AgentXRayDrawer({
   liveRunId,
   focusMessageId,
   onSelectRunId,
+  onClearLiveRun,
   onClose,
 }: {
   open: boolean;
@@ -63,15 +66,18 @@ export function AgentXRayDrawer({
   liveRunId: string;
   focusMessageId: string;
   onSelectRunId: (runId: string) => void;
+  onClearLiveRun?: () => void;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<XRayTab>("tree");
   const [focusSeq, setFocusSeq] = useState<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [archOpen, setArchOpen] = useState(false);
   const [liveMeta, setLiveMeta] = useState<AgentXRayRunSummary | null>(null);
   const [liveEvents, setLiveEvents] = useState<AgentXRayEvent[]>([]);
   const [streamingLive, setStreamingLive] = useState(false);
+  const [liveStreamFailed, setLiveStreamFailed] = useState(false);
   const [hydratedEvents, setHydratedEvents] = useState<Record<number, AgentXRayEvent>>({});
   const [loadingSeqs, setLoadingSeqs] = useState<Record<number, boolean>>({});
 
@@ -82,8 +88,12 @@ export function AgentXRayDrawer({
   const effectiveRunId = useMemo(() => {
     if (selectedRunId) return selectedRunId;
     if (focusMessageId) {
-      const msgMatch = allRuns.find((item) => item.messageId === focusMessageId);
-      if (msgMatch) return msgMatch.runId;
+      const primaryMatch = allRuns.find(
+        (item) => item.messageId === focusMessageId && item.kind !== "action",
+      );
+      if (primaryMatch) return primaryMatch.runId;
+      const anyMatch = allRuns.find((item) => item.messageId === focusMessageId);
+      if (anyMatch) return anyMatch.runId;
     }
     if (liveRunId) return liveRunId;
     const sessionMatch = sessionId
@@ -93,7 +103,10 @@ export function AgentXRayDrawer({
   }, [selectedRunId, focusMessageId, liveRunId, sessionId, allRuns]);
 
   const isViewingLiveRun = Boolean(
-    open && effectiveRunId && (effectiveRunId === liveRunId || liveMeta?.status === "running"),
+    open &&
+    effectiveRunId &&
+    !liveStreamFailed &&
+    (effectiveRunId === liveRunId || liveMeta?.status === "running"),
   );
 
   const detailQuery = useAgentXRayRun(effectiveRunId, {
@@ -105,6 +118,7 @@ export function AgentXRayDrawer({
     setLoadingSeqs({});
     setConfirmClear(false);
     setFocusSeq(null);
+    setLiveStreamFailed(false);
   }, [effectiveRunId]);
 
   useEffect(() => {
@@ -112,10 +126,12 @@ export function AgentXRayDrawer({
       setLiveMeta(null);
       setLiveEvents([]);
       setStreamingLive(false);
+      setLiveStreamFailed(false);
       return;
     }
     const controller = new AbortController();
     setStreamingLive(true);
+    setLiveStreamFailed(false);
     setLiveEvents([]);
     void streamAgentXRayRun(
       effectiveRunId,
@@ -134,6 +150,9 @@ export function AgentXRayDrawer({
       },
       controller.signal,
     ).catch(() => {
+      if (!controller.signal.aborted) {
+        setLiveStreamFailed(true);
+      }
       setStreamingLive(false);
     });
     return () => {
@@ -167,14 +186,52 @@ export function AgentXRayDrawer({
 
   if (!open) return null;
 
-  const activeRun =
-    (effectiveRunId === liveRunId ? liveMeta : null) ||
+  const baseActiveRun =
+    (effectiveRunId === liveRunId && !liveStreamFailed ? liveMeta : null) ||
     detailQuery.data?.run ||
     allRuns.find((item) => item.runId === effectiveRunId) ||
     null;
 
+  const activeRun =
+    baseActiveRun && streamingLive && liveEvents.length > 0
+      ? {
+          ...baseActiveRun,
+          stats: {
+            ...baseActiveRun.stats,
+            llmCalls: Math.max(
+              baseActiveRun.stats.llmCalls,
+              mergedEvents.filter((ev) => ev.kind === "llm_response").length,
+            ),
+            toolCalls: Math.max(
+              baseActiveRun.stats.toolCalls,
+              mergedEvents.filter((ev) => ev.kind === "tool_execution").length,
+            ),
+            guardrails: Math.max(
+              baseActiveRun.stats.guardrails,
+              mergedEvents.filter((ev) => ev.kind === "guardrail_event").length,
+            ),
+          },
+        }
+      : baseActiveRun;
+
   const guardrailCount = mergedEvents.filter((ev) => ev.kind === "guardrail_event").length;
   const ledgerCount = mergedEvents.filter((ev) => ev.kind === "evidence_ledger").length;
+  const checkpointCount = mergedEvents.filter((ev) => ev.kind === "graph_checkpoint").length;
+  const reflectionCount = mergedEvents.filter((ev) => ev.kind === "reflection_eval").length;
+  const activeArchItems = conceptSummary.architectureStack.filter((item) => item.active);
+  const runStatusTone =
+    activeRun?.status === "failed"
+      ? "failed"
+      : activeRun?.status === "running" || streamingLive
+        ? "running"
+        : "ok";
+  const runEndEvent = [...mergedEvents].reverse().find((ev) => ev.kind === "run_end") ?? null;
+  const runErrorDetail =
+    runEndEvent?.data.errorDetail && typeof runEndEvent.data.errorDetail === "object"
+      ? (runEndEvent.data.errorDetail as Record<string, unknown>)
+      : null;
+  const runErrorText =
+    activeRun?.error || (typeof runEndEvent?.data.error === "string" ? runEndEvent.data.error : "");
 
   function jumpToRawSeq(seq: number) {
     setFocusSeq(seq);
@@ -205,95 +262,101 @@ export function AgentXRayDrawer({
       className={"xray-drawer" + (fullscreen ? " is-fullscreen" : "")}
       aria-label="Agent 全量透视台"
     >
-      <header className="xray-header">
-        <div className="xray-header-title">
-          <Activity size={15} />
-          <strong>Agent 全量透视台</strong>
-          <span className="xray-zero-pill">0 隐藏 · 0 过滤</span>
-          {streamingLive ? (
-            <span className="xray-live-pill">
-              <Loader2 size={11} className="chat-step-spin" />
-              实时录制中
-            </span>
-          ) : null}
-        </div>
-        <div className="xray-header-actions">
-          <button
-            type="button"
-            className="chat-icon-btn"
-            aria-label="刷新透视档案"
-            title="刷新"
-            onClick={() => {
-              void runsQuery.refetch();
-              void detailQuery.refetch();
-            }}
-          >
-            <RefreshCw size={14} />
-          </button>
-          {effectiveRunId ? (
-            <a
-              className="chat-icon-btn"
-              href={agentXRayRawUrl(effectiveRunId, true)}
-              download
-              aria-label="下载原始 JSONL 日志"
-              title="下载原始 .jsonl"
-            >
-              <Download size={14} />
-            </a>
-          ) : null}
-          {confirmClear ? (
+      <div className="xray-top">
+        <header className="xray-header">
+          <div className="xray-header-title">
+            <Activity size={14} />
+            <strong>透视台</strong>
+            {streamingLive ? (
+              <span className="xray-live-pill">
+                <Loader2 size={11} className="chat-step-spin" />
+                实时录制中
+              </span>
+            ) : null}
+          </div>
+          <div className="xray-header-actions">
             <button
               type="button"
-              className="xray-mini-btn is-danger"
-              disabled={clearRuns.isPending}
+              className="chat-icon-btn"
+              aria-label="刷新透视档案"
+              title="刷新"
               onClick={() => {
-                clearRuns.mutate(undefined, {
-                  onSuccess: () => {
-                    setConfirmClear(false);
-                    onSelectRunId("");
-                  },
-                });
+                void runsQuery.refetch();
+                void detailQuery.refetch();
               }}
             >
-              确认清空本机透视缓存
+              <RefreshCw size={14} />
             </button>
-          ) : (
+            {effectiveRunId ? (
+              <a
+                className="chat-icon-btn"
+                href={agentXRayRawUrl(effectiveRunId, true)}
+                download
+                aria-label="下载原始 JSONL 日志"
+                title="下载原始 .jsonl"
+              >
+                <Download size={14} />
+              </a>
+            ) : null}
+            {confirmClear ? (
+              <button
+                type="button"
+                className="xray-mini-btn is-danger"
+                disabled={clearRuns.isPending}
+                onClick={() => {
+                  clearRuns.mutate(undefined, {
+                    onSuccess: () => {
+                      setConfirmClear(false);
+                      setLiveMeta(null);
+                      setLiveEvents([]);
+                      onClearLiveRun?.();
+                      onSelectRunId("");
+                    },
+                  });
+                }}
+              >
+                确认清空缓存
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="chat-icon-btn"
+                aria-label="清空本机透视缓存"
+                title="清空本机透视缓存（保留旧审查 Trace）"
+                onClick={() => setConfirmClear(true)}
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
             <button
               type="button"
               className="chat-icon-btn"
-              aria-label="清空本机透视缓存"
-              title="清空本机透视缓存（保留旧审查 Trace）"
-              onClick={() => setConfirmClear(true)}
+              aria-label={fullscreen ? "退出全屏透视台" : "全屏展开透视台"}
+              title={fullscreen ? "恢复侧栏" : "全屏展开"}
+              onClick={() => setFullscreen((v) => !v)}
             >
-              <Trash2 size={14} />
+              {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
-          )}
-          <button
-            type="button"
-            className="chat-icon-btn"
-            aria-label={fullscreen ? "退出全屏透视台" : "全屏展开透视台"}
-            title={fullscreen ? "恢复侧栏" : "全屏展开"}
-            onClick={() => setFullscreen((v) => !v)}
-          >
-            {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
-          <button
-            type="button"
-            className="chat-icon-btn"
-            aria-label="关闭透视台"
-            title="关闭 (Esc)"
-            onClick={onClose}
-          >
-            <X size={15} />
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              className="chat-icon-btn"
+              aria-label="关闭透视台"
+              title="关闭 (Esc)"
+              onClick={onClose}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </header>
 
-      <div className="xray-run-selector-bar">
-        <label className="xray-run-select-label">
-          <span>运行档案</span>
+        <div className="xray-run-selector-bar">
           <select
             aria-label="选择 Agent 运行档案"
+            title={
+              runsQuery.data?.maxRuns
+                ? `切换本机运行档案（保留上限 ${runsQuery.data.maxRuns} 条）`
+                : "切换本机运行档案"
+            }
             value={effectiveRunId}
             onChange={(event) => onSelectRunId(event.target.value)}
           >
@@ -328,100 +391,201 @@ export function AgentXRayDrawer({
               </optgroup>
             ) : null}
           </select>
-        </label>
-        {runsQuery.data?.maxRuns ? (
-          <span className="xray-meta-inline">本机保留上限 {runsQuery.data.maxRuns} 条</span>
-        ) : null}
-      </div>
+        </div>
 
-      {activeRun ? (
-        <div className="xray-kpi-strip">
-          <div className="xray-kpi-item">
-            <span>状态</span>
-            <strong>{activeRun.status}</strong>
+        {activeRun ? (
+          <div className="xray-telemetry-strip" aria-label="运行遥测摘要">
+            <div className="xray-telemetry-metrics">
+              <span className={`xray-telemetry-status is-${runStatusTone}`}>
+                <span className={`xray-status-dot is-${runStatusTone}`} aria-hidden="true" />
+                {activeRun.status}
+              </span>
+              <span className="xray-telemetry-sep" aria-hidden="true">
+                ·
+              </span>
+              <code
+                className="xray-telemetry-model"
+                title={`执行模型：${activeRun.model || "unknown"}`}
+              >
+                {activeRun.model || "unknown"}
+              </code>
+              <span className="xray-telemetry-sep" aria-hidden="true">
+                ·
+              </span>
+              <span>{activeRun.stats.llmCalls} LLM</span>
+              <span className="xray-telemetry-sep" aria-hidden="true">
+                ·
+              </span>
+              <span>{activeRun.stats.toolCalls} 工具</span>
+              {activeRun.stats.guardrails > 0 ? (
+                <>
+                  <span className="xray-telemetry-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="is-warn">{activeRun.stats.guardrails} 护栏</span>
+                </>
+              ) : null}
+              <span className="xray-telemetry-sep" aria-hidden="true">
+                ·
+              </span>
+              <span>
+                {mergedEvents.length} 事件 ({formatBytes(activeRun.totalBytes)})
+              </span>
+            </div>
+
+            {activeArchItems.length > 0 ? (
+              <button
+                type="button"
+                className={"xray-arch-toggle" + (archOpen ? " is-open" : "")}
+                aria-expanded={archOpen}
+                aria-label="展开或收起本轮用到的 Agent 架构与技术标签"
+                title={`本轮激活 ${activeArchItems.length}/${conceptSummary.architectureStack.length} 项架构技术：${activeArchItems.map((item) => item.label).join("、")}`}
+                onClick={() => setArchOpen((v) => !v)}
+              >
+                <span>
+                  架构 {activeArchItems.length}/{conceptSummary.architectureStack.length}
+                </span>
+                {archOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              </button>
+            ) : null}
           </div>
-          <div className="xray-kpi-item">
-            <span>模型</span>
-            <strong>{activeRun.model || "unknown"}</strong>
+        ) : null}
+
+        {archOpen && activeArchItems.length > 0 ? (
+          <div className="xray-arch-strip" aria-label="本轮用到的 Agent 架构与技术标签">
+            {activeArchItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="xray-arch-pill"
+                title={`${item.detail}（点击打开知识图谱学习原理与源码）`}
+                onClick={() => setTab("concepts")}
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
-          <div className="xray-kpi-item">
-            <span>LLM 轮次</span>
-            <strong>{activeRun.stats.llmCalls}</strong>
-          </div>
-          <div className="xray-kpi-item">
-            <span>工具调用</span>
-            <strong>{activeRun.stats.toolCalls}</strong>
-          </div>
-          <div className="xray-kpi-item">
-            <span>护栏触发</span>
-            <strong>{activeRun.stats.guardrails}</strong>
-          </div>
-          <div className="xray-kpi-item">
-            <span>总事件 / 体积</span>
-            <strong>
-              {mergedEvents.length} 条 · {formatBytes(activeRun.totalBytes)}
-            </strong>
+        ) : null}
+
+        <div className="xray-tabs-wrap">
+          <div className="xray-tabs" role="tablist" aria-label="透视台视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "tree"}
+              className={tab === "tree" ? "active" : undefined}
+              title="调用执行树 (Tree)"
+              onClick={() => setTab("tree")}
+            >
+              <span>执行树</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "flow"}
+              className={tab === "flow" ? "active" : undefined}
+              title="全链路执行流程图 (Flow)"
+              onClick={() => setTab("flow")}
+            >
+              <span>流程图</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "wire"}
+              className={tab === "wire" ? "active" : undefined}
+              title="逐轮 LLM 原始报文 (Wire)"
+              onClick={() => setTab("wire")}
+            >
+              <span>原始报文</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "raw"}
+              className={tab === "raw" ? "active" : undefined}
+              title="全量事件流（0 隐藏 · 0 过滤）"
+              onClick={() => setTab("raw")}
+            >
+              <span>事件流</span>
+              <small>{mergedEvents.length}</small>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "guardrails"}
+              className={tab === "guardrails" ? "active" : undefined}
+              title={`护栏与账本（${guardrailCount} 护栏 · ${ledgerCount} 账本 · ${checkpointCount} 检查点 · ${reflectionCount} 反思）`}
+              onClick={() => setTab("guardrails")}
+            >
+              <span>护栏·账本</span>
+              {guardrailCount > 0 ? <small className="is-warn">{guardrailCount}</small> : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "concepts"}
+              className={tab === "concepts" ? "active" : undefined}
+              title="AI Agent 8 层专业知识图谱与学习指南"
+              onClick={() => setTab("concepts")}
+            >
+              <span>图谱</span>
+              <small>
+                {conceptSummary.litCount}/{conceptSummary.totalCount}
+              </small>
+            </button>
           </div>
         </div>
-      ) : null}
-
-      <div className="xray-tabs" role="tablist" aria-label="透视台视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "tree"}
-          className={tab === "tree" ? "active" : undefined}
-          onClick={() => setTab("tree")}
-        >
-          执行树 (Tree)
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "flow"}
-          className={tab === "flow" ? "active" : undefined}
-          onClick={() => setTab("flow")}
-        >
-          流程图 (Flow)
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "wire"}
-          className={tab === "wire" ? "active" : undefined}
-          onClick={() => setTab("wire")}
-        >
-          逐轮 LLM 原始报文 (Wire)
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "raw"}
-          className={tab === "raw" ? "active" : undefined}
-          onClick={() => setTab("raw")}
-        >
-          全量事件流 ({mergedEvents.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "guardrails"}
-          className={tab === "guardrails" ? "active" : undefined}
-          onClick={() => setTab("guardrails")}
-        >
-          护栏与账本 ({guardrailCount}
-          {ledgerCount > 0 ? ` · ${ledgerCount}账本` : ""})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "concepts"}
-          className={tab === "concepts" ? "active" : undefined}
-          onClick={() => setTab("concepts")}
-        >
-          知识图谱 ({conceptSummary.litCount}/{conceptSummary.totalCount})
-        </button>
       </div>
+
+      {activeRun && (activeRun.status === "failed" || runErrorText) ? (
+        <div className="xray-error-banner" role="alert" aria-label="失败诊断">
+          <div className="xray-error-banner-head">
+            <strong>运行失败诊断</strong>
+            {runEndEvent ? (
+              <button
+                type="button"
+                className="xray-error-jump"
+                onClick={() => jumpToRawSeq(runEndEvent.seq)}
+              >
+                定位失败事件 (#{runEndEvent.seq})
+              </button>
+            ) : null}
+          </div>
+          <p className="xray-error-message">{runErrorText || "未知异常（请查看末尾事件）"}</p>
+          {runErrorDetail ? (
+            <div className="xray-error-meta">
+              {typeof runErrorDetail.stage === "string" ? (
+                <code>阶段: {runErrorDetail.stage}</code>
+              ) : null}
+              {typeof runErrorDetail.method === "string" &&
+              typeof runErrorDetail.endpoint === "string" ? (
+                <code>
+                  {runErrorDetail.method} {runErrorDetail.endpoint}
+                  {typeof runErrorDetail.httpStatus === "number"
+                    ? ` → HTTP ${runErrorDetail.httpStatus}`
+                    : ""}
+                </code>
+              ) : null}
+              {Array.isArray(runErrorDetail.actionCardIntents) &&
+              runErrorDetail.actionCardIntents.length > 0 ? (
+                <code>卡片意图: {runErrorDetail.actionCardIntents.map(String).join(", ")}</code>
+              ) : null}
+            </div>
+          ) : null}
+          {runErrorDetail?.responseBody !== undefined ? (
+            <details className="xray-error-raw">
+              <summary>展开原始错误响应体</summary>
+              <pre>{JSON.stringify(runErrorDetail.responseBody, null, 2)}</pre>
+            </details>
+          ) : typeof runErrorDetail?.stack === "string" && runErrorDetail.stack ? (
+            <details className="xray-error-raw">
+              <summary>展开异常调用栈</summary>
+              <pre>{runErrorDetail.stack}</pre>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="xray-body">
         {detailQuery.isLoading && !isViewingLiveRun ? (
@@ -445,7 +609,6 @@ export function AgentXRayDrawer({
         ) : tab === "raw" ? (
           <XRayRawStream
             events={mergedEvents}
-            run={activeRun}
             loadingSeqs={loadingSeqs}
             focusSeq={focusSeq}
             onLoadFullEvent={(seq) => void handleLoadFullEvent(seq)}

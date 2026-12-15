@@ -1,12 +1,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { listAgentSessions, runGit, type ChatAgentTool, type Ide } from "./runtime/index.ts";
-import type { ClientState } from "./state.ts";
+import {
+  defaultManagedCliRunner,
+  detectIdeAvailability,
+  HANDOFF_BRIEF_FILENAME,
+  isManagedCliTool,
+  listAgentSessionDigests,
+  runGit,
+  type ChatAgentTool,
+  type Ide,
+} from "./runtime/index.ts";
+import { stateDirectory, type ClientState } from "./state.ts";
 import {
   fetchAllApiPages,
   fetchRepositoryGroups,
-  findRepositoryGroup,
+  resolveReleaseStrict as resolveReleaseFromList,
+  resolveRepositoryGroupStrict,
   resolveRequirementStrict,
   resolveWorkspaceStrict,
   type ActionDiffChange,
@@ -50,8 +60,12 @@ const SUPPORTED_AGENT_IDES: Ide[] = [
   "vscode",
   "idea",
   "codex",
+  "codex-cli",
   "claude",
+  "claudecode-cli",
+  "cursor-cli",
   "opencode",
+  "opencode-cli",
   "antigravity",
 ];
 
@@ -59,7 +73,13 @@ function resolveMountedRepoFolder(
   workspaceDir: string,
   repositoryId: string,
   alias: string,
+  repositoryFolders?: Record<string, string>,
 ): string {
+  const mapped = repositoryFolders?.[repositoryId];
+  if (mapped) {
+    const mappedPath = path.isAbsolute(mapped) ? mapped : path.join(workspaceDir, mapped);
+    if (fs.existsSync(mappedPath)) return mappedPath;
+  }
   const legacy = path.join(workspaceDir, repositoryId);
   if (fs.existsSync(legacy)) return legacy;
   return path.join(workspaceDir, alias);
@@ -160,41 +180,21 @@ function parseNumstat(raw: string) {
   };
 }
 
-function resolveReleaseStrict(
+function resolveActiveReleaseStrict(
   releases: ReleaseDto[],
   raw: string,
   actionLabel: string,
 ): ReleaseDto {
-  const needle = raw.trim().toLowerCase();
-  if (!needle) {
-    throw new Error(`请明确指定要${actionLabel}的版本（版本号、发布日期或 ID）`);
-  }
-  const active = releases.filter((item) => !item.archived_at);
-  const byId = active.find((item) => item.id.toLowerCase() === needle);
-  if (byId) return byId;
-  const byExact = active.filter(
-    (item) =>
-      item.name.toLowerCase() === needle || (item.release_date || "").toLowerCase() === needle,
+  return resolveReleaseFromList(
+    releases.filter((item) => !item.archived_at),
+    raw,
+    actionLabel,
   );
-  if (byExact.length === 1) return byExact[0];
-  if (byExact.length > 1) {
-    throw new Error(`匹配到多个版本：${byExact.map((item) => item.name).join("、")}，请精确指定`);
-  }
-  const byFuzzy = active.filter((item) =>
-    `${item.name} ${item.release_date || ""}`.toLowerCase().includes(needle),
-  );
-  if (byFuzzy.length === 1) return byFuzzy[0];
-  if (byFuzzy.length > 1) {
-    throw new Error(
-      `「${raw}」匹配到多个版本（${byFuzzy.map((item) => item.name).join("、")}），请明确指定`,
-    );
-  }
-  throw new Error(`未找到活跃版本「${raw}」`);
 }
 
-function normalizeIdeInput(raw: string): Ide {
+function normalizeIdeInput(raw: string, fallback: Ide = "cursor-agent"): Ide {
   const value = raw.trim().toLowerCase();
-  if (!value) return "cursor-agent";
+  if (!value) return fallback;
   const aliasMap: Record<string, Ide> = {
     "cursor-agent": "cursor-agent",
     cursor: "cursor-agent",
@@ -212,9 +212,19 @@ function normalizeIdeInput(raw: string): Ide {
     intellij: "idea",
     "intellij idea": "idea",
     codex: "codex",
+    "codex-cli": "codex-cli",
+    "codex cli": "codex-cli",
+    codex终端: "codex-cli",
     claude: "claude",
     "claude code": "claude",
+    "claudecode-cli": "claudecode-cli",
+    "claude-cli": "claudecode-cli",
+    "claude cli": "claudecode-cli",
+    "cursor-cli": "cursor-cli",
+    "cursor cli": "cursor-cli",
     opencode: "opencode",
+    "opencode-cli": "opencode-cli",
+    "opencode cli": "opencode-cli",
     antigravity: "antigravity",
   };
   const resolved = aliasMap[value];
@@ -354,6 +364,7 @@ export function createChatWorkflowTools(
                   mount.directory,
                   entry.repository_id,
                   alias,
+                  mount.repositoryFolders,
                 );
                 if (!fs.existsSync(folder)) {
                   return {
@@ -451,21 +462,21 @@ export function createChatWorkflowTools(
     },
     {
       name: "list_workspace_sessions",
-      label: "读取本机 Agent 会话",
+      label: "读取本机 Agent 会话与进度摘要",
       category: "Workspaces",
       description:
-        "只读工具：读取指定 Workspace 或需求关联 Workspace 在当前电脑上的 Cursor / Claude Code / Codex / OpenCode 历史会话记录（标题、工具、状态、更新时间），用于快速回顾研发上下文。",
+        "只读工具：读取指定 Workspace 或需求关联 Workspace 在当前电脑上的 Cursor / Claude Code / Codex / OpenCode 历史会话记录及进度摘要（标题、工具、状态、最新结论、触达文件与阻塞点），用于回顾研发上下文和进度回流。",
       parameters: {
         type: "object",
         properties: {
           workspace: { type: "string", description: "可选，Workspace ID 或 slug" },
           requirement: { type: "string", description: "可选，需求 ID 或编号" },
-          limit: { type: "number", description: "可选，每个 Workspace 最多返回条数，默认 15" },
+          limit: { type: "number", description: "可选，每个 Workspace 最多返回条数，默认 10" },
         },
       },
       execute: async (args) => {
         const state = loadState();
-        const limit = Math.max(1, Math.min(50, Number(args.limit) || 15));
+        const limit = Math.max(1, Math.min(30, Number(args.limit) || 10));
         const { workspaces, requirement } = await resolveTargetWorkspacesForRead(apiOrigin, args);
         if (!workspaces.length) {
           return {
@@ -488,30 +499,235 @@ export function createChatWorkflowTools(
               note: "未挂载到当前电脑，虚拟 Workspace 无本地 Agent 会话",
             };
           }
-          const sessions = listAgentSessions(os.homedir(), {
-            containerDir: mount.directory,
-            workspaceFile: mount.workspaceFile,
-            mountPaths: [mount.directory],
-          });
-          totalSessions += sessions.length;
+          const digests = listAgentSessionDigests(
+            os.homedir(),
+            {
+              containerDir: mount.directory,
+              workspaceFile: mount.workspaceFile,
+              mountPaths: [mount.directory],
+            },
+            { limit },
+          );
+          totalSessions += digests.length;
           return {
             id: ws.id,
             slug: ws.slug,
             mounted: true,
             directory: mount.directory,
-            session_count: sessions.length,
-            sessions: sessions.slice(0, limit).map((s) => ({
+            session_count: digests.length,
+            sessions: digests.map((s) => ({
               id: s.id,
               tool: s.tool,
               title: s.title,
               status: s.status || "unknown",
               updated_at: s.updatedAt || null,
+              turn_count: s.turnCount,
+              latest_assistant_summary: s.latestAssistantSummary,
+              recent_user_requests: s.recentUserRequests,
+              touched_files: s.touchedFiles,
+              pending_or_blocked: s.pendingOrBlocked,
             })),
           };
         });
         return {
-          summary: `共读取 ${totalSessions} 条本机 Agent 会话`,
+          summary: `共读取 ${totalSessions} 条本机 Agent 会话与进度摘要`,
           data: { total_sessions: totalSessions, workspaces: items },
+        };
+      },
+    },
+    {
+      name: "get_workspace_progress_feedback",
+      label: "聚合研发进度与验收对账",
+      category: "Workspaces",
+      description:
+        "只读工具：联动聚合本机外部 Coding Agent 会话进度（Claude/Codex/Cursor/OpenCode 最新结论、触达文件与阻塞状态）、本机 Git 提交/改动文件，以及关联需求的验收项清单，用于全面回答「做到哪一步了 / 哪些验收项待补 / 外部 Agent 是否卡住」。",
+      parameters: {
+        type: "object",
+        properties: {
+          workspace: { type: "string", description: "可选，Workspace ID 或 slug" },
+          requirement: { type: "string", description: "可选，需求 ID 或编号" },
+        },
+      },
+      execute: async (args) => {
+        const state = loadState();
+        const [{ workspaces, requirement, allRequirements }, repositories] = await Promise.all([
+          resolveTargetWorkspacesForRead(apiOrigin, args),
+          fetchAllApiPages<RepositoryDto>(apiOrigin, "/api/repositories"),
+        ]);
+        const repoById = new Map(repositories.map((repo) => [repo.id, repo]));
+        const reqById = new Map(allRequirements.map((req) => [req.id, req]));
+
+        if (!workspaces.length) {
+          return {
+            summary: requirement
+              ? `需求 ${requirement.key} 尚未关联 Workspace`
+              : "未找到关联的 Workspace",
+            data: {
+              requirement: requirement
+                ? {
+                    id: requirement.id,
+                    key: requirement.key,
+                    title: requirement.title,
+                    acceptance_items: (requirement.acceptance_items ?? []).map((a) => ({
+                      content: a.content,
+                      checked: Boolean(a.checked_at),
+                    })),
+                  }
+                : null,
+              workspaces: [],
+            },
+          };
+        }
+
+        const reports = await Promise.all(
+          workspaces.map(async (ws) => {
+            const mount = state.mounts[ws.id];
+            const linkedReq = ws.requirement_id ? reqById.get(ws.requirement_id) : undefined;
+            const acceptance = (linkedReq?.acceptance_items ?? []).map((a) => ({
+              content: a.content,
+              checked: Boolean(a.checked_at),
+            }));
+            if (!mount?.directory || !fs.existsSync(mount.directory)) {
+              return {
+                id: ws.id,
+                slug: ws.slug,
+                mounted: false,
+                requirement: linkedReq
+                  ? {
+                      id: linkedReq.id,
+                      key: linkedReq.key,
+                      title: linkedReq.title,
+                      acceptance_done: acceptance.filter((a) => a.checked).length,
+                      acceptance_total: acceptance.length,
+                      acceptance_items: acceptance,
+                    }
+                  : null,
+                handoff_brief_exists: false,
+                sessions: [],
+                repositories: [],
+              };
+            }
+
+            const digests = listAgentSessionDigests(
+              os.homedir(),
+              {
+                containerDir: mount.directory,
+                workspaceFile: mount.workspaceFile,
+                mountPaths: [mount.directory],
+              },
+              { limit: 8 },
+            );
+
+            const repoSummaries = await Promise.all(
+              (ws.repositories ?? []).map(async (entry) => {
+                const repo = repoById.get(entry.repository_id);
+                const alias = repo?.alias || entry.repository_id;
+                const folder = resolveMountedRepoFolder(
+                  mount.directory,
+                  entry.repository_id,
+                  alias,
+                  mount.repositoryFolders,
+                );
+                if (!fs.existsSync(folder)) {
+                  return { alias, exists_locally: false };
+                }
+                const [branchRaw, porcelainRaw, baseRef] = await Promise.all([
+                  safeGit(folder, ["rev-parse", "--abbrev-ref", "HEAD"]),
+                  safeGit(folder, ["status", "--porcelain=v1"]),
+                  resolveBaseRef(folder, repo?.commit_compare_branch || "production"),
+                ]);
+                let commitsCount = 0;
+                let changedFiles: string[] = [];
+                if (baseRef) {
+                  const [logRaw, nameOnlyRaw] = await Promise.all([
+                    safeGit(folder, [
+                      "log",
+                      "--no-merges",
+                      "--oneline",
+                      "-n",
+                      "10",
+                      `${baseRef}..HEAD`,
+                    ]),
+                    safeGit(folder, ["diff", "--name-only", `${baseRef}...HEAD`]),
+                  ]);
+                  commitsCount = (logRaw || "").split(/\r?\n/).filter(Boolean).length;
+                  changedFiles = (nameOnlyRaw || "").split(/\r?\n/).filter(Boolean).slice(0, 30);
+                }
+                const wt = parsePorcelainStatus(porcelainRaw || "");
+                return {
+                  alias,
+                  exists_locally: true,
+                  branch: (branchRaw || "").trim(),
+                  base_ref: baseRef || null,
+                  commits_ahead: commitsCount,
+                  changed_files: changedFiles,
+                  dirty_files: wt.total_dirty_files,
+                };
+              }),
+            );
+
+            return {
+              id: ws.id,
+              slug: ws.slug,
+              mounted: true,
+              directory: mount.directory,
+              handoff_brief_exists: fs.existsSync(
+                path.join(mount.directory, HANDOFF_BRIEF_FILENAME),
+              ),
+              requirement: linkedReq
+                ? {
+                    id: linkedReq.id,
+                    key: linkedReq.key,
+                    title: linkedReq.title,
+                    acceptance_done: acceptance.filter((a) => a.checked).length,
+                    acceptance_total: acceptance.length,
+                    acceptance_items: acceptance,
+                  }
+                : null,
+              blockers: digests
+                .filter((d) => d.pendingOrBlocked)
+                .map((d) => ({ tool: d.tool, title: d.title, reason: d.pendingOrBlocked })),
+              sessions: digests.map((d) => ({
+                id: d.id,
+                tool: d.tool,
+                title: d.title,
+                status: d.status,
+                updated_at: d.updatedAt,
+                latest_assistant_summary: d.latestAssistantSummary,
+                touched_files: d.touchedFiles,
+                pending_or_blocked: d.pendingOrBlocked,
+              })),
+              recent_managed_runs: defaultManagedCliRunner
+                .listRuns(stateDirectory(), ws.id)
+                .slice(0, 5)
+                .map((r) => ({
+                  run_id: r.runId,
+                  thread_id: r.threadId,
+                  turn_index: r.turnIndex,
+                  tool: r.tool,
+                  tier: r.tier,
+                  permission_mode: r.permissionMode,
+                  status: r.status,
+                  started_at: r.startedAt,
+                  finished_at: r.finishedAt,
+                  exit_code: r.exitCode,
+                  ...(r.externalSessionId ? { external_session_id: r.externalSessionId } : {}),
+                  ...(r.finalSummary ? { final_summary: r.finalSummary.slice(0, 4000) } : {}),
+                  ...(r.acceptance ? { acceptance_totals: r.acceptance.totals } : {}),
+                  output_tail: r.output.slice(-600),
+                  ...(r.error ? { error: r.error } : {}),
+                })),
+              repositories: repoSummaries,
+            };
+          }),
+        );
+
+        return {
+          summary: `已聚合 ${reports.length} 个 Workspace 的外部 Agent 会话进度、Git 改动与验收项状态`,
+          data: {
+            hint: "如需根据最新进度更新需求正文或验收项，请调用 propose_update_requirement 生成确认卡片。",
+            workspaces: reports,
+          },
         };
       },
     },
@@ -520,7 +736,7 @@ export function createChatWorkflowTools(
       label: "整理打开本地工具提案",
       category: "Workspaces",
       description:
-        "生成「打开本地 IDE / Agent 工具」确认卡片，用户确认后在本机客户端启动 Cursor Agent、Grok Build、VS Code、IntelliJ IDEA、Codex、Claude Code、OpenCode 或 Antigravity 打开指定 Workspace 或其中的某个仓库目录。",
+        "生成「打开本地 IDE / 派发 CLI Agent」确认卡片，用户确认后在本机客户端启动 Cursor Agent、Grok Build、VS Code、IntelliJ IDEA、Codex、Claude Code、OpenCode、Antigravity 或其 CLI 终端打开指定 Workspace；对 5 款 CLI 工具（claudecode-cli / codex-cli / cursor-cli / opencode-cli / grok-cli）支持打开前自动写入 `.cwm-handoff.md` 并免复制自动注入开局提示词，或选择 `run_mode='managed'` 在本机后台托管非交互运行。",
       parameters: {
         type: "object",
         properties: {
@@ -528,11 +744,42 @@ export function createChatWorkflowTools(
           ide: {
             type: "string",
             description:
-              "可选，工具标识：cursor-agent / grok-build / grok-cli / vscode / idea / codex / claude / opencode / antigravity，默认 cursor-agent",
+              "可选，工具标识：cursor-agent / grok-build / grok-cli / vscode / idea / codex / codex-cli / claude / claudecode-cli / cursor-cli / opencode / opencode-cli / antigravity，留空时优先选择本机可用的默认工具（cursor-agent / grok-build / vscode）",
           },
           repository: {
             type: "string",
             description: "可选，仅打开该 Workspace 内指定仓库别名对应的子目录",
+          },
+          write_handoff_brief: {
+            type: "boolean",
+            description:
+              "可选，是否在启动前向 Workspace 根目录写入 `.cwm-handoff.md` 交接简报（含需求正文、验收项与仓库画像），关联需求或使用 CLI 时默认 true",
+          },
+          handoff_note: {
+            type: "string",
+            description: "可选，附加写入交接简报的链路分析锚点或本轮开发聚焦指令",
+          },
+          inject_prompt: {
+            type: "boolean",
+            description:
+              "可选，使用 CLI 工具时是否免复制自动把开局提示词/任务指令直接注入启动参数，CLI 默认 true",
+          },
+          run_mode: {
+            type: "string",
+            enum: ["interactive", "managed"],
+            description:
+              "可选，执行模式：interactive（交互打开，默认）或 managed（仅 CLI 工具支持，在本机后台托管执行；Claude Code / Cursor CLI 支持结构化流式、多轮续聊与统一 Git Diff 验收）",
+          },
+          permission_mode: {
+            type: "string",
+            enum: ["plan", "edit", "auto"],
+            description:
+              "可选，仅 run_mode='managed' 时生效：plan（只读分析）、edit（编辑代码，默认）、auto（全自动高权限，需用户显式确认）",
+          },
+          resume_run_id: {
+            type: "string",
+            description:
+              "可选，仅 run_mode='managed' 时生效：指定历史托管运行的 run_id，在同一对话线程内多轮续聊",
           },
         },
         required: ["workspace"],
@@ -554,7 +801,11 @@ export function createChatWorkflowTools(
             `Workspace ${target.slug} 尚未在当前电脑挂载本地副本，请先挂载到本机后再打开工具`,
           );
         }
-        const ide = normalizeIdeInput(String(args.ide || "cursor-agent"));
+        const availability = detectIdeAvailability(state.tools);
+        const preferredDefaultIde: Ide =
+          (["cursor-agent", "grok-build", "vscode"] as Ide[]).find((id) => availability[id]) ??
+          "cursor-agent";
+        const ide = normalizeIdeInput(String(args.ide || ""), preferredDefaultIde);
         const repoQuery = String(args.repository || "").trim();
         let repositoryId = "";
         let repositoryAlias = "";
@@ -574,18 +825,51 @@ export function createChatWorkflowTools(
           const repo = repoById.get(matchedMount.repository_id);
           repositoryId = matchedMount.repository_id;
           repositoryAlias = repo?.alias || matchedMount.repository_id;
-          targetDir = resolveMountedRepoFolder(mount.directory, repositoryId, repositoryAlias);
+          targetDir = resolveMountedRepoFolder(
+            mount.directory,
+            repositoryId,
+            repositoryAlias,
+            mount.repositoryFolders,
+          );
           if (!fs.existsSync(targetDir)) {
             throw new Error(`仓库 ${repositoryAlias} 在本机目录尚未就绪`);
           }
         }
+        const isCliTool = isManagedCliTool(ide);
+        const runMode: "interactive" | "managed" =
+          isCliTool && args.run_mode === "managed" ? "managed" : "interactive";
+        const permissionMode =
+          args.permission_mode === "plan" ||
+          args.permission_mode === "edit" ||
+          args.permission_mode === "auto"
+            ? args.permission_mode
+            : "edit";
+        const resumeRunId = typeof args.resume_run_id === "string" ? args.resume_run_id.trim() : "";
+        const writeHandoffBrief =
+          args.write_handoff_brief === undefined
+            ? Boolean((target.requirement_id || isCliTool) && !resumeRunId)
+            : Boolean(args.write_handoff_brief);
+        const injectPrompt =
+          args.inject_prompt === undefined ? isCliTool : Boolean(args.inject_prompt && isCliTool);
+        const handoffNote = typeof args.handoff_note === "string" ? args.handoff_note.trim() : "";
         const ideLabel = WORKSPACE_TOOL_LABELS[ide] || ide;
+        const verb = runMode === "managed" ? "后台托管运行" : "打开";
         const title = repositoryAlias
-          ? `用 ${ideLabel} 打开 ${target.slug} / ${repositoryAlias}`
-          : `用 ${ideLabel} 打开 ${target.slug}`;
+          ? `用 ${ideLabel} ${verb} ${target.slug} / ${repositoryAlias}`
+          : `用 ${ideLabel} ${verb} ${target.slug}`;
         return {
-          summary: `已生成打开工具确认卡片：${title}`,
-          data: { workspace_id: target.id, slug: target.slug, ide, directory: targetDir },
+          summary: `已生成${runMode === "managed" ? "托管运行 CLI" : "打开工具"}确认卡片：${title}${writeHandoffBrief ? "（含交接简报）" : ""}`,
+          data: {
+            workspace_id: target.id,
+            slug: target.slug,
+            ide,
+            run_mode: runMode,
+            ...(runMode === "managed" ? { permission_mode: permissionMode } : {}),
+            ...(resumeRunId ? { resume_run_id: resumeRunId } : {}),
+            inject_prompt: injectPrompt,
+            directory: targetDir,
+            write_handoff_brief: writeHandoffBrief,
+          },
           proposal: {
             intent: "open_workspace_tool",
             title,
@@ -593,6 +877,12 @@ export function createChatWorkflowTools(
               workspace_id: target.id,
               workspace_slug: target.slug,
               ide,
+              run_mode: runMode,
+              ...(runMode === "managed" ? { permission_mode: permissionMode } : {}),
+              ...(resumeRunId ? { resume_run_id: resumeRunId } : {}),
+              inject_prompt: injectPrompt,
+              write_handoff_brief: writeHandoffBrief,
+              ...(handoffNote ? { handoff_note: handoffNote } : {}),
               ...(repositoryId
                 ? { repository_id: repositoryId, repository_alias: repositoryAlias }
                 : {}),
@@ -603,6 +893,9 @@ export function createChatWorkflowTools(
               ide_label: ideLabel,
               directory: targetDir,
               repository_alias: repositoryAlias,
+              handoff_filename: HANDOFF_BRIEF_FILENAME,
+              has_requirement: Boolean(target.requirement_id),
+              is_cli_tool: isCliTool,
             },
           },
         };
@@ -623,7 +916,7 @@ export function createChatWorkflowTools(
       },
       execute: async (args) => {
         const releases = await fetchAllApiPages<ReleaseDto>(apiOrigin, "/api/releases");
-        const target = resolveReleaseStrict(releases, String(args.release || ""), "归档");
+        const target = resolveActiveReleaseStrict(releases, String(args.release || ""), "归档");
         if (!target.published_at && !target.release_date) {
           throw new Error(`版本 ${target.name} 尚未确定发布日期，无法归档`);
         }
@@ -712,7 +1005,7 @@ export function createChatWorkflowTools(
       execute: async (args) => {
         const kind = args.kind === "push_plan" ? "push_plan" : "review";
         const releases = await fetchAllApiPages<ReleaseDto>(apiOrigin, "/api/releases");
-        const target = resolveReleaseStrict(
+        const target = resolveActiveReleaseStrict(
           releases,
           String(args.release || ""),
           kind === "review" ? "发送审查通知" : "发送推送计划通知",
@@ -901,15 +1194,11 @@ export function createChatWorkflowTools(
         }
 
         const targetQuery = String(args.group || args.name || "").trim();
-        if (!targetQuery) {
-          throw new Error(
-            `请明确指定要${action === "delete" ? "删除" : "更新"}的仓库分组名称或 ID`,
-          );
-        }
-        const target = findRepositoryGroup(groups, targetQuery);
-        if (!target) {
-          throw new Error(`未找到仓库分组「${targetQuery}」`);
-        }
+        const target = resolveRepositoryGroupStrict(
+          groups,
+          targetQuery,
+          action === "delete" ? "删除" : "更新",
+        );
 
         if (action === "delete") {
           return {
@@ -943,16 +1232,24 @@ export function createChatWorkflowTools(
           args.description !== undefined
             ? String(args.description || "").trim()
             : target.description || "";
-        const hasMemberArgs =
-          Array.isArray(args.primary_repositories) || Array.isArray(args.secondary_repositories);
+        const hasPrimaryArg = Array.isArray(args.primary_repositories);
+        const hasSecondaryArg = Array.isArray(args.secondary_repositories);
         const currentMembers = target.members.map((m) => ({
           repository_id: m.repository_id,
           alias: m.alias || repoById.get(m.repository_id)?.alias || m.repository_id,
           is_primary: Boolean(m.is_primary),
         }));
-        const nextMembers = hasMemberArgs
-          ? buildMembers(args.primary_repositories, args.secondary_repositories)
-          : currentMembers;
+        const nextMembers =
+          hasPrimaryArg || hasSecondaryArg
+            ? buildMembers(
+                hasPrimaryArg
+                  ? args.primary_repositories
+                  : currentMembers.filter((m) => m.is_primary).map((m) => m.repository_id),
+                hasSecondaryArg
+                  ? args.secondary_repositories
+                  : currentMembers.filter((m) => !m.is_primary).map((m) => m.repository_id),
+              )
+            : currentMembers;
 
         const changes: ActionDiffChange[] = [];
         if (nextName !== target.name) {

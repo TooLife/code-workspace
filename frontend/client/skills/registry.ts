@@ -23,21 +23,29 @@ function readSkillsFromDir(
     if (!entry.isDirectory()) continue;
     const skillFile = path.join(dir, entry.name, "SKILL.md");
     if (!fs.existsSync(skillFile)) continue;
-    const raw = fs.readFileSync(skillFile, "utf8");
-    const parsed = parseSkillMarkdown(raw, `${source}:${entry.name}/SKILL.md`);
-    if (parsed.manifest.id !== entry.name) {
-      throw new Error(
-        `${skillFile} 中的 id (${parsed.manifest.id}) 与目录名 (${entry.name}) 不一致`,
+    try {
+      const raw = fs.readFileSync(skillFile, "utf8");
+      const parsed = parseSkillMarkdown(raw, `${source}:${entry.name}/SKILL.md`);
+      if (parsed.manifest.id !== entry.name) {
+        throw new Error(
+          `${skillFile} 中的 id (${parsed.manifest.id}) 与目录名 (${entry.name}) 不一致`,
+        );
+      }
+      result.set(parsed.manifest.id, {
+        manifest: parsed.manifest,
+        prompt: parsed.prompt,
+        raw,
+        source,
+        filePath: skillFile,
+        promptTokens: estimateTokens(parsed.prompt),
+      });
+    } catch (failure) {
+      if (source === "builtin") throw failure;
+      console.warn(
+        `[skills] 跳过无效的用户自定义 Skill（${skillFile}）：`,
+        failure instanceof Error ? failure.message : failure,
       );
     }
-    result.set(parsed.manifest.id, {
-      manifest: parsed.manifest,
-      prompt: parsed.prompt,
-      raw,
-      source,
-      filePath: skillFile,
-      promptTokens: estimateTokens(parsed.prompt),
-    });
   }
   return result;
 }

@@ -1,8 +1,7 @@
-import { Check, ChevronDown, ChevronRight, Copy, GitMerge, Loader2, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AgentXRayEvent, AgentXRayEventKind, AgentXRayRunSummary } from "../../../api/xray.ts";
+import type { AgentXRayEvent, AgentXRayEventKind } from "../../../api/xray.ts";
 import { XRayConceptInlineBadges } from "./XRayConceptBadge.tsx";
-import { XRayFlowchart } from "./XRayFlowchart.tsx";
 import { XRayJsonTree, XRaySourceBadge } from "./XRayJsonTree.tsx";
 
 const KIND_LABELS: Record<AgentXRayEventKind, string> = {
@@ -17,6 +16,9 @@ const KIND_LABELS: Record<AgentXRayEventKind, string> = {
   subagent_lifecycle: "subagent_lifecycle",
   evidence_ledger: "evidence_ledger",
   action_execution: "action_execution",
+  graph_checkpoint: "graph_checkpoint",
+  reflection_eval: "reflection_eval",
+  memory_event: "memory_event",
   run_end: "run_end",
 };
 
@@ -55,13 +57,11 @@ function CopyButton({ text }: { text: string }) {
 
 export function XRayRawStream({
   events,
-  run,
   loadingSeqs,
   focusSeq,
   onLoadFullEvent,
 }: {
   events: AgentXRayEvent[];
-  run?: AgentXRayRunSummary | null;
   loadingSeqs: Record<number, boolean>;
   focusSeq?: number | null;
   onLoadFullEvent: (seq: number) => void;
@@ -70,7 +70,6 @@ export function XRayRawStream({
   const [highlightKind, setHighlightKind] = useState<AgentXRayEventKind | "">("");
   const [expandAll, setExpandAll] = useState(false);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
-  const [showFlowchart, setShowFlowchart] = useState(true);
   const rowRefs = useRef<Record<number, HTMLElement | null>>({});
 
   useEffect(() => {
@@ -84,12 +83,6 @@ export function XRayRawStream({
       rowRefs.current[focusSeq]?.scrollIntoView?.({ behavior: "smooth", block: "center" });
     }, 30);
   }, [focusSeq]);
-
-  const isRunCompleted = useMemo(() => {
-    if (!events.length) return false;
-    if (run && run.status !== "running") return true;
-    return events.some((item) => item.kind === "run_end");
-  }, [events, run]);
 
   const kindCounts = useMemo(() => {
     const map = new Map<AgentXRayEventKind, number>();
@@ -131,28 +124,6 @@ export function XRayRawStream({
 
   return (
     <div className="xray-raw-wrap">
-      {isRunCompleted ? (
-        <div className="xray-raw-flow-section">
-          <div className="xray-raw-flow-toggle-bar">
-            <button
-              type="button"
-              className="xray-mini-btn is-primary"
-              aria-expanded={showFlowchart}
-              onClick={() => setShowFlowchart((v) => !v)}
-            >
-              <GitMerge size={11} />
-              <span>{showFlowchart ? "收起全链路流程图" : "展开全链路流程图"}</span>
-            </button>
-            <span className="xray-meta-inline">
-              本次运行已完成，已自动串联全部 {events.length} 条事件（点击节点可定位下方事件）
-            </span>
-          </div>
-          {showFlowchart ? (
-            <XRayFlowchart events={events} run={run} compact onJumpToSeq={scrollToSeq} />
-          ) : null}
-        </div>
-      ) : null}
-
       <div className="xray-raw-toolbar">
         <div className="xray-search-box">
           <Search size={13} />

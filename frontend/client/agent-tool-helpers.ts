@@ -80,6 +80,14 @@ export type ActionDiffChange = {
   after: string;
 };
 
+export function parseTaskRef(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("$task:")) return null;
+  const id = trimmed.slice(6).trim();
+  return id || null;
+}
+
 export async function fetchAllApiPages<T>(apiOrigin: string, route: string): Promise<T[]> {
   const separator = route.includes("?") ? "&" : "?";
   const firstRes = await fetch(`${apiOrigin}${route}${separator}page=1&page_size=100`);
@@ -165,32 +173,59 @@ export function summarizeDiffValue(value: string, maxLen = 48): string {
   return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
 }
 
+function resolveEntityStrict<T>(
+  rows: T[],
+  query: string,
+  spec: {
+    emptyError: string;
+    notFoundError: (raw: string) => string;
+    ambiguousError: (candidates: string) => string;
+    exactMatch: (rows: T[], needle: string) => T | undefined;
+    secondaryExact?: (rows: T[], needle: string) => T[];
+    fuzzyFilter: (item: T, needle: string) => boolean;
+    formatCandidate: (item: T) => string;
+  },
+): T {
+  const needle = query.trim().toLowerCase();
+  if (!needle) throw new Error(spec.emptyError);
+  const exact = spec.exactMatch(rows, needle);
+  if (exact) return exact;
+  if (spec.secondaryExact) {
+    const exactList = spec.secondaryExact(rows, needle);
+    if (exactList.length === 1) return exactList[0];
+    if (exactList.length > 1) {
+      const candidates = exactList.slice(0, 5).map(spec.formatCandidate).join("、");
+      throw new Error(spec.ambiguousError(candidates));
+    }
+  }
+  const fuzzy = rows.filter((item) => spec.fuzzyFilter(item, needle));
+  if (fuzzy.length === 1) return fuzzy[0];
+  if (fuzzy.length > 1) {
+    const candidates = fuzzy.slice(0, 5).map(spec.formatCandidate).join("、");
+    throw new Error(spec.ambiguousError(candidates));
+  }
+  throw new Error(spec.notFoundError(query));
+}
+
 export function resolveRequirementStrict(
   rows: RequirementDto[],
   query: string,
   action = "操作",
 ): RequirementDto {
-  const needle = query.trim().toLowerCase();
-  if (!needle) throw new Error(`请指定要${action}的需求编号、标题或 ID`);
-  const exact =
-    rows.find((item) => item.id.toLowerCase() === needle) ||
-    rows.find((item) => item.key.toLowerCase() === needle) ||
-    rows.find((item) => item.key.replace(/^#/, "").toLowerCase() === needle.replace(/^#/, ""));
-  if (exact) return exact;
-  const exactTitles = rows.filter((item) => item.title.trim().toLowerCase() === needle);
-  if (exactTitles.length === 1) return exactTitles[0];
-  const fuzzy = rows.filter(
-    (item) => item.title.toLowerCase().includes(needle) || item.key.toLowerCase().includes(needle),
-  );
-  if (fuzzy.length === 1) return fuzzy[0];
-  if (fuzzy.length > 1) {
-    const candidates = fuzzy
-      .slice(0, 5)
-      .map((item) => `${item.key}（${item.title}）`)
-      .join("、");
-    throw new Error(`匹配到多条需求，请指定准确的需求编号：${candidates}`);
-  }
-  throw new Error(`找不到需求「${query}」`);
+  return resolveEntityStrict(rows, query, {
+    emptyError: `请指定要${action}的需求编号、标题或 ID`,
+    notFoundError: (raw) => `找不到需求「${raw}」`,
+    ambiguousError: (candidates) => `匹配到多条需求，请指定准确的需求编号：${candidates}`,
+    exactMatch: (list, needle) =>
+      list.find((item) => item.id.toLowerCase() === needle) ||
+      list.find((item) => item.key.toLowerCase() === needle) ||
+      list.find((item) => item.key.replace(/^#/, "").toLowerCase() === needle.replace(/^#/, "")),
+    secondaryExact: (list, needle) =>
+      list.filter((item) => item.title.trim().toLowerCase() === needle),
+    fuzzyFilter: (item, needle) =>
+      item.title.toLowerCase().includes(needle) || item.key.toLowerCase().includes(needle),
+    formatCandidate: (item) => `${item.key}（${item.title}）`,
+  });
 }
 
 export function resolveWorkspaceStrict(
@@ -198,26 +233,23 @@ export function resolveWorkspaceStrict(
   query: string,
   action = "操作",
 ): WorkspaceDto {
-  const needle = query.trim().toLowerCase();
-  if (!needle) throw new Error(`请指定要${action}的 Workspace 名称或 ID`);
-  const normalized = needle.replace(/^cw-/, "");
-  const exact =
-    rows.find((item) => item.id.toLowerCase() === needle) ||
-    rows.find((item) => item.slug.toLowerCase() === needle) ||
-    rows.find((item) => item.slug.toLowerCase() === normalized);
-  if (exact) return exact;
-  const fuzzy = rows.filter((item) =>
-    `${item.slug} ${item.description}`.toLowerCase().includes(needle),
-  );
-  if (fuzzy.length === 1) return fuzzy[0];
-  if (fuzzy.length > 1) {
-    const candidates = fuzzy
-      .slice(0, 5)
-      .map((item) => item.slug)
-      .join("、");
-    throw new Error(`匹配到多个 Workspace，请指定准确的 Workspace 名称：${candidates}`);
-  }
-  throw new Error(`找不到 Workspace「${query}」`);
+  return resolveEntityStrict(rows, query, {
+    emptyError: `请指定要${action}的 Workspace 名称或 ID`,
+    notFoundError: (raw) => `找不到 Workspace「${raw}」`,
+    ambiguousError: (candidates) =>
+      `匹配到多个 Workspace，请指定准确的 Workspace 名称：${candidates}`,
+    exactMatch: (list, needle) => {
+      const normalized = needle.replace(/^cw-/, "");
+      return (
+        list.find((item) => item.id.toLowerCase() === needle) ||
+        list.find((item) => item.slug.toLowerCase() === needle) ||
+        list.find((item) => item.slug.toLowerCase() === normalized)
+      );
+    },
+    fuzzyFilter: (item, needle) =>
+      `${item.slug} ${item.description}`.toLowerCase().includes(needle),
+    formatCandidate: (item) => item.slug,
+  });
 }
 
 export function resolveRepositoryStrict(
@@ -225,22 +257,16 @@ export function resolveRepositoryStrict(
   query: string,
   action = "操作",
 ): RepositoryDto {
-  const needle = query.trim().toLowerCase();
-  if (!needle) throw new Error(`请指定要${action}的仓库别名或 ID`);
-  const exact =
-    rows.find((item) => item.id.toLowerCase() === needle) ||
-    rows.find((item) => item.alias.toLowerCase() === needle);
-  if (exact) return exact;
-  const fuzzy = rows.filter((item) => item.alias.toLowerCase().includes(needle));
-  if (fuzzy.length === 1) return fuzzy[0];
-  if (fuzzy.length > 1) {
-    const candidates = fuzzy
-      .slice(0, 5)
-      .map((item) => item.alias)
-      .join("、");
-    throw new Error(`匹配到多个仓库，请指定准确的仓库别名：${candidates}`);
-  }
-  throw new Error(`找不到仓库「${query}」`);
+  return resolveEntityStrict(rows, query, {
+    emptyError: `请指定要${action}的仓库别名或 ID`,
+    notFoundError: (raw) => `找不到仓库「${raw}」`,
+    ambiguousError: (candidates) => `匹配到多个仓库，请指定准确的仓库别名：${candidates}`,
+    exactMatch: (list, needle) =>
+      list.find((item) => item.id.toLowerCase() === needle) ||
+      list.find((item) => item.alias.toLowerCase() === needle),
+    fuzzyFilter: (item, needle) => item.alias.toLowerCase().includes(needle),
+    formatCandidate: (item) => item.alias,
+  });
 }
 
 export function resolveReleaseStrict(
@@ -248,25 +274,40 @@ export function resolveReleaseStrict(
   query: string,
   action = "操作",
 ): ReleaseDto {
-  const needle = query.trim().toLowerCase();
-  if (!needle) throw new Error(`请指定要${action}的版本号、发布日期或 ID`);
-  const exact =
-    rows.find((item) => item.id.toLowerCase() === needle) ||
-    rows.find((item) => item.name.toLowerCase() === needle) ||
-    rows.find((item) => (item.release_date || "").toLowerCase() === needle);
-  if (exact) return exact;
-  const fuzzy = rows.filter((item) =>
-    `${item.name} ${item.release_date || ""} ${item.notes_md || ""}`.toLowerCase().includes(needle),
-  );
-  if (fuzzy.length === 1) return fuzzy[0];
-  if (fuzzy.length > 1) {
-    const candidates = fuzzy
-      .slice(0, 5)
-      .map((item) => (item.release_date ? `${item.name}（${item.release_date}）` : item.name))
-      .join("、");
-    throw new Error(`匹配到多个版本，请指定准确的版本号或发布日期：${candidates}`);
-  }
-  throw new Error(`找不到版本「${query}」`);
+  return resolveEntityStrict(rows, query, {
+    emptyError: `请指定要${action}的版本号、发布日期或 ID`,
+    notFoundError: (raw) => `找不到版本「${raw}」`,
+    ambiguousError: (candidates) => `匹配到多个版本，请指定准确的版本号或发布日期：${candidates}`,
+    exactMatch: (list, needle) => list.find((item) => item.id.toLowerCase() === needle),
+    secondaryExact: (list, needle) =>
+      list.filter(
+        (item) =>
+          item.name.toLowerCase() === needle || (item.release_date || "").toLowerCase() === needle,
+      ),
+    fuzzyFilter: (item, needle) =>
+      `${item.name} ${item.release_date || ""} ${item.notes_md || ""}`
+        .toLowerCase()
+        .includes(needle),
+    formatCandidate: (item) =>
+      item.release_date ? `${item.name}（${item.release_date}）` : item.name,
+  });
+}
+
+export function resolveRepositoryGroupStrict(
+  rows: RepositoryGroupDto[],
+  query: string,
+  action = "操作",
+): RepositoryGroupDto {
+  return resolveEntityStrict(rows, query, {
+    emptyError: `请明确指定要${action}的仓库分组名称或 ID`,
+    notFoundError: (raw) => `未找到仓库分组「${raw}」`,
+    ambiguousError: (candidates) => `匹配到多个仓库分组，请指定准确的分组名称：${candidates}`,
+    exactMatch: (list, needle) =>
+      list.find((item) => item.id.toLowerCase() === needle) ||
+      list.find((item) => item.name.toLowerCase() === needle),
+    fuzzyFilter: (item, needle) => item.name.toLowerCase().includes(needle),
+    formatCandidate: (item) => item.name,
+  });
 }
 
 export function deriveWorkspaceSlug(key: string, used: string[]): string {

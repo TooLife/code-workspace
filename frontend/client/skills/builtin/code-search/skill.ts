@@ -4,12 +4,16 @@ import {
   completeChat,
   estimateTokens,
   EvidenceLedger,
+  FileCheckpointer,
+  GRAPH_END,
+  GRAPH_START,
   locateSearchableRepos,
   MAX_DURATION_MS,
   openTrace,
   runAgentLoop,
+  runGroundedReflection,
+  StateGraph,
   validateGitRef,
-  type AgentLoopStepEvent,
   type ChatAgentStep,
   type EvidenceVerificationReport,
   type LoopBudget,
@@ -18,6 +22,7 @@ import {
 } from "../../../runtime/index.ts";
 import { getBuiltinSkillDocument } from "../../registry.ts";
 import { createCoordinatorSearchTools } from "../../shared-tools/code-search-tools.ts";
+import { createLoopStepForwarder } from "../../shared-tools/loop-helpers.ts";
 import {
   resolveCodeSearchScope,
   type ResolvedCodeSearchScope,
@@ -138,7 +143,13 @@ function buildCoordinatorUserPrompt(input: {
       scope: {
         mode: input.scope.scopeMode,
         ...(input.scope.workspaceNames.length ? { workspaces: input.scope.workspaceNames } : {}),
-        ...(input.ref ? { gitRef: input.ref } : { gitRef: "当前工作树（HEAD + 本地文件）" }),
+        ...(input.ref
+          ? { gitRef: input.ref }
+          : {
+              gitRef: input.readyRepos.some((repo) => Boolean(repo.defaultRef))
+                ? "源仓自动直读最新远端基线（origin/<compareBranch>），Workspace 仓读取本地分支工作树"
+                : "当前工作树（HEAD + 本地文件）",
+            }),
         readyCount: input.readyRepos.length,
         missingCount: input.missingRepos.length,
         ...(compact
@@ -310,6 +321,7 @@ export const codeSearchSkillHandler: RegisteredSkillHandler = {
       repositoryPaths: state.repositoryPaths || {},
       localRoot: state.root,
       workspaceMounts: scope.workspaceMounts,
+      refreshOrigin: true,
     });
 
     ctx.emitStep.done({
@@ -427,6 +439,37 @@ export const codeSearchSkillHandler: RegisteredSkillHandler = {
       maxToolRounds: doc.manifest.budget.maxRounds ?? DEFAULT_COORDINATOR_MAX_ROUNDS,
     };
 
+    const coordinatorRoute = ctx.resolveSettingsForRole?.("coordinator");
+    const workerRoute = ctx.resolveSettingsForRole?.("worker");
+    const coordinatorSettings = coordinatorRoute?.settings ?? ctx.settings;
+    const workerSettings = workerRoute?.settings ?? ctx.settings;
+
+    if (coordinatorRoute || workerRoute) {
+      ctx.recorder?.emit({
+        agentId: coordinatorAgentId,
+        ...(ctx.parentAgentId ? { parentAgentId: ctx.parentAgentId } : {}),
+        kind: "memory_event",
+        title: `多模型分级路由：coordinator=${coordinatorSettings.model} / worker=${workerSettings.model}`,
+        source: {
+          file: "frontend/client/runtime/ai/model-router.ts",
+          fn: "resolveAiSettingsForRole",
+        },
+        data: {
+          phase: "model_routing",
+          coordinator: {
+            model: coordinatorSettings.model,
+            profileName: coordinatorRoute?.profileName || "默认主模型",
+            fallback: Boolean(coordinatorRoute?.isFallback),
+          },
+          worker: {
+            model: workerSettings.model,
+            profileName: workerRoute?.profileName || "默认主模型",
+            fallback: Boolean(workerRoute?.isFallback),
+          },
+        },
+      });
+    }
+
     const coordinatorTools = [
       ...createCoordinatorSearchTools({
         readyRepos,
@@ -435,7 +478,7 @@ export const codeSearchSkillHandler: RegisteredSkillHandler = {
         defaultRef: ref || undefined,
       }),
       createAnalyzeReposBatchTool({
-        settings: ctx.settings,
+        settings: workerSettings,
         readyRepos,
         parentBudget: budget,
         globalLedger,
@@ -461,195 +504,283 @@ export const codeSearchSkillHandler: RegisteredSkillHandler = {
       followUpAnchor,
     });
 
-    let stepSeq = 0;
-    const activeToolSteps = new Map<string, ChatAgentStep>();
+    const onStep = createLoopStepForwarder(ctx.emitStep, {
+      idPrefix: "skill-code-search-step",
+      subtitle: "Skill · code-search",
+      title: toolStepTitle,
+      summary: (_name, args) => JSON.stringify(args).slice(0, 160),
+    });
 
-    const onStep = (event: AgentLoopStepEvent) => {
-      if (event.kind === "tool_start") {
-        stepSeq += 1;
-        const step: ChatAgentStep = {
-          id: `skill-code-search-step-${stepSeq}`,
-          kind: "tool",
-          title: toolStepTitle(event.name, event.args),
-          subtitle: "Skill · code-search",
-          tool_name: event.name,
-          duration_ms: 0,
-          status: "running",
-          summary: JSON.stringify(event.args).slice(0, 160),
-          detail: "",
-        };
-        activeToolSteps.set(`${event.name}:${JSON.stringify(event.args)}`, step);
-        ctx.emitStep.start(step);
-      } else if (event.kind === "tool_done") {
-        const key = `${event.name}:${JSON.stringify(event.args)}`;
-        const prev = activeToolSteps.get(key);
-        if (prev) {
-          ctx.emitStep.done({
-            ...prev,
-            duration_ms: event.durationMs,
-            status: event.error ? "error" : "completed",
-            summary: event.error || event.summary,
-            detail: JSON.stringify({ args: event.args, result: event.result }, null, 2).slice(
-              0,
-              3000,
-            ),
-          });
-          activeToolSteps.delete(key);
-        }
-      }
+    type CodeSearchGraphState = {
+      body: string;
+      stopReason: string;
+      gracefulNote: string;
+      verification?: EvidenceVerificationReport;
+      reflectionsRun: number;
+      reflectionImproved: boolean;
+      markdown: string;
     };
 
-    const outcome = await runAgentLoop({
-      settings: ctx.settings,
-      system: systemPrompt,
-      user: userPrompt,
-      tools: coordinatorTools,
-      budget,
-      trace: trace.write,
-      recorder: ctx.recorder,
-      agentMeta: {
-        agentId: coordinatorAgentId,
-        ...(ctx.parentAgentId ? { parentAgentId: ctx.parentAgentId } : {}),
+    const graph = new StateGraph<CodeSearchGraphState>("code-search-workflow", {
+      source: {
+        file: "frontend/client/skills/builtin/code-search/skill.ts",
+        fn: "codeSearchSkillHandler.executeFromChat",
       },
-      onStep,
-      onContentDelta: ctx.onTextDelta,
-      streamResponses: true,
-      signal: ctx.signal,
-    });
-
-    let body = outcome.content.trim();
-    const gracefulNote =
-      outcome.stop === "timeout" && outcome.graceful && body
-        ? "已按时间预留策略基于本轮已取证仓库主动完成综合收口。"
-        : "";
-    const stopReason = gracefulNote
-      ? ""
-      : outcome.stop === "rounds"
-        ? `已达工具调用上限（${budget.toolRounds} 轮）`
-        : outcome.stop === "tokens"
-          ? "已达 Token 预算上限"
-          : outcome.stop === "timeout"
-            ? "代码检索超时"
-            : "";
-
-    // P-07 fallback: if reasoning model produced no final body text, run one tool-free synthesis call.
-    if (!body) {
-      const remainingMs = Math.max(15_000, Math.min(60_000, budget.deadline - Date.now()));
-      const synthesisPrompt = `已核查 ${globalLedger.touchedRepos().join("、") || "相关仓库"}（共 ${globalLedger.touchedFilesCount()} 个文件）。请直接用简体中文输出最终结构化全链路报告，不要再调用工具。`;
-      ctx.recorder?.emit({
-        agentId: coordinatorAgentId,
-        kind: "guardrail_event",
-        title: "code-search 主循环正文为空，触发无工具兜底合成",
-        source: {
-          file: "frontend/client/skills/builtin/code-search/skill.ts",
-          fn: "codeSearchSkillHandler.executeFromChat",
-        },
-        data: {
-          rule: "P-07_code_search_empty_synthesis",
-          injectedPrompt: synthesisPrompt,
-        },
-      });
-      try {
-        const synthesis = await completeChat(
-          ctx.settings,
-          [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-            { role: "user", content: synthesisPrompt },
-          ],
-          remainingMs,
-          {
-            temperature: 0,
-            signal: ctx.signal,
-            onWireRequest: (req) => {
-              ctx.recorder?.emit({
-                agentId: coordinatorAgentId,
-                kind: "llm_request",
-                title: "LLM 请求 · code-search 空正文兜底合成",
-                source: {
-                  file: "frontend/client/runtime/ai/llm-client.ts",
-                  fn: "completeChat",
-                },
-                data: {
-                  url: req.url,
-                  method: req.method,
-                  headers: req.headers,
-                  timeoutMs: req.timeoutMs,
-                  synthesis: true,
-                  estimatedPromptTokens: estimateTokens(JSON.stringify(req.body)),
-                  body: req.body,
-                },
-              });
+    })
+      .addNode(
+        "supervisor_research",
+        async () => {
+          const outcome = await runAgentLoop({
+            settings: coordinatorSettings,
+            system: systemPrompt,
+            user: userPrompt,
+            tools: coordinatorTools,
+            budget,
+            trace: trace.write,
+            recorder: ctx.recorder,
+            agentMeta: {
+              agentId: coordinatorAgentId,
+              role: "supervisor",
+              ...(ctx.parentAgentId ? { parentAgentId: ctx.parentAgentId } : {}),
             },
-            onWireResponse: (res) => {
-              ctx.recorder?.emit({
-                agentId: coordinatorAgentId,
-                durationMs: res.durationMs,
-                kind: "llm_response",
-                title: `LLM 响应 · code-search 空正文兜底合成（HTTP ${res.status}）`,
-                source: {
-                  file: "frontend/client/runtime/ai/llm-client.ts",
-                  fn: "completeChat",
-                },
-                data: {
-                  ok: res.ok,
-                  status: res.status,
-                  thinking: res.completion?.thinking || "",
-                  content: res.completion?.content || "",
-                  usage: {
-                    ...(res.completion?.tokensIn === undefined
-                      ? {}
-                      : { promptTokens: res.completion.tokensIn }),
-                    ...(res.completion?.tokensOut === undefined
-                      ? {}
-                      : { completionTokens: res.completion.tokensOut }),
+            onStep,
+            onContentDelta: ctx.onTextDelta,
+            streamResponses: true,
+            doomLoopGuard: true,
+            signal: ctx.signal,
+          });
+
+          let body = outcome.content.trim();
+          const gracefulNote =
+            outcome.stop === "timeout" && outcome.graceful && body
+              ? "已按时间预留策略基于本轮已取证仓库主动完成综合收口。"
+              : "";
+          const stopReason = gracefulNote
+            ? ""
+            : outcome.stop === "rounds"
+              ? `已达工具调用上限（${budget.toolRounds} 轮）`
+              : outcome.stop === "tokens"
+                ? "已达 Token 预算上限"
+                : outcome.stop === "timeout"
+                  ? "代码检索超时"
+                  : "";
+
+          // P-07 fallback: if reasoning model produced no final body text, run one tool-free synthesis call.
+          if (!body) {
+            const remainingMs = Math.max(15_000, Math.min(60_000, budget.deadline - Date.now()));
+            const synthesisPrompt = `已核查 ${globalLedger.touchedRepos().join("、") || "相关仓库"}（共 ${globalLedger.touchedFilesCount()} 个文件）。请直接用简体中文输出最终结构化全链路报告，不要再调用工具。`;
+            ctx.recorder?.emit({
+              agentId: coordinatorAgentId,
+              kind: "guardrail_event",
+              title: "code-search 主循环正文为空，触发无工具兜底合成",
+              source: {
+                file: "frontend/client/skills/builtin/code-search/skill.ts",
+                fn: "codeSearchSkillHandler.executeFromChat",
+              },
+              data: {
+                rule: "P-07_code_search_empty_synthesis",
+                injectedPrompt: synthesisPrompt,
+              },
+            });
+            try {
+              const synthesis = await completeChat(
+                coordinatorSettings,
+                [
+                  { role: "system", content: systemPrompt },
+                  { role: "user", content: userPrompt },
+                  { role: "user", content: synthesisPrompt },
+                ],
+                remainingMs,
+                {
+                  temperature: 0,
+                  signal: ctx.signal,
+                  onWireRequest: (req) => {
+                    ctx.recorder?.emit({
+                      agentId: coordinatorAgentId,
+                      kind: "llm_request",
+                      title: "LLM 请求 · code-search 空正文兜底合成",
+                      source: {
+                        file: "frontend/client/runtime/ai/llm-client.ts",
+                        fn: "completeChat",
+                      },
+                      data: {
+                        url: req.url,
+                        method: req.method,
+                        headers: req.headers,
+                        timeoutMs: req.timeoutMs,
+                        synthesis: true,
+                        estimatedPromptTokens: estimateTokens(JSON.stringify(req.body)),
+                        body: req.body,
+                      },
+                    });
+                  },
+                  onWireResponse: (res) => {
+                    ctx.recorder?.emit({
+                      agentId: coordinatorAgentId,
+                      durationMs: res.durationMs,
+                      kind: "llm_response",
+                      title: `LLM 响应 · code-search 空正文兜底合成（HTTP ${res.status}）`,
+                      source: {
+                        file: "frontend/client/runtime/ai/llm-client.ts",
+                        fn: "completeChat",
+                      },
+                      data: {
+                        ok: res.ok,
+                        status: res.status,
+                        thinking: res.completion?.thinking || "",
+                        content: res.completion?.content || "",
+                        usage: {
+                          ...(res.completion?.tokensIn === undefined
+                            ? {}
+                            : { promptTokens: res.completion.tokensIn }),
+                          ...(res.completion?.tokensOut === undefined
+                            ? {}
+                            : { completionTokens: res.completion.tokensOut }),
+                        },
+                      },
+                    });
                   },
                 },
-              });
-            },
+              );
+              budget.tokens += (synthesis.tokensIn ?? 0) + (synthesis.tokensOut ?? 0);
+              body = synthesis.content.trim();
+            } catch {
+              // fallback below
+            }
+          }
+
+          if (!body) {
+            throw new Error(
+              stopReason ? `代码检索未能生成完整报告（${stopReason}）` : "模型未返回代码检索结论",
+            );
+          }
+
+          return { body, stopReason, gracefulNote };
+        },
+        {
+          label: "Supervisor 规划与波次并发取证",
+          role: "supervisor",
+          source: {
+            file: "frontend/client/skills/builtin/code-search/skill.ts",
+            fn: "codeSearchSkillHandler.supervisor_research",
           },
-        );
-        budget.tokens += (synthesis.tokensIn ?? 0) + (synthesis.tokensOut ?? 0);
-        body = synthesis.content.trim();
-      } catch {
-        // fallback below
-      }
-    }
+        },
+      )
+      .addNode(
+        "critic_reflect",
+        async (state) => {
+          const reflected = await runGroundedReflection({
+            draftMarkdown: state.body,
+            ledger: globalLedger,
+            readyRepos,
+            settings: coordinatorSettings,
+            question,
+            budget,
+            maxReflections: 1,
+            recorder: ctx.recorder,
+            agentId: "critic:code-search",
+            parentAgentId: coordinatorAgentId,
+            signal: ctx.signal,
+          });
+          ctx.recorder?.emit({
+            agentId: coordinatorAgentId,
+            kind: "evidence_ledger",
+            title: `证据账本核验完成（通过 ${reflected.verification.verifiedCount}/${reflected.verification.totalRefsChecked} · 实读 ${reflected.verification.touchedFilesCount} 个文件）`,
+            source: {
+              file: "frontend/client/runtime/code-search/evidence.ts",
+              fn: "EvidenceLedger.verifyMarkdownCitations",
+            },
+            data: {
+              verification: reflected.verification,
+              observedEntries: globalLedger.entries(),
+              reflectionsRun: reflected.reflectionsRun,
+              reflectionImproved: reflected.improved,
+              stopReason: state.stopReason,
+              gracefulNote: state.gracefulNote,
+            },
+          });
+          return {
+            body: reflected.markdown,
+            verification: reflected.verification,
+            reflectionsRun: reflected.reflectionsRun,
+            reflectionImproved: reflected.improved,
+          };
+        },
+        {
+          label: "Critic 证据核验与反思修订",
+          role: "critic",
+          source: {
+            file: "frontend/client/runtime/ai/reflection.ts",
+            fn: "runGroundedReflection",
+          },
+        },
+      )
+      .addNode(
+        "finalize_report",
+        (state) => {
+          const verification =
+            state.verification ?? globalLedger.verifyMarkdownCitations(state.body, readyRepos);
+          const markdown = appendDeterministicFooter(state.body, {
+            scope,
+            readyRepos,
+            missingRepos,
+            ref,
+            verification,
+            stopReason: state.stopReason,
+            gracefulNote: state.gracefulNote,
+          });
+          return { markdown };
+        },
+        {
+          label: "确定性覆盖率与核验页脚拼装",
+          role: "workflow",
+          source: {
+            file: "frontend/client/skills/builtin/code-search/skill.ts",
+            fn: "appendDeterministicFooter",
+          },
+        },
+      )
+      .addEdge(GRAPH_START, "supervisor_research")
+      .addEdge("supervisor_research", "critic_reflect", "进入 Critic 证据核验")
+      .addConditionalEdges(
+        "critic_reflect",
+        (state) => ({
+          next: "finalize_report",
+          label: state.reflectionImproved
+            ? "反思修订已修正坐标 → 终稿"
+            : state.reflectionsRun > 0
+              ? "反思复核完成 → 终稿"
+              : "首轮证据全部通过 → 终稿",
+        }),
+        { finalize_report: "finalize_report" },
+      )
+      .addEdge("finalize_report", GRAPH_END);
 
-    if (!body) {
-      throw new Error(
-        stopReason ? `代码检索未能生成完整报告（${stopReason}）` : "模型未返回代码检索结论",
-      );
-    }
+    const graphResult = await graph.invoke(
+      {
+        body: "",
+        stopReason: "",
+        gracefulNote: "",
+        reflectionsRun: 0,
+        reflectionImproved: false,
+        markdown: "",
+      },
+      {
+        threadId: `code-search-${randomUUID().slice(0, 8)}`,
+        checkpointer: new FileCheckpointer<CodeSearchGraphState>(ctx.home),
+        recorder: ctx.recorder,
+        agentId: coordinatorAgentId,
+        parentAgentId: ctx.parentAgentId,
+        signal: ctx.signal,
+      },
+    );
 
-    const verification = globalLedger.verifyMarkdownCitations(body, readyRepos);
-    ctx.recorder?.emit({
-      agentId: coordinatorAgentId,
-      kind: "evidence_ledger",
-      title: `证据账本核验完成（通过 ${verification.verifiedCount}/${verification.totalRefsChecked} · 实读 ${verification.touchedFilesCount} 个文件）`,
-      source: {
-        file: "frontend/client/runtime/code-search/evidence.ts",
-        fn: "EvidenceLedger.verifyMarkdownCitations",
-      },
-      data: {
-        verification,
-        observedEntries: globalLedger.entries(),
-        stopReason,
-        gracefulNote,
-      },
-    });
-    const markdown = appendDeterministicFooter(body, {
-      scope,
-      readyRepos,
-      missingRepos,
-      ref,
-      verification,
-      stopReason,
-      gracefulNote,
-    });
+    const verification =
+      graphResult.state.verification ??
+      globalLedger.verifyMarkdownCitations(graphResult.state.body, readyRepos);
 
     return {
-      markdown,
+      markdown: graphResult.state.markdown,
       proposals: [],
       usageTokens: budget.tokens + workerTokensUsed,
       data: {
@@ -657,8 +788,11 @@ export const codeSearchSkillHandler: RegisteredSkillHandler = {
         readyRepos: readyRepos.map((repo) => repo.alias),
         missingRepos: missingRepos.map((repo) => repo.alias),
         verification,
+        reflectionsRun: graphResult.state.reflectionsRun,
+        reflectionImproved: graphResult.state.reflectionImproved,
+        threadId: graphResult.threadId,
         rounds: budget.toolRounds,
-        ...(stopReason ? { stopReason } : {}),
+        ...(graphResult.state.stopReason ? { stopReason: graphResult.state.stopReason } : {}),
         maxDurationMs: MAX_DURATION_MS,
       },
     };

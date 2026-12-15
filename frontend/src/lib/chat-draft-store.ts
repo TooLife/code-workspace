@@ -13,6 +13,7 @@ export type ChatComposerDraft = {
 export type ChatWorkspaceStoreState = {
   openTabs: string[];
   drafts: Record<string, ChatComposerDraft>;
+  runningSessions: string[];
 };
 
 export const EMPTY_CHAT_DRAFT: ChatComposerDraft = {
@@ -47,7 +48,7 @@ function sanitizeDraft(raw: unknown): ChatComposerDraft {
 function readInitialState(): ChatWorkspaceStoreState {
   try {
     const raw = window.sessionStorage?.getItem(STORAGE_KEY);
-    if (!raw) return { openTabs: [], drafts: {} };
+    if (!raw) return { openTabs: [], drafts: {}, runningSessions: [] };
     const parsed = JSON.parse(raw) as Partial<ChatWorkspaceStoreState>;
     const openTabs = Array.isArray(parsed.openTabs)
       ? parsed.openTabs.filter(
@@ -67,9 +68,9 @@ function readInitialState(): ChatWorkspaceStoreState {
     if (hasDraftContent(drafts[NEW_CHAT_DRAFT_KEY]) && !openTabs.includes(NEW_CHAT_DRAFT_KEY)) {
       openTabs.push(NEW_CHAT_DRAFT_KEY);
     }
-    return { openTabs, drafts };
+    return { openTabs, drafts, runningSessions: [] };
   } catch {
-    return { openTabs: [], drafts: {} };
+    return { openTabs: [], drafts: {}, runningSessions: [] };
   }
 }
 
@@ -79,7 +80,10 @@ const listeners = new Set<() => void>();
 function persist(next: ChatWorkspaceStoreState) {
   state = next;
   try {
-    window.sessionStorage?.setItem(STORAGE_KEY, JSON.stringify(next));
+    window.sessionStorage?.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ openTabs: next.openTabs, drafts: next.drafts }),
+    );
   } catch {
     // ignore storage quota or restricted environments
   }
@@ -101,10 +105,6 @@ export function useChatWorkspaceState(): ChatWorkspaceStoreState {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function getChatDraft(key: string): ChatComposerDraft {
-  return state.drafts[key] ?? EMPTY_CHAT_DRAFT;
-}
-
 export function setChatDraft(
   key: string,
   updater: ChatComposerDraft | ((prev: ChatComposerDraft) => ChatComposerDraft),
@@ -124,7 +124,7 @@ export function setChatDraft(
       nextTabs = nextTabs.filter((id) => id !== NEW_CHAT_DRAFT_KEY);
     }
   }
-  persist({ openTabs: nextTabs, drafts: nextDrafts });
+  persist({ ...state, openTabs: nextTabs, drafts: nextDrafts });
 }
 
 export function clearChatDraft(key: string): void {
@@ -134,7 +134,7 @@ export function clearChatDraft(key: string): void {
     key === NEW_CHAT_DRAFT_KEY
       ? state.openTabs.filter((id) => id !== NEW_CHAT_DRAFT_KEY)
       : state.openTabs;
-  persist({ openTabs: nextTabs, drafts: nextDrafts });
+  persist({ ...state, openTabs: nextTabs, drafts: nextDrafts });
 }
 
 export function ensureChatTab(tabId: string): void {
@@ -152,18 +152,37 @@ export function replaceChatTab(oldId: string, newId: string): void {
       : [...filtered, newId];
   const nextDrafts = { ...state.drafts };
   if (oldId === NEW_CHAT_DRAFT_KEY) delete nextDrafts[NEW_CHAT_DRAFT_KEY];
-  persist({ openTabs: nextTabs, drafts: nextDrafts });
+  persist({ ...state, openTabs: nextTabs, drafts: nextDrafts });
 }
 
 export function removeChatTab(tabId: string): void {
   const nextTabs = state.openTabs.filter((id) => id !== tabId);
   const nextDrafts = { ...state.drafts };
   delete nextDrafts[tabId];
-  persist({ openTabs: nextTabs, drafts: nextDrafts });
+  persist({ ...state, openTabs: nextTabs, drafts: nextDrafts });
+}
+
+export function markSessionRunning(sessionId: string): void {
+  if (!sessionId || state.runningSessions.includes(sessionId)) return;
+  persist({ ...state, runningSessions: [...state.runningSessions, sessionId] });
+}
+
+export function transferRunningSession(fromId: string, toId: string): void {
+  if (!toId) return;
+  const filtered = state.runningSessions.filter((id) => id !== fromId && id !== toId);
+  persist({ ...state, runningSessions: [...filtered, toId] });
+}
+
+export function clearSessionRunning(sessionId: string): void {
+  if (!sessionId || !state.runningSessions.includes(sessionId)) return;
+  persist({
+    ...state,
+    runningSessions: state.runningSessions.filter((id) => id !== sessionId),
+  });
 }
 
 export function resetChatDraftStore(): void {
-  state = { openTabs: [], drafts: {} };
+  state = { openTabs: [], drafts: {}, runningSessions: [] };
   try {
     window.sessionStorage?.removeItem(STORAGE_KEY);
   } catch {

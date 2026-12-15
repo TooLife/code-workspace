@@ -3,6 +3,8 @@ import {
   Activity,
   AlertTriangle,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   FilePlus2,
   FolderGit2,
@@ -10,18 +12,19 @@ import {
   MoreHorizontal,
   Plus,
   SearchCode,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   streamAgentTurn,
+  streamResumeAgentTurn,
   useAgentContextMeta,
   useAgentSkills,
   useChatSession,
   useChatSessions,
+  useCompactChatSession,
   useCreateChatSession,
   useDeleteChatSession,
   useRenameChatSession,
@@ -31,24 +34,33 @@ import {
   type ChatMessage,
   type ChatStep,
   type ChatTurnUsage,
+  type StreamTurnHandlers,
 } from "../../api/chat.ts";
 import { ApiClientError } from "../../api/client.ts";
 import { useLocalSettings } from "../../api/local.ts";
+import { useAgentCheckpoints } from "../../api/xray.ts";
 import type { ChatHandoffState } from "../../lib/agent-handoff.ts";
 import {
   clearChatDraft,
+  clearSessionRunning,
   EMPTY_CHAT_DRAFT,
   ensureChatTab,
   hasDraftContent,
+  markSessionRunning,
   NEW_CHAT_DRAFT_KEY,
   removeChatTab,
   replaceChatTab,
   setChatDraft,
+  transferRunningSession,
   useChatWorkspaceState,
 } from "../../lib/chat-draft-store.ts";
+import { AppShell } from "../../components/AppShell.tsx";
+import {
+  SessionRunningSpinner,
+  useRunningChatSessions,
+} from "../../components/SessionRunningIndicator.tsx";
 import { buildContextUsageSnapshot } from "../../lib/context-usage.ts";
-import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
-import { ChatActionCardView } from "./ChatActionCard.tsx";
+import { ChatActionCardView, type CheckpointResumeRequest } from "./ChatActionCard.tsx";
 import { ChatComposer } from "./ChatComposer.tsx";
 import {
   ChatContextUsageCard,
@@ -111,6 +123,8 @@ const STARTER_PROMPTS: Array<{
 ];
 
 type LiveDraft = {
+  sessionId: string;
+  isResume?: boolean;
   userContent: string;
   userMentions: ChatMention[];
   assistantContent: string;
@@ -136,10 +150,12 @@ export function ChatPage() {
   const sessionsQuery = useChatSessions();
   const sessionQuery = useChatSession(paramId);
   const createSession = useCreateChatSession();
+  const compactSession = useCompactChatSession();
   const renameSession = useRenameChatSession();
   const deleteSession = useDeleteChatSession();
 
   const workspaceState = useChatWorkspaceState();
+  const { runningIds, remoteById } = useRunningChatSessions();
   const draftKey = paramId || NEW_CHAT_DRAFT_KEY;
   const activeDraft = workspaceState.drafts[draftKey] ?? EMPTY_CHAT_DRAFT;
   const openTabs = workspaceState.openTabs;
@@ -152,6 +168,7 @@ export function ChatPage() {
   const [streaming, setStreaming] = useState(false);
   const [live, setLive] = useState<LiveDraft | null>(null);
   const [liveSkillJob, setLiveSkillJob] = useState<{
+    sessionId: string;
     jobId: string;
     skillId: string;
     longRunning: boolean;
@@ -165,11 +182,47 @@ export function ChatPage() {
   const [renameValue, setRenameValue] = useState("");
   const [xrayOpen, setXrayOpen] = useState<boolean>(readInitialXRayOpen);
   const [selectedXRayRunId, setSelectedXRayRunId] = useState("");
-  const [liveXRayRunId, setLiveXRayRunId] = useState("");
+  const [liveXRayRun, setLiveXRayRun] = useState<{ sessionId: string; runId: string } | null>(null);
   const [focusXRayMessageId, setFocusXRayMessageId] = useState("");
 
   const abortRef = useRef<AbortController | null>(null);
+  const liveSkillJobRef = useRef(liveSkillJob);
+  liveSkillJobRef.current = liveSkillJob;
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+  const shouldStickBottomRef = useRef(true);
+  const topbarActionsRef = useRef<HTMLDivElement | null>(null);
+  const [tabScrollState, setTabScrollState] = useState({ left: false, right: false });
+
+  const syncTabScroll = useCallback(() => {
+    const el = tabsRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    const left = el.scrollLeft > 2;
+    const right = maxScroll > 2 && el.scrollLeft < maxScroll - 2;
+    setTabScrollState((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
+
+  function scrollTabsBy(delta: number) {
+    const el = tabsRef.current;
+    if (!el) return;
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ left: delta, behavior: "smooth" });
+    } else {
+      el.scrollLeft += delta;
+    }
+    syncTabScroll();
+  }
+
+  const activeLive = live && live.sessionId === draftKey ? live : null;
+  const activeStreaming = Boolean(streaming && live?.sessionId === draftKey);
+  const activeRemoteRun = paramId ? (remoteById.get(paramId) ?? null) : null;
+  const activeLiveSkillJob =
+    liveSkillJob && liveSkillJob.sessionId === draftKey ? liveSkillJob : null;
+  const activeLiveXRayRunId =
+    liveXRayRun && liveXRayRun.sessionId === paramId ? liveXRayRun.runId : "";
 
   function setInput(next: string) {
     setChatDraft(draftKey, (prev) => ({ ...prev, input: next }));
@@ -196,7 +249,38 @@ export function ChatPage() {
     setLiveUsage(null);
     setSelectedXRayRunId("");
     setFocusXRayMessageId("");
+    shouldStickBottomRef.current = true;
   }, [paramId, location.key]);
+
+  useEffect(() => {
+    return () => {
+      if (!liveSkillJobRef.current?.longRunning) {
+        abortRef.current?.abort();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!historyOpen && !menuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (topbarActionsRef.current && !topbarActionsRef.current.contains(event.target as Node)) {
+        setHistoryOpen(false);
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setHistoryOpen(false);
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [historyOpen, menuOpen]);
 
   function updateXRayOpen(next: boolean) {
     setXrayOpen(next);
@@ -240,18 +324,47 @@ export function ChatPage() {
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || !shouldStickBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
   }, [
     sessionQuery.data?.messages.length,
-    live?.assistantContent,
-    live?.steps.length,
-    live?.pendingProposals.length,
+    activeLive?.assistantContent,
+    activeLive?.steps.length,
+    activeLive?.pendingProposals.length,
   ]);
 
   const allSessions = sessionsQuery.data?.items ?? [];
   const activeSession = sessionQuery.data;
   const messages: ChatMessage[] = paramId ? (activeSession?.messages ?? []) : [];
+  const hasCheckpointBoundCard = useMemo(
+    () =>
+      messages.some((msg) =>
+        (msg.action_cards ?? []).some(
+          (card) =>
+            typeof card.preview?.checkpoint_thread_id === "string" &&
+            card.preview.checkpoint_thread_id.trim().length > 0,
+        ),
+      ),
+    [messages],
+  );
+  const checkpointsQuery = useAgentCheckpoints({
+    enabled: Boolean(paramId && hasCheckpointBoundCard),
+  });
+  const interruptedThreadIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of checkpointsQuery.data?.items ?? []) {
+      if (item.status === "interrupted" && item.threadId) {
+        ids.add(item.threadId);
+      }
+    }
+    return ids;
+  }, [checkpointsQuery.data]);
+  const latestAssistantMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "assistant") return messages[i]!.id;
+    }
+    return "";
+  }, [messages]);
   const aiConfigured = Boolean(
     localSettings.data?.ai?.baseUrl &&
     localSettings.data?.ai?.model &&
@@ -263,12 +376,24 @@ export function ChatPage() {
         meta: contextMeta.data,
         fallbackModel: localSettings.data?.ai?.model || "",
         messages,
-        live,
+        sessionSummaryMd: activeSession?.summary_md,
+        sessionSummaryUptoSeq: activeSession?.summary_upto_seq,
+        live: activeLive,
         draftInput: input,
         draftMentions: mentions,
         liveUsage,
       }),
-    [contextMeta.data, localSettings.data?.ai?.model, messages, live, input, mentions, liveUsage],
+    [
+      contextMeta.data,
+      localSettings.data?.ai?.model,
+      messages,
+      activeSession?.summary_md,
+      activeSession?.summary_upto_seq,
+      activeLive,
+      input,
+      mentions,
+      liveUsage,
+    ],
   );
 
   function closeTab(tabId: string) {
@@ -283,6 +408,167 @@ export function ChatPage() {
     if (tabId === paramId) {
       const fallback = remainingPersisted[remainingPersisted.length - 1];
       navigate(fallback ? `/chat/${fallback}` : "/chat", { replace: true });
+    }
+  }
+
+  function buildStreamHandlers(
+    sessionId: string,
+    state: { receivedStreamEvent: boolean; receivedTerminal: boolean },
+  ): StreamTurnHandlers {
+    return {
+      onTitleUpdated: () => {
+        state.receivedStreamEvent = true;
+        void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+      },
+      onXRayRun: (runId) => {
+        state.receivedStreamEvent = true;
+        setLiveXRayRun({ sessionId, runId });
+        setSelectedXRayRunId(runId);
+        setFocusXRayMessageId("");
+      },
+      onSkillJob: (job) => {
+        state.receivedStreamEvent = true;
+        setLiveSkillJob({ ...job, sessionId });
+      },
+      onCheckpoint: () => {
+        state.receivedStreamEvent = true;
+        void queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      },
+      onStepStart: (step) => {
+        state.receivedStreamEvent = true;
+        setLive((prev) => (prev ? { ...prev, steps: [...prev.steps, step] } : prev));
+      },
+      onStepUpdate: (step) => {
+        state.receivedStreamEvent = true;
+        setLive((prev) =>
+          prev
+            ? {
+                ...prev,
+                steps: prev.steps.map((item) => (item.id === step.id ? step : item)),
+              }
+            : prev,
+        );
+      },
+      onStepDone: (step) => {
+        state.receivedStreamEvent = true;
+        setLive((prev) =>
+          prev
+            ? {
+                ...prev,
+                steps: prev.steps.map((item) => (item.id === step.id ? step : item)),
+              }
+            : prev,
+        );
+      },
+      onTextDelta: (delta) => {
+        state.receivedStreamEvent = true;
+        setLive((prev) =>
+          prev ? { ...prev, assistantContent: prev.assistantContent + delta } : prev,
+        );
+      },
+      onActionCard: (proposal) => {
+        state.receivedStreamEvent = true;
+        setLive((prev) =>
+          prev ? { ...prev, pendingProposals: [...prev.pendingProposals, proposal] } : prev,
+        );
+      },
+      onUsage: (usage) => {
+        state.receivedStreamEvent = true;
+        setLiveUsage(usage);
+      },
+      onCompaction: () => {
+        state.receivedStreamEvent = true;
+        void queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+        void queryClient.invalidateQueries({ queryKey: ["agent-context-meta", sessionId] });
+      },
+      onPersisted: () => {
+        state.receivedStreamEvent = true;
+        state.receivedTerminal = true;
+        void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+        void queryClient.invalidateQueries({ queryKey: ["agent-context-meta", sessionId] });
+        void queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
+        void queryClient.invalidateQueries({ queryKey: ["agent-xray-run"] });
+        void queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      },
+      onDone: () => {
+        state.receivedStreamEvent = true;
+        state.receivedTerminal = true;
+      },
+      onError: (message) => {
+        state.receivedStreamEvent = true;
+        state.receivedTerminal = true;
+        setLive((prev) => (prev ? { ...prev, error: message } : prev));
+      },
+    };
+  }
+
+  async function handleResumeCheckpoint(req: CheckpointResumeRequest) {
+    const sessionId = paramId;
+    if (!sessionId || !req.threadId || streaming) return;
+    shouldStickBottomRef.current = true;
+    setLiveSkillJob(null);
+    setStreaming(true);
+    markSessionRunning(sessionId);
+    setLive({
+      sessionId,
+      isResume: true,
+      userContent: "",
+      userMentions: [],
+      assistantContent: "",
+      steps: [],
+      pendingProposals: [],
+      error: "",
+    });
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const tracker = { receivedStreamEvent: false, receivedTerminal: false };
+
+    try {
+      await streamResumeAgentTurn(
+        sessionId,
+        { threadId: req.threadId, cardId: req.cardId },
+        buildStreamHandlers(sessionId, tracker),
+        controller.signal,
+      );
+      await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+      await queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+      await queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
+      await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      if (!tracker.receivedTerminal && !controller.signal.aborted) {
+        setLive((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: "断点恢复流式连接意外中断，请点击卡片上的「从断点继续推理」重试",
+              }
+            : null,
+        );
+      } else {
+        setLive(null);
+      }
+    } catch (failure) {
+      if (controller.signal.aborted) {
+        await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+        await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+        setLive(null);
+      } else {
+        const message =
+          failure instanceof ApiClientError
+            ? failure.message
+            : failure instanceof Error
+              ? failure.message
+              : "断点恢复执行失败";
+        await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+        setLive((prev) => (prev ? { ...prev, error: message } : null));
+      }
+    } finally {
+      clearSessionRunning(sessionId);
+      void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+      abortRef.current = null;
+      setLiveSkillJob(null);
+      setLiveXRayRun(null);
+      setStreaming(false);
     }
   }
 
@@ -311,10 +597,14 @@ export function ChatPage() {
       : rawContent;
     const currentMentions =
       overrideText !== undefined && !options?.preserveMentions ? [] : mentions;
+    const savedDraft = overrideText === undefined ? { ...activeDraft } : null;
     clearChatDraft(draftKey);
+    shouldStickBottomRef.current = true;
     setLiveSkillJob(null);
     setStreaming(true);
+    markSessionRunning(draftKey);
     setLive({
+      sessionId: draftKey,
       userContent: content,
       userMentions: currentMentions,
       assistantContent: "",
@@ -327,10 +617,13 @@ export function ChatPage() {
     abortRef.current = controller;
 
     let sessionId = paramId;
+    const tracker = { receivedStreamEvent: false, receivedTerminal: false };
     try {
       if (!sessionId) {
         const created = await createSession.mutateAsync("新对话");
         sessionId = created.id;
+        setLive((prev) => (prev ? { ...prev, sessionId: created.id } : prev));
+        transferRunningSession(NEW_CHAT_DRAFT_KEY, created.id);
         replaceChatTab(NEW_CHAT_DRAFT_KEY, created.id);
         navigate(`/chat/${created.id}`, { replace: true });
       }
@@ -342,75 +635,35 @@ export function ChatPage() {
           mentions: currentMentions,
           ...(activeSkillId ? { skill: { id: activeSkillId } } : {}),
         },
-        {
-          onTitleUpdated: () => {
-            void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
-          },
-          onXRayRun: (runId) => {
-            setLiveXRayRunId(runId);
-            setSelectedXRayRunId(runId);
-            setFocusXRayMessageId("");
-          },
-          onSkillJob: (job) => {
-            setLiveSkillJob(job);
-          },
-          onStepStart: (step) => {
-            setLive((prev) => (prev ? { ...prev, steps: [...prev.steps, step] } : prev));
-          },
-          onStepUpdate: (step) => {
-            setLive((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    steps: prev.steps.map((item) => (item.id === step.id ? step : item)),
-                  }
-                : prev,
-            );
-          },
-          onStepDone: (step) => {
-            setLive((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    steps: prev.steps.map((item) => (item.id === step.id ? step : item)),
-                  }
-                : prev,
-            );
-          },
-          onTextDelta: (delta) => {
-            setLive((prev) =>
-              prev ? { ...prev, assistantContent: prev.assistantContent + delta } : prev,
-            );
-          },
-          onActionCard: (proposal) => {
-            setLive((prev) =>
-              prev ? { ...prev, pendingProposals: [...prev.pendingProposals, proposal] } : prev,
-            );
-          },
-          onUsage: (usage) => {
-            setLiveUsage(usage);
-          },
-          onPersisted: () => {
-            void queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
-            void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
-            void queryClient.invalidateQueries({ queryKey: ["agent-context-meta", sessionId] });
-            void queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
-            void queryClient.invalidateQueries({ queryKey: ["agent-xray-run"] });
-          },
-          onError: (message) => {
-            setLive((prev) => (prev ? { ...prev, error: message } : prev));
-          },
-        },
+        buildStreamHandlers(sessionId, tracker),
         controller.signal,
       );
       await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
       await queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
-      setLive(null);
+      await queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
+      await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      if (!tracker.receivedTerminal && !controller.signal.aborted) {
+        setLive((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: "流式连接意外中断，未收到完整落库回执，请刷新或查看透视台确认结果",
+              }
+            : null,
+        );
+      } else {
+        setLive(null);
+      }
     } catch (failure) {
       if (controller.signal.aborted) {
-        await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+        if (sessionId) {
+          await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+        }
         setLive(null);
       } else {
+        if (savedDraft && !tracker.receivedStreamEvent) {
+          setChatDraft(sessionId || draftKey, savedDraft);
+        }
         const message =
           failure instanceof ApiClientError
             ? failure.message
@@ -420,8 +673,12 @@ export function ChatPage() {
         setLive((prev) => (prev ? { ...prev, error: message } : null));
       }
     } finally {
+      clearSessionRunning(sessionId || draftKey);
+      clearSessionRunning(NEW_CHAT_DRAFT_KEY);
+      void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
       abortRef.current = null;
       setLiveSkillJob(null);
+      setLiveXRayRun(null);
       setStreaming(false);
     }
   }
@@ -431,8 +688,10 @@ export function ChatPage() {
   }
 
   function startNewTab() {
-    setLive(null);
-    setLiveSkillJob(null);
+    if (!streaming) {
+      setLive(null);
+      setLiveSkillJob(null);
+    }
     navigate("/chat");
   }
 
@@ -454,77 +713,162 @@ export function ChatPage() {
     })
     .filter((item, idx, arr) => arr.findIndex((other) => other.id === item.id) === idx);
   const showNewDraftTab = !paramId || hasNewDraft;
+  const newDraftRunning = runningIds.has(NEW_CHAT_DRAFT_KEY);
+
+  useEffect(() => {
+    const el = tabsRef.current;
+    if (!el) return;
+    syncTabScroll();
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+        event.preventDefault();
+        el.scrollLeft += event.deltaY;
+        syncTabScroll();
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("resize", syncTabScroll);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => syncTabScroll());
+      observer.observe(el);
+    }
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      window.removeEventListener("resize", syncTabScroll);
+      observer?.disconnect();
+    };
+  }, [syncTabScroll]);
+
+  useEffect(() => {
+    syncTabScroll();
+    const activeEl = tabsRef.current?.querySelector<HTMLElement>(".chat-tab.active");
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+  }, [paramId, tabItems.length, showNewDraftTab, syncTabScroll]);
 
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="chat-page">
         <header className="chat-topbar">
-          <div className="chat-tabs" role="tablist" aria-label="已打开的对话">
-            {tabItems.map((tab) => {
-              const isActive = tab.id === paramId;
-              return (
+          <div className="chat-tabs-shell">
+            {tabScrollState.left ? (
+              <button
+                type="button"
+                className="chat-tabs-nav"
+                aria-label="向左滚动标签"
+                title="向左滚动"
+                onClick={() => scrollTabsBy(-240)}
+              >
+                <ChevronLeft size={14} />
+              </button>
+            ) : null}
+            <div
+              ref={tabsRef}
+              className={
+                "chat-tabs" +
+                (tabScrollState.left ? " can-scroll-left" : "") +
+                (tabScrollState.right ? " can-scroll-right" : "")
+              }
+              role="tablist"
+              aria-label="已打开的对话"
+              onScroll={syncTabScroll}
+            >
+              {tabItems.map((tab) => {
+                const isActive = tab.id === paramId;
+                const isRunning = runningIds.has(tab.id);
+                return (
+                  <div
+                    key={tab.id}
+                    className={
+                      "chat-tab" + (isActive ? " active" : "") + (isRunning ? " is-running" : "")
+                    }
+                    role="tab"
+                    aria-selected={isActive}
+                    data-running={isRunning ? "true" : undefined}
+                  >
+                    <button
+                      type="button"
+                      className="chat-tab-trigger"
+                      title={isRunning ? `${tab.title}（进行中）` : tab.title}
+                      onClick={() => navigate(`/chat/${tab.id}`)}
+                    >
+                      {isRunning ? <SessionRunningSpinner size={12} /> : null}
+                      <span>{tab.title}</span>
+                    </button>
+                    {tabItems.length > 1 || hasNewDraft ? (
+                      <button
+                        type="button"
+                        className="chat-tab-close"
+                        aria-label={"关闭标签 " + tab.title}
+                        onClick={() => closeTab(tab.id)}
+                      >
+                        <X size={12} />
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+              {showNewDraftTab ? (
                 <div
-                  key={tab.id}
-                  className={"chat-tab" + (isActive ? " active" : "")}
+                  className={
+                    "chat-tab" +
+                    (!paramId ? " active" : "") +
+                    (hasNewDraft ? " has-draft" : "") +
+                    (newDraftRunning ? " is-running" : "")
+                  }
                   role="tab"
-                  aria-selected={isActive}
+                  aria-selected={!paramId}
+                  data-running={newDraftRunning ? "true" : undefined}
                 >
                   <button
                     type="button"
                     className="chat-tab-trigger"
-                    title={tab.title}
-                    onClick={() => navigate(`/chat/${tab.id}`)}
+                    title={
+                      newDraftRunning
+                        ? "新对话（进行中）"
+                        : hasNewDraft
+                          ? "新对话（含未发送内容）"
+                          : "新对话"
+                    }
+                    onClick={() => navigate("/chat")}
                   >
-                    <span>{tab.title}</span>
+                    {newDraftRunning ? <SessionRunningSpinner size={12} /> : null}
+                    <span>新对话</span>
+                    {hasNewDraft && !newDraftRunning ? (
+                      <i className="chat-tab-draft-dot" aria-label="未发送草稿" />
+                    ) : null}
                   </button>
-                  {tabItems.length > 1 || hasNewDraft ? (
+                  {hasNewDraft ? (
                     <button
                       type="button"
                       className="chat-tab-close"
-                      aria-label={"关闭标签 " + tab.title}
-                      onClick={() => closeTab(tab.id)}
+                      aria-label="关闭标签 新对话"
+                      title="清空未发送的新对话草稿"
+                      onClick={() => closeTab(NEW_CHAT_DRAFT_KEY)}
                     >
                       <X size={12} />
                     </button>
                   ) : null}
                 </div>
-              );
-            })}
-            {showNewDraftTab ? (
-              <div
-                className={
-                  "chat-tab" + (!paramId ? " active" : "") + (hasNewDraft ? " has-draft" : "")
-                }
-                role="tab"
-                aria-selected={!paramId}
+              ) : null}
+            </div>
+            {tabScrollState.right ? (
+              <button
+                type="button"
+                className="chat-tabs-nav"
+                aria-label="向右滚动标签"
+                title="向右滚动"
+                onClick={() => scrollTabsBy(240)}
               >
-                <button
-                  type="button"
-                  className="chat-tab-trigger"
-                  title={hasNewDraft ? "新对话（含未发送内容）" : "新对话"}
-                  onClick={() => navigate("/chat")}
-                >
-                  <span>新对话</span>
-                  {hasNewDraft ? (
-                    <i className="chat-tab-draft-dot" aria-label="未发送草稿" />
-                  ) : null}
-                </button>
-                {hasNewDraft ? (
-                  <button
-                    type="button"
-                    className="chat-tab-close"
-                    aria-label="关闭标签 新对话"
-                    title="清空未发送的新对话草稿"
-                    onClick={() => closeTab(NEW_CHAT_DRAFT_KEY)}
-                  >
-                    <X size={12} />
-                  </button>
-                ) : null}
-              </div>
+                <ChevronRight size={14} />
+              </button>
             ) : null}
           </div>
 
-          <div className="chat-topbar-actions">
+          <div className="chat-topbar-actions" ref={topbarActionsRef}>
             <button
               type="button"
               className={"chat-xray-toggle" + (xrayOpen ? " is-open" : "")}
@@ -563,20 +907,27 @@ export function ChatPage() {
                 <div className="chat-dropdown" role="menu">
                   <div className="chat-dropdown-title">最近对话</div>
                   {allSessions.length ? (
-                    allSessions.slice(0, 12).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="menuitem"
-                        className={item.id === paramId ? "active" : undefined}
-                        onClick={() => {
-                          setHistoryOpen(false);
-                          navigate(`/chat/${item.id}`);
-                        }}
-                      >
-                        <span>{item.title}</span>
-                      </button>
-                    ))
+                    allSessions.slice(0, 12).map((item) => {
+                      const itemRunning = runningIds.has(item.id);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          className={
+                            (item.id === paramId ? "active" : "") +
+                            (itemRunning ? " is-running" : "")
+                          }
+                          onClick={() => {
+                            setHistoryOpen(false);
+                            navigate(`/chat/${item.id}`);
+                          }}
+                        >
+                          {itemRunning ? <SessionRunningSpinner size={12} /> : null}
+                          <span>{item.title}</span>
+                        </button>
+                      );
+                    })
                   ) : (
                     <p className="chat-dropdown-empty">暂无历史对话</p>
                   )}
@@ -617,6 +968,10 @@ export function ChatPage() {
                       className="is-danger"
                       onClick={() => {
                         setMenuOpen(false);
+                        if (live?.sessionId === paramId) {
+                          abortRef.current?.abort();
+                          setLive(null);
+                        }
                         deleteSession.mutate(paramId, {
                           onSuccess: () => closeTab(paramId),
                         });
@@ -667,19 +1022,19 @@ export function ChatPage() {
 
         <div className="chat-workspace-split">
           <div className="chat-main-pane">
-            <div className="chat-scroll" ref={scrollRef}>
+            <div
+              className="chat-scroll"
+              ref={scrollRef}
+              onScroll={(event) => {
+                const el = event.currentTarget;
+                shouldStickBottomRef.current =
+                  el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              }}
+            >
               <div className="chat-stream">
-                {messages.length === 0 && !live ? (
+                {messages.length === 0 && !activeLive ? (
                   <div className="chat-welcome">
-                    <div className="chat-welcome-badge">
-                      <Sparkles size={15} />
-                      <span>Code Workspace Agent</span>
-                    </div>
                     <h1>用对话驱动需求、工作台与发布排期</h1>
-                    <p>
-                      描述你的研发任务或输入 <code>@</code>{" "}
-                      引用已有实体。查询自动完成，写操作会先给出可编辑确认卡片，确认后再落库或挂载本机目录。
-                    </p>
                     <div className="chat-starter-grid">
                       {STARTER_PROMPTS.map((item) => {
                         const StarterIcon = item.icon;
@@ -688,19 +1043,17 @@ export function ChatPage() {
                             key={item.title}
                             type="button"
                             className="chat-starter-card"
+                            title={item.desc}
                             onClick={() => {
                               setChatDraft(draftKey, (prev) => ({
                                 ...prev,
                                 input: item.prompt,
-                                skillId: item.skillId || prev.skillId,
+                                skillId: item.skillId || "",
                               }));
                             }}
                           >
-                            <div className="chat-starter-head">
-                              <StarterIcon size={15} />
-                              <strong>{item.title}</strong>
-                            </div>
-                            <span>{item.desc}</span>
+                            <StarterIcon size={14} />
+                            <strong>{item.title}</strong>
                           </button>
                         );
                       })}
@@ -729,74 +1082,125 @@ export function ChatPage() {
                     ) : (
                       <div className="chat-assistant-block">
                         <ChatStepTimeline steps={msg.steps || []} />
-                        {msg.content_md ? (
-                          <>
-                            <ChatMarkdown content={msg.content_md} />
-                            <div className="chat-msg-actions">
-                              <CopyMessageButton content={msg.content_md} />
-                              <button
-                                type="button"
-                                className="chat-msg-xray-btn"
-                                aria-label="透视该条回复的完整运行档案"
-                                onClick={() => {
-                                  setSelectedXRayRunId("");
-                                  setFocusXRayMessageId(msg.id);
-                                  updateXRayOpen(true);
-                                }}
-                              >
-                                <Activity size={12} />
-                                <span>透视</span>
-                              </button>
-                            </div>
-                          </>
-                        ) : null}
+                        {msg.content_md ? <ChatMarkdown content={msg.content_md} /> : null}
                         {msg.error_message ? (
                           <p className="chat-turn-error" role="alert">
                             {msg.error_message}
                           </p>
                         ) : null}
-                        {(msg.action_cards ?? []).map((card) => (
-                          <ChatActionCardView key={card.id} card={card} />
-                        ))}
+                        {(msg.action_cards ?? []).map((card) => {
+                          const cpThreadId =
+                            typeof card.preview?.checkpoint_thread_id === "string"
+                              ? card.preview.checkpoint_thread_id.trim()
+                              : "";
+                          const siblingPendingSameThread = Boolean(
+                            cpThreadId &&
+                            (msg.action_cards ?? []).some(
+                              (other) =>
+                                other.id !== card.id &&
+                                other.preview?.checkpoint_thread_id === cpThreadId &&
+                                (other.status === "pending" || other.status === "executing"),
+                            ),
+                          );
+                          return (
+                            <ChatActionCardView
+                              key={card.id}
+                              card={card}
+                              onResumeCheckpoint={(req) => void handleResumeCheckpoint(req)}
+                              hasInterruptedCheckpoint={Boolean(
+                                cpThreadId &&
+                                msg.id === latestAssistantMessageId &&
+                                interruptedThreadIds.has(cpThreadId),
+                              )}
+                              resumeBusy={streaming}
+                              siblingPendingSameThread={siblingPendingSameThread}
+                            />
+                          );
+                        })}
+                        {msg.content_md ||
+                        msg.error_message ||
+                        (msg.action_cards?.length ?? 0) > 0 ||
+                        (msg.steps?.length ?? 0) > 0 ? (
+                          <div className="chat-msg-actions">
+                            {msg.content_md ? <CopyMessageButton content={msg.content_md} /> : null}
+                            <button
+                              type="button"
+                              className="chat-msg-xray-btn"
+                              aria-label="透视该条回复的完整运行档案"
+                              onClick={() => {
+                                setSelectedXRayRunId("");
+                                setFocusXRayMessageId(msg.id);
+                                updateXRayOpen(true);
+                              }}
+                            >
+                              <Activity size={12} />
+                              <span>透视</span>
+                            </button>
+                          </div>
+                        ) : null}
                       </div>
                     )}
                   </div>
                 ))}
 
-                {live ? (
-                  <>
-                    <div className="chat-turn is-user">
-                      <div className="chat-user-bubble">
-                        {live.userMentions.length ? (
-                          <div className="chat-user-mentions">
-                            {live.userMentions.map((item) => (
-                              <span
-                                className="chat-mention-tag-inline"
-                                key={`${item.type}-${item.id}`}
-                              >
-                                @{item.label}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-                        <p>{live.userContent}</p>
-                      </div>
+                {!activeLive && activeRemoteRun ? (
+                  <div className="chat-turn is-assistant">
+                    <div className="chat-assistant-block">
+                      <p className="chat-skill-job-note is-live-bg" role="status">
+                        <SessionRunningSpinner size={13} />
+                        <span>
+                          {activeRemoteRun.skillId ? (
+                            <>
+                              正在后台执行 <code>/{activeRemoteRun.skillId}</code>
+                              （会话进行中，完成后结果将自动刷新显示）
+                            </>
+                          ) : (
+                            "该会话正在后台处理中，完成后结果将自动刷新显示…"
+                          )}
+                        </span>
+                      </p>
                     </div>
+                  </div>
+                ) : null}
+
+                {activeLive ? (
+                  <>
+                    {!activeLive.isResume ? (
+                      <div className="chat-turn is-user">
+                        <div className="chat-user-bubble">
+                          {activeLive.userMentions.length ? (
+                            <div className="chat-user-mentions">
+                              {activeLive.userMentions.map((item) => (
+                                <span
+                                  className="chat-mention-tag-inline"
+                                  key={`${item.type}-${item.id}`}
+                                >
+                                  @{item.label}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                          <p>{activeLive.userContent}</p>
+                        </div>
+                      </div>
+                    ) : null}
                     <div className="chat-turn is-assistant">
                       <div className="chat-assistant-block">
-                        <ChatStepTimeline steps={live.steps} streaming={streaming} />
-                        {liveSkillJob?.longRunning ? (
+                        <ChatStepTimeline steps={activeLive.steps} streaming={activeStreaming} />
+                        {activeLiveSkillJob?.longRunning ? (
                           <p className="chat-skill-job-note" role="status">
-                            正在后台执行 <code>/{liveSkillJob.skillId}</code>
+                            正在后台执行 <code>/{activeLiveSkillJob.skillId}</code>
                             （长耗时独立任务，切换页面不会中断，完成后结果会自动落库）
                           </p>
                         ) : null}
-                        {live.assistantContent ? (
-                          <ChatMarkdown content={live.assistantContent} />
-                        ) : !live.steps.length && !live.error ? (
-                          <p className="chat-thinking-placeholder">正在思考…</p>
+                        {activeLive.assistantContent ? (
+                          <ChatMarkdown content={activeLive.assistantContent} />
+                        ) : !activeLive.steps.length && !activeLive.error ? (
+                          <p className="chat-thinking-placeholder">
+                            {activeLive.isResume ? "正在从检查点断点恢复执行…" : "正在思考…"}
+                          </p>
                         ) : null}
-                        {live.pendingProposals.map((proposal, idx) => (
+                        {activeLive.pendingProposals.map((proposal, idx) => (
                           <div key={idx} className="chat-action-card is-pending is-preview-live">
                             <header className="chat-action-card-header">
                               <strong>{proposal.title}</strong>
@@ -806,9 +1210,9 @@ export function ChatPage() {
                             </header>
                           </div>
                         ))}
-                        {live.error ? (
+                        {activeLive.error ? (
                           <p className="chat-turn-error" role="alert">
-                            {live.error}
+                            {activeLive.error}
                           </p>
                         ) : null}
                       </div>
@@ -823,8 +1227,8 @@ export function ChatPage() {
                 value={input}
                 mentions={mentions}
                 selectedSkill={selectedSkill}
-                streaming={streaming}
-                disabled={createSession.isPending}
+                streaming={activeStreaming}
+                disabled={createSession.isPending || (streaming && !activeStreaming)}
                 contextTrigger={
                   <ContextUsageTrigger
                     snapshot={contextSnapshot}
@@ -838,6 +1242,8 @@ export function ChatPage() {
                       snapshot={contextSnapshot}
                       onCollapse={() => setContextOpen(false)}
                       onOpenReport={() => setReportOpen(true)}
+                      onCompact={paramId ? () => compactSession.mutate(paramId) : undefined}
+                      compacting={compactSession.isPending}
                     />
                   ) : null
                 }
@@ -859,12 +1265,13 @@ export function ChatPage() {
             open={xrayOpen}
             sessionId={paramId}
             selectedRunId={selectedXRayRunId}
-            liveRunId={liveXRayRunId}
+            liveRunId={activeLiveXRayRunId}
             focusMessageId={focusXRayMessageId}
             onSelectRunId={(runId) => {
               setFocusXRayMessageId("");
               setSelectedXRayRunId(runId);
             }}
+            onClearLiveRun={() => setLiveXRayRun(null)}
             onClose={() => updateXRayOpen(false)}
           />
         </div>
@@ -872,8 +1279,10 @@ export function ChatPage() {
           open={reportOpen}
           snapshot={contextSnapshot}
           onClose={() => setReportOpen(false)}
+          onCompact={paramId ? () => compactSession.mutate(paramId) : undefined}
+          compacting={compactSession.isPending}
         />
       </section>
-    </WorkbenchFrame>
+    </AppShell>
   );
 }

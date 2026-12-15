@@ -1,4 +1,4 @@
-import { VALID_IDES, type Agent, type Ide } from "../contracts.ts";
+import { VALID_IDES, type Ide } from "../contracts.ts";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,7 +12,9 @@ import {
   windowsAntigravityExecutable,
   windowsCliShim,
   windowsCodexExecutable,
+  windowsCommandAvailable,
   windowsIdeaExecutable,
+  windowsProtocolRegistered,
 } from "./windows.ts";
 
 export function toolboxIdeaScript(preferred = ""): string {
@@ -103,13 +105,6 @@ export function launchIntelliJIdea(target: string, configuredCommand = ""): Prom
   return spawnIdeCommand("idea", [target], "IntelliJ IDEA");
 }
 
-export function agentCommand(agent: Agent): string | null {
-  if (agent === "none") return null;
-  return agent === "claude"
-    ? process.env.CWM_CLAUDE_PATH || "claude"
-    : process.env.CWM_CODEX_PATH || "codex";
-}
-
 export function commandOnPath(name: string): string {
   if (!name) return "";
   try {
@@ -168,6 +163,172 @@ const IDE_TOOL_COMMAND_KEY: Record<Ide, ToolCommandKey | null> = {
   "opencode-cli": "opencode",
   "claudecode-cli": "claude",
 };
+
+function posixCommandAvailable(command: string): boolean {
+  const trimmed = command.trim();
+  if (!trimmed) return false;
+  if (path.isAbsolute(trimmed) || trimmed.includes("/")) {
+    return fs.existsSync(trimmed);
+  }
+  const extraDirs = [
+    path.join(os.homedir(), ".local/bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+  ];
+  const dirs = new Set([...(process.env.PATH || "").split(":"), ...extraDirs].filter(Boolean));
+  for (const dir of dirs) {
+    if (fs.existsSync(path.join(dir, trimmed))) return true;
+  }
+  return false;
+}
+
+function commandAvailable(command: string): boolean {
+  if (!command.trim()) return false;
+  return process.platform === "win32"
+    ? windowsCommandAvailable(command)
+    : posixCommandAvailable(command);
+}
+
+function isIdeAvailable(ide: Ide, tools?: Record<string, string>): boolean {
+  if (ide === "claude") {
+    if (process.platform === "darwin") return Boolean(macApplication("Claude.app"));
+    if (process.platform === "win32") return windowsProtocolRegistered("claude");
+    return false;
+  }
+  if (ide === "opencode") {
+    if (process.platform === "darwin") return Boolean(macApplication("OpenCode.app"));
+    if (process.platform === "win32") return windowsProtocolRegistered("opencode");
+    return false;
+  }
+  if (ide === "antigravity") {
+    const resolved = resolveAntigravityAgent(tools?.antigravity || "");
+    return Boolean(resolved && commandAvailable(resolved));
+  }
+  if (ide === "claudecode-cli") {
+    const configured = (tools?.claude || "").trim();
+    return commandAvailable(configured || "claude");
+  }
+  if (ide === "opencode-cli") {
+    const configured = (tools?.opencode || "").trim();
+    return commandAvailable(configured || "opencode");
+  }
+  if (ide === "cursor-cli") {
+    const configured = (tools?.cursorCli || "").trim();
+    return commandAvailable(configured || resolveCursorAgent(""));
+  }
+  if (ide === "grok-cli") {
+    const configured = (tools?.grokCli || "").trim();
+    return commandAvailable(configured || resolveGrokCli(""));
+  }
+  if (ide === "codex" || ide === "codex-cli") {
+    const configured = (
+      tools?.codex ||
+      (ide === "codex" ? process.env.CWM_CODEX_PATH : "") ||
+      ""
+    ).trim();
+    if (configured) return commandAvailable(configured);
+    if (process.platform === "win32") {
+      return Boolean(windowsCodexExecutable() || windowsCommandAvailable("codex"));
+    }
+    return posixCommandAvailable("codex");
+  }
+  if (ide === "idea") {
+    const configured = (tools?.idea || process.env.CWM_IDEA_PATH || "").trim();
+    if (configured) {
+      if (process.platform === "darwin" && !path.isAbsolute(configured)) {
+        return Boolean(toolboxIdeaScript(configured) || commandAvailable(configured));
+      }
+      return commandAvailable(configured);
+    }
+    if (process.platform === "darwin") {
+      return Boolean(
+        toolboxIdeaScript() ||
+        fs.existsSync("/usr/local/bin/idea") ||
+        fs.existsSync("/opt/homebrew/bin/idea") ||
+        macApplication("IntelliJ IDEA.app") ||
+        macApplication("IntelliJ IDEA CE.app") ||
+        macApplication("IntelliJ IDEA Community Edition.app"),
+      );
+    }
+    if (process.platform === "win32") {
+      return Boolean(
+        windowsIdeaExecutable() ||
+        windowsCommandAvailable("idea64") ||
+        windowsCommandAvailable("idea"),
+      );
+    }
+    return posixCommandAvailable("idea");
+  }
+  if (ide === "vscode") {
+    const configured = (tools?.vscode || process.env.CWM_VSCODE_PATH || "").trim();
+    if (configured) {
+      return Boolean(appBundleBinary(configured, "code") || commandAvailable(configured));
+    }
+    if (process.platform === "darwin") {
+      return Boolean(
+        macBundleBinary("Visual Studio Code.app", "code") ||
+        macApplication("Visual Studio Code.app") ||
+        posixCommandAvailable("code"),
+      );
+    }
+    if (process.platform === "win32") {
+      return Boolean(windowsCliShim("vscode") || windowsCommandAvailable("code"));
+    }
+    return posixCommandAvailable("code");
+  }
+  if (ide === "cursor" || ide === "cursor-agent") {
+    const configured = (tools?.cursor || process.env.CWM_CURSOR_PATH || "").trim();
+    if (configured) {
+      return Boolean(appBundleBinary(configured, "cursor") || commandAvailable(configured));
+    }
+    if (process.platform === "darwin") {
+      return Boolean(
+        macBundleBinary("Cursor.app", "cursor") ||
+        macApplication("Cursor.app") ||
+        posixCommandAvailable("cursor"),
+      );
+    }
+    if (process.platform === "win32") {
+      return Boolean(windowsCliShim("cursor") || windowsCommandAvailable("cursor"));
+    }
+    return posixCommandAvailable("cursor");
+  }
+  if (ide === "grok-build") {
+    const configured = (tools?.grokBuild || process.env.CWM_GROK_BUILD_PATH || "").trim();
+    if (configured) {
+      return Boolean(
+        appBundleBinary(configured, "grok-build") ||
+        appBundleBinary(configured, "cursor") ||
+        appBundleBinary(configured, "code") ||
+        commandAvailable(configured),
+      );
+    }
+    if (process.platform === "darwin") {
+      return Boolean(
+        posixCommandAvailable("grok-build") ||
+        macBundleBinary("Grok Build.app", "grok-build") ||
+        macBundleBinary("Cursor.app", "grok-build") ||
+        macApplication("Grok Build.app"),
+      );
+    }
+    if (process.platform === "win32") {
+      return Boolean(windowsCliShim("grok-build") || windowsCommandAvailable("grok-build"));
+    }
+    return posixCommandAvailable("grok-build");
+  }
+  return false;
+}
+
+/** 检测每个打开工具在当前电脑是否真实可用（校验已配置路径或默认安装位置，排除已卸载的失效路径）。 */
+export function detectIdeAvailability(tools?: Record<string, string>): Record<Ide, boolean> {
+  const result = {} as Record<Ide, boolean>;
+  for (const ide of VALID_IDES) {
+    result[ide] = isIdeAvailable(ide, tools);
+  }
+  return result;
+}
 
 export function isValidIde(value: unknown): value is Ide {
   return typeof value === "string" && (VALID_IDES as readonly string[]).includes(value);

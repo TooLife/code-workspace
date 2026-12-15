@@ -19,6 +19,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { Link } from "react-router-dom";
 import { useAgentSkills, type AgentSkillSummary, type ChatMention } from "../../api/chat.ts";
 import { useReleases, useRepositories, useRequirements, useWorkspaces } from "../../api/hooks.ts";
 import { effectiveWorkspaceKind, useLocalMounts } from "../../api/local.ts";
@@ -54,38 +55,59 @@ type EntityQuickAction = {
 const ENTITY_QUICK_ACTIONS: Record<ChatMention["type"], EntityQuickAction[]> = {
   workspace: [
     {
+      id: "ws-check",
+      label: "交付前代码验收",
+      mode: "send",
+      skillId: "check",
+      prompt: "",
+    },
+    {
       id: "ws-git-status",
       label: "检查代码改动与风险",
       mode: "send",
       prompt: "检查当前 Workspace 的本机 Git 状态、未推送提交与相对基线分支的改动风险",
     },
     {
-      id: "ws-branch-review",
-      label: "提测前分支自审",
-      mode: "send",
-      skillId: "branch-review",
-      prompt: "对当前 Workspace 挂载分支执行提测前代码自审，核对改动与风险",
-    },
-    {
       id: "ws-sessions",
       label: "回顾 Agent 会话",
       mode: "send",
-      prompt: "读取并总结当前 Workspace 的本地 Agent 历史会话记录",
+      prompt:
+        "聚合当前 Workspace 的外部 Coding Agent 会话进度、本机 Git 改动与关联需求验收项，汇报目前进展和阻塞点",
+    },
+    {
+      id: "ws-code-search",
+      label: "检索相关代码链路",
+      mode: "prefill",
+      skillId: "code-search",
+      prompt: "",
     },
     {
       id: "ws-open-tool",
       label: "打开本地开发工具",
       mode: "prefill",
-      prompt: "用 Cursor Agent 打开当前 Workspace",
+      prompt: "写入交接简报并用 Cursor Agent 打开当前 Workspace",
     },
   ],
   requirement: [
     {
-      id: "req-branch-review",
-      label: "对照验收项自检代码",
+      id: "req-impact",
+      label: "影响面分析与方案评估",
       mode: "send",
-      skillId: "branch-review",
-      prompt: "对照需求正文与验收项逐条自检当前关联分支的代码改动与遗漏风险",
+      skillId: "impact-analysis",
+      prompt: "",
+    },
+    {
+      id: "req-check",
+      label: "交付前代码验收",
+      mode: "send",
+      skillId: "check",
+      prompt: "",
+    },
+    {
+      id: "req-progress",
+      label: "汇总外部 Agent 进度",
+      mode: "send",
+      prompt: "聚合这个需求关联 Workspace 的外部 Agent 会话进展与验收项完成度",
     },
     {
       id: "req-code-search",
@@ -109,24 +131,17 @@ const ENTITY_QUICK_ACTIONS: Record<ChatMention["type"], EntityQuickAction[]> = {
   ],
   release: [
     {
+      id: "rel-conflict-check",
+      label: "跨需求冲突预警",
+      mode: "send",
+      skillId: "conflict-check",
+      prompt: "",
+    },
+    {
       id: "rel-staging-review",
       label: "Staging 内容审查",
       mode: "send",
       skillId: "staging-review",
-      prompt: "",
-    },
-    {
-      id: "rel-branch-review",
-      label: "版本分支审查",
-      mode: "send",
-      skillId: "branch-review",
-      prompt: "",
-    },
-    {
-      id: "rel-push-plan",
-      label: "起草推送计划",
-      mode: "send",
-      skillId: "push-plan",
       prompt: "",
     },
     {
@@ -137,6 +152,13 @@ const ENTITY_QUICK_ACTIONS: Record<ChatMention["type"], EntityQuickAction[]> = {
     },
   ],
   repository: [
+    {
+      id: "repo-draft-requirement",
+      label: "结合代码录入需求",
+      mode: "prefill",
+      skillId: "requirement-draft",
+      prompt: "录入需求：",
+    },
     {
       id: "repo-summary",
       label: "生成仓库画像",
@@ -446,49 +468,46 @@ export function ChatComposer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (skillQuery !== null && filteredSkills.length > 0) {
+    const activeMenu =
+      skillQuery !== null && filteredSkills.length > 0
+        ? {
+            count: filteredSkills.length,
+            pick: (idx: number) => pickSkill(filteredSkills[idx] || filteredSkills[0]),
+            close: () => {
+              setSkillQuery(null);
+              setSkillStart(-1);
+            },
+          }
+        : mentionQuery !== null && filteredMentions.length > 0
+          ? {
+              count: filteredMentions.length,
+              pick: (idx: number) => pickMention(filteredMentions[idx] || filteredMentions[0]),
+              close: () => {
+                setMentionQuery(null);
+                setMentionStart(-1);
+              },
+            }
+          : null;
+
+    if (activeMenu) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setActiveIndex((idx) => (idx + 1) % filteredSkills.length);
+        setActiveIndex((idx) => (idx + 1) % activeMenu.count);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setActiveIndex((idx) => (idx - 1 + filteredSkills.length) % filteredSkills.length);
+        setActiveIndex((idx) => (idx - 1 + activeMenu.count) % activeMenu.count);
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
-        pickSkill(filteredSkills[activeIndex] || filteredSkills[0]);
+        activeMenu.pick(activeIndex);
         return;
       }
       if (event.key === "Escape") {
         event.preventDefault();
-        setSkillQuery(null);
-        setSkillStart(-1);
-        return;
-      }
-    }
-    if (mentionQuery !== null && filteredMentions.length > 0) {
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setActiveIndex((idx) => (idx + 1) % filteredMentions.length);
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setActiveIndex((idx) => (idx - 1 + filteredMentions.length) % filteredMentions.length);
-        return;
-      }
-      if (event.key === "Enter" || event.key === "Tab") {
-        event.preventDefault();
-        pickMention(filteredMentions[activeIndex] || filteredMentions[0]);
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMentionQuery(null);
-        setMentionStart(-1);
+        activeMenu.close();
         return;
       }
     }
@@ -503,17 +522,24 @@ export function ChatComposer({
     }
   }
 
-  function triggerAtMenu() {
+  function triggerComposerMenu(char: "@" | "/") {
     const el = textareaRef.current;
     const cursor = el?.selectionStart ?? value.length;
     const spacer = cursor > 0 && !/\s/.test(value[cursor - 1] || "") ? " " : "";
-    const next = value.slice(0, cursor) + spacer + "@" + value.slice(cursor);
+    const next = value.slice(0, cursor) + spacer + char + value.slice(cursor);
     const nextPos = cursor + spacer.length + 1;
     onChange(next);
-    setSkillQuery(null);
-    setSkillStart(-1);
-    setMentionStart(nextPos - 1);
-    setMentionQuery("");
+    if (char === "@") {
+      setSkillQuery(null);
+      setSkillStart(-1);
+      setMentionStart(nextPos - 1);
+      setMentionQuery("");
+    } else {
+      setMentionQuery(null);
+      setMentionStart(-1);
+      setSkillStart(nextPos - 1);
+      setSkillQuery("");
+    }
     setActiveIndex(0);
     requestAnimationFrame(() => {
       el?.focus();
@@ -521,23 +547,8 @@ export function ChatComposer({
     });
   }
 
-  function triggerSlashMenu() {
-    const el = textareaRef.current;
-    const cursor = el?.selectionStart ?? value.length;
-    const spacer = cursor > 0 && !/\s/.test(value[cursor - 1] || "") ? " " : "";
-    const next = value.slice(0, cursor) + spacer + "/" + value.slice(cursor);
-    const nextPos = cursor + spacer.length + 1;
-    onChange(next);
-    setMentionQuery(null);
-    setMentionStart(-1);
-    setSkillStart(nextPos - 1);
-    setSkillQuery("");
-    setActiveIndex(0);
-    requestAnimationFrame(() => {
-      el?.focus();
-      el?.setSelectionRange(nextPos, nextPos);
-    });
-  }
+  const triggerAtMenu = () => triggerComposerMenu("@");
+  const triggerSlashMenu = () => triggerComposerMenu("/");
 
   const needsTargetHint =
     selectedSkill &&
@@ -554,36 +565,60 @@ export function ChatComposer({
           role="listbox"
           aria-label="选择应用内 Skill"
         >
-          {filteredSkills.length ? (
-            filteredSkills.map((skill, idx) => (
-              <button
-                key={skill.id}
-                type="button"
-                role="option"
-                aria-selected={idx === activeIndex}
-                className={"chat-skill-option" + (idx === activeIndex ? " active" : "")}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  pickSkill(skill);
-                }}
-              >
-                <div className="chat-skill-option-main">
-                  <Sparkles size={13} className="chat-skill-option-icon" />
-                  <code className="chat-skill-cmd">/{skill.id}</code>
-                  <span className="chat-skill-name">{skill.name}</span>
-                  {skill.targetEntity !== "none" ? (
-                    <small className="chat-skill-badge">@{TYPE_LABEL[skill.targetEntity]}</small>
-                  ) : null}
-                  {skill.longRunning ? (
-                    <small className="chat-skill-badge">后台长任务</small>
-                  ) : null}
-                </div>
-                <p className="chat-skill-desc">{skill.description}</p>
-              </button>
-            ))
-          ) : (
-            <p className="chat-mention-empty">没有匹配的应用内 Skill</p>
-          )}
+          <div className="chat-skill-popover-head">
+            <span className="chat-skill-popover-title">
+              <Sparkles size={12} />
+              <span>Skills</span>
+              <small>{filteredSkills.length}</small>
+            </span>
+            <span className="chat-skill-popover-actions">
+              <small>↑↓ · Enter</small>
+              <Link className="chat-skill-manage-link" to="/settings#settings-skills">
+                管理
+              </Link>
+            </span>
+          </div>
+          <div className="chat-skill-list">
+            {filteredSkills.length ? (
+              filteredSkills.map((skill, idx) => (
+                <button
+                  key={skill.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === activeIndex}
+                  title={skill.description}
+                  className={"chat-skill-option" + (idx === activeIndex ? " active" : "")}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    pickSkill(skill);
+                  }}
+                >
+                  <div className="chat-skill-option-main">
+                    <span className="chat-skill-option-left">
+                      <code className="chat-skill-cmd">/{skill.id}</code>
+                      <span className="chat-skill-name">{skill.name}</span>
+                    </span>
+                    <span className="chat-skill-tags">
+                      {skill.targetEntity !== "none" ? (
+                        <small className="chat-skill-badge">
+                          @{TYPE_LABEL[skill.targetEntity]}
+                        </small>
+                      ) : null}
+                      {skill.longRunning ? (
+                        <small className="chat-skill-badge is-muted">后台</small>
+                      ) : null}
+                      {skill.source === "user" ? (
+                        <small className="chat-skill-badge is-muted">自定义</small>
+                      ) : null}
+                    </span>
+                  </div>
+                  <p className="chat-skill-desc">{skill.description}</p>
+                </button>
+              ))
+            ) : (
+              <p className="chat-mention-empty">没有匹配的应用内 Skill</p>
+            )}
+          </div>
         </div>
       ) : null}
 
@@ -624,7 +659,12 @@ export function ChatComposer({
         </div>
       ) : null}
 
-      {mentions.length > 0 && !value.trim() && !selectedSkill && !streaming ? (
+      {mentions.length > 0 &&
+      !value.trim() &&
+      !selectedSkill &&
+      !streaming &&
+      skillQuery === null &&
+      mentionQuery === null ? (
         <div className="chat-entity-suggestions" role="region" aria-label="快捷建议操作">
           <span className="chat-entity-suggestions-label">
             <Sparkles size={11} />
@@ -755,7 +795,7 @@ export function ChatComposer({
               <button
                 type="button"
                 className="chat-composer-at chat-composer-slash"
-                title="调用应用内 Skills（如版本审查、仓库摘要、推送计划）"
+                title="调用应用内 Skills（如代码检索、影响面分析、冲突预警）"
                 onClick={triggerSlashMenu}
               >
                 <Sparkles size={13} />

@@ -24,6 +24,19 @@ export function cleanReviewBranch(name: string) {
     .replace(/^origin\//, "");
 }
 
+export function remoteBranchNames(snapshot: {
+  results?: Array<{ repositoryId?: string; remoteRefs?: Array<{ name?: string }> }>;
+}) {
+  const names = new Map<string, string[]>();
+  for (const repo of snapshot.results || []) {
+    names.set(
+      String(repo.repositoryId || ""),
+      (repo.remoteRefs || []).map((ref) => String(ref.name || "")).filter(Boolean),
+    );
+  }
+  return names;
+}
+
 export function createReviewTools(options: {
   git: Git;
   cloneDir: (repositoryId: string) => string;
@@ -34,6 +47,11 @@ export function createReviewTools(options: {
   ranges?: (
     repositoryId: string,
   ) => { production: string; staging: string; branches: string[] } | undefined;
+  /**
+   * 可选自定义引用解析器（用于本机 Workspace 分支自审，允许解析本地分支、HEAD 与 origin/基线）。
+   * 未提供时默认严格限制为 `refs/remotes/origin/<name>`（版本快照模式）。
+   */
+  resolveRef?: (repositoryId: string, refName: string) => string;
   noteSha?: (sha: string) => void;
 }): AgentTool[] {
   const noteSha = options.noteSha || (() => {});
@@ -42,15 +60,24 @@ export function createReviewTools(options: {
     return options.aliases?.[repository] || repository;
   };
   const dir = (repository: unknown) => options.cloneDir(repositoryId(repository));
+  const matchAllowedBranch = (id: string, branch: unknown): string | null => {
+    if (typeof branch !== "string" || !branch.trim()) return null;
+    const raw = branch.trim();
+    const names = options.branches(id);
+    if (options.resolveRef && names.includes(raw)) return raw;
+    const cleaned = cleanReviewBranch(raw);
+    if (cleaned && names.includes(cleaned)) return cleaned;
+    return null;
+  };
   const branchRef = (repository: string, branch: unknown) => {
     const id = repositoryId(repository);
     const names = options.branches(id);
-    const cleaned = typeof branch === "string" ? cleanReviewBranch(branch) : "";
-    if (!cleaned || !names.includes(cleaned))
+    const matched = matchAllowedBranch(id, branch);
+    if (!matched)
       throw new Error(
         "branch 不在本次审查的远端引用中。可用：" + (names.slice(0, 15).join("、") || "（无）"),
       );
-    return "refs/remotes/origin/" + cleaned;
+    return options.resolveRef ? options.resolveRef(id, matched) : "refs/remotes/origin/" + matched;
   };
   const sha = async (repository: string, value: unknown) => {
     if (typeof value !== "string" || !SHA.test(value)) throw new Error("sha 无效");
@@ -64,9 +91,9 @@ export function createReviewTools(options: {
     return { cwd, sha: full.trim() };
   };
   const endpoint = async (repository: string, value: unknown) => {
-    const cleaned = typeof value === "string" ? cleanReviewBranch(value) : "";
-    if (cleaned && options.branches(repositoryId(repository)).includes(cleaned))
-      return branchRef(repository, cleaned);
+    const id = repositoryId(repository);
+    const matched = matchAllowedBranch(id, value);
+    if (matched) return branchRef(repository, matched);
     if (typeof value === "string" && SHA.test(value)) {
       const resolved = await sha(repository, value);
       return resolved.sha;
@@ -94,7 +121,7 @@ export function createReviewTools(options: {
             const from = await endpoint(repository, base);
             const to = await endpoint(repository, head);
             const listed = await options.git(cwd, ["rev-list", from + ".." + to]);
-            const shas = listed.split("\n").filter(Boolean);
+            const shas = listed.split(/\r?\n/).filter(Boolean);
             shas.forEach(noteSha);
             return shas;
           } catch (error) {
@@ -144,7 +171,7 @@ export function createReviewTools(options: {
           "--max-count=" + limit,
           base + ".." + head,
         ]);
-        const shas = listed.split("\n").filter(Boolean);
+        const shas = listed.split(/\r?\n/).filter(Boolean);
         shas.forEach(noteSha);
         const details = await loadCommitDetails(options.git, cwd, shas);
         return takeCommitDetails(details, shas).commitDetails;

@@ -3,9 +3,11 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import archive_service, release_service
 from app.core.exceptions import LocalExecutionRequired
+from app.infra.db.session import get_db_session
 from app.modules.archive.guard import reject_archived_mutation
 from app.modules.archive.schemas import ArchivePreviewResponse
 from app.modules.archive.service import ArchiveService
@@ -174,26 +176,26 @@ async def replace_release_requirements(
 @router.get("/{release_id}/push-plan", response_model=PushPlanResponse)
 async def read_push_plan(
     release_id: uuid.UUID,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> PushPlanResponse:
-    return await push_plan(service.session, release_id)
+    return await push_plan(session, release_id)
 
 
 @router.put("/{release_id}/push-plan", response_model=PushPlanResponse)
 async def update_push_plan(
     release_id: uuid.UUID,
     body: SavePushPlanRequest,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> PushPlanResponse:
-    return await save_push_plan(service.session, release_id, body)
+    return await save_push_plan(session, release_id, body)
 
 
 @router.get("/{release_id}/push-plan/ai-source", response_model=PushPlanAiSourceResponse)
 async def read_push_plan_ai_source(
     release_id: uuid.UUID,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> PushPlanAiSourceResponse:
-    return await push_plan_ai_source(service.session, release_id)
+    return await push_plan_ai_source(session, release_id)
 
 
 @router.get(
@@ -202,10 +204,10 @@ async def read_push_plan_ai_source(
 )
 async def preview_push_plan_notify(
     release_id: uuid.UUID,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> PushPlanNotificationPreview:
     return PushPlanNotificationPreview.model_validate(
-        await preview_push_plan_notification(service.session, release_id)
+        await preview_push_plan_notification(session, release_id)
     )
 
 
@@ -213,10 +215,10 @@ async def preview_push_plan_notify(
 async def send_push_plan(
     release_id: uuid.UUID,
     body: NotifyPushPlanRequest,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> NotifyPushPlanResponse:
     result = await notify_push_plan(
-        service.session,
+        session,
         release_id,
         token=body.token,
         content=body.content,
@@ -231,9 +233,9 @@ async def send_push_plan(
 )
 async def push_plan_deliveries(
     release_id: uuid.UUID,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> list[NotificationDeliveryResponse]:
-    rows = await list_push_plan_deliveries(service.session, release_id)
+    rows = await list_push_plan_deliveries(session, release_id)
     return [NotificationDeliveryResponse.model_validate(row, from_attributes=True) for row in rows]
 
 
@@ -243,10 +245,10 @@ async def push_plan_deliveries(
 )
 async def preview_review_notify(
     release_id: uuid.UUID,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> PushPlanNotificationPreview:
     return PushPlanNotificationPreview.model_validate(
-        await preview_review_notification(service.session, release_id)
+        await preview_review_notification(session, release_id)
     )
 
 
@@ -254,10 +256,10 @@ async def preview_review_notify(
 async def send_review(
     release_id: uuid.UUID,
     body: NotifyPushPlanRequest,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> NotifyPushPlanResponse:
     result = await notify_review(
-        service.session,
+        session,
         release_id,
         token=body.token,
         confirm_repeat=body.confirm_repeat,
@@ -272,9 +274,9 @@ async def send_review(
 )
 async def review_deliveries(
     release_id: uuid.UUID,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> list[NotificationDeliveryResponse]:
-    rows = await list_push_plan_deliveries(service.session, release_id, "review")
+    rows = await list_push_plan_deliveries(session, release_id, "review")
     return [NotificationDeliveryResponse.model_validate(row, from_attributes=True) for row in rows]
 
 

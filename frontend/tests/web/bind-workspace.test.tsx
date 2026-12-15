@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import {
   RequirementDetailPage,
@@ -151,7 +151,7 @@ test("需求页创建本地 Workspace 时在页面上显示进度", async () => 
   fireEvent.change(screen.getByLabelText("目标分支"), { target: { value: "feature/pay" } });
   const preview = screen.getByRole("region", { name: "已选择的仓库" });
   expect(preview.textContent).toContain("api");
-  expect(preview.textContent).toContain("feature/pay");
+  expect(within(preview).getByDisplayValue("feature/pay")).toBeTruthy();
   expect(preview.textContent).toContain("Worktree");
   expect(preview.textContent).toContain("From: main");
   fireEvent.change(screen.getByLabelText("Workspace 名称"), { target: { value: "billing" } });

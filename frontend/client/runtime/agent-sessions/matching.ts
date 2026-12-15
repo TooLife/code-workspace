@@ -49,12 +49,17 @@ export function titleRank(title: string): number {
   return 1;
 }
 
+function normalizePath(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 /** 会话 cwd 必须落在副本目录、工作区文件或某个挂载路径内，主仓库里的会话不算。 */
 export function sessionMatches(cwd: string, scope: SessionScope): boolean {
   if (!cwd || !path.isAbsolute(cwd)) return false;
-  const target = path.resolve(cwd);
+  const target = normalizePath(cwd);
   if (sameOrInside(scope.containerDir, target)) return true;
-  if (scope.workspaceFile && path.resolve(scope.workspaceFile) === target) return true;
+  if (scope.workspaceFile && normalizePath(scope.workspaceFile) === target) return true;
   return scope.mountPaths.some((mount) => Boolean(mount) && sameOrInside(mount, target));
 }
 
@@ -68,8 +73,11 @@ export function candidateDirectories(scope: SessionScope): string[] {
 /** target 等于 root，或是 root 里面的路径。不能用字符串前缀，避免 /a 匹配 /ab。 */
 export function sameOrInside(root: string, target: string): boolean {
   if (!root || !path.isAbsolute(root)) return false;
-  const relative = path.relative(path.resolve(root), path.resolve(target));
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  const relative = path.relative(normalizePath(root), normalizePath(target));
+  return (
+    relative === "" ||
+    (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))
+  );
 }
 
 /** Cursor 用去掉盘符冒号后的路径段拼项目目录名。 */

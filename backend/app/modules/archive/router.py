@@ -3,17 +3,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from app.api.deps import archive_service, workspace_service
-from app.modules.archive.guard import reject_archived_mutation
 from app.modules.archive.service import ArchiveService
 from app.modules.requirements.schemas import PaginatedRequirementsResponse, RequirementResponse
 from app.modules.workspaces.schemas import PaginatedWorkspacesResponse
 from app.modules.workspaces.service import WorkspaceService
 
-router = APIRouter(
-    prefix="/archive",
-    tags=["archive"],
-    dependencies=[Depends(reject_archived_mutation)],
-)
+router = APIRouter(prefix="/archive", tags=["archive"])
 
 
 @router.get("/requirements", response_model=PaginatedRequirementsResponse)

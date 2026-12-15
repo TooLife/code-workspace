@@ -9,8 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError, ConflictError, NotFoundError
 from app.infra.db.base import utcnow
+from app.modules.repositories.group_service import groups_by_repository
 from app.modules.repositories.models import RepositoryModel
-from app.modules.repositories.schemas import CreateRepositoryRequest, UpdateRepositoryRequest
+from app.modules.repositories.schemas import (
+    CreateRepositoryRequest,
+    RepositoryResponse,
+    UpdateRepositoryRequest,
+)
 from app.modules.requirements.models import RequirementModel, RequirementRepositoryModel
 from app.modules.workspaces.models import WorkspaceModel, WorkspaceRepositoryModel
 
@@ -104,12 +109,29 @@ class RepositoryService:
         ).all()
         return list(rows)
 
-    async def create_repository(self, body: CreateRepositoryRequest) -> RepositoryModel:
-        existing = await self.session.scalar(
-            select(RepositoryModel).where(RepositoryModel.alias == body.alias)
-        )
-        if existing is not None:
+    async def _assert_alias_available(
+        self, alias: str, *, exclude_id: uuid.UUID | None = None
+    ) -> None:
+        stmt = select(RepositoryModel).where(RepositoryModel.alias == alias)
+        if exclude_id is not None:
+            stmt = stmt.where(RepositoryModel.id != exclude_id)
+        if await self.session.scalar(stmt) is not None:
             raise ConflictError("仓库别名已存在", code="REPOSITORY_ALIAS_TAKEN")
+
+    async def present(self, row: RepositoryModel) -> RepositoryResponse:
+        return (await self.present_many([row]))[0]
+
+    async def present_many(self, rows: list[RepositoryModel]) -> list[RepositoryResponse]:
+        groups_map = await groups_by_repository(self.session, [row.id for row in rows])
+        return [
+            RepositoryResponse.model_validate(row, from_attributes=True).model_copy(
+                update={"groups": groups_map.get(row.id, [])}
+            )
+            for row in rows
+        ]
+
+    async def create_repository(self, body: CreateRepositoryRequest) -> RepositoryModel:
+        await self._assert_alias_available(body.alias)
         row = RepositoryModel(
             alias=body.alias,
             remote_url=normalize_remote_url(body.remote_url),
@@ -128,16 +150,9 @@ class RepositoryService:
     ) -> RepositoryModel:
         row = await self.get_repository(repository_id)
         if body.alias is not None and body.alias != row.alias:
-            existing = await self.session.scalar(
-                select(RepositoryModel).where(
-                    RepositoryModel.alias == body.alias,
-                    RepositoryModel.id != row.id,
-                )
-            )
-            if existing is not None:
-                raise ConflictError("仓库别名已存在", code="REPOSITORY_ALIAS_TAKEN")
+            await self._assert_alias_available(body.alias, exclude_id=row.id)
             row.alias = body.alias
-        if body.remote_url is not None:
+        if "remote_url" in body.model_fields_set:
             row.remote_url = normalize_remote_url(body.remote_url)
         if body.subpath is not None:
             row.subpath = normalize_subpath(body.subpath)

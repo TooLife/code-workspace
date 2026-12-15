@@ -50,7 +50,8 @@ async function hasRef(source: string, ref: string): Promise<boolean> {
 }
 async function resolveBase(source: string, preferred: string): Promise<string> {
   const remoteFrom =
-    (await runGit(source, ["remote"])).split("\n").includes("origin") && fromBranchName(preferred);
+    (await runGit(source, ["remote"])).split(/\r?\n/).includes("origin") &&
+    fromBranchName(preferred);
   if (remoteFrom) {
     try {
       return await fetchOriginBranchCommit(source, preferred);
@@ -206,7 +207,7 @@ export async function createWorkspace(
   for (const { repo, source, common, main, branch } of prepared) {
     const dest = path.join(directory, repo.alias),
       preferred = repo.fromBranch || DEFAULT_BASE;
-    if ((await runGit(main, ["remote"])).split("\n").includes("origin")) {
+    if ((await runGit(main, ["remote"])).split(/\r?\n/).includes("origin")) {
       onLog(`刷新远端：${repo.alias}`);
       if ((await tryGit(main, ["fetch", "origin", "--prune"])) === undefined)
         onLog(`远端刷新失败，继续使用本地引用：${repo.alias}`);

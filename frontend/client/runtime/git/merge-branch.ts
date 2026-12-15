@@ -100,7 +100,7 @@ async function remotePersonal(cwd: string, source: string) {
 }
 
 async function fetchTarget(cwd: string, target: MergeTarget) {
-  const remotes = (await git(cwd, ["remote"])).split("\n");
+  const remotes = (await git(cwd, ["remote"])).split(/\r?\n/);
   if (!remotes.includes("origin")) throw new Error("仓库未配置 origin，无法合入远端 " + target);
   try {
     return await fetchRemoteBranch(cwd, target);
@@ -130,7 +130,7 @@ async function mergeIntoTarget(
     const listed = await git(temp, ["diff", "--name-only", "--diff-filter=U"]).catch(() => "");
     await git(temp, ["merge", "--abort"]).catch(() => {});
     const files = listed
-      .split("\n")
+      .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
     if (files.length) return { conflict: files };

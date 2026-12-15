@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { tryGit } from "../git/commands.ts";
+import { fetchOriginBranchCommit } from "../git/commits.ts";
 import type {
   MissingRepo,
   RepoCatalogEntry,
@@ -8,6 +9,10 @@ import type {
   SearchableRepo,
   WorkspaceRepoMount,
 } from "./types.ts";
+
+const ORIGIN_REFRESH_TTL_MS = 30_000;
+const ORIGIN_REFRESH_TIMEOUT_MS = 15_000;
+const originRefreshTimestamps = new Map<string, number>();
 
 export const CODE_SEARCH_IGNORE_DIRS = new Set([
   ".git",
@@ -117,11 +122,15 @@ export function validateGitRef(ref: string): string {
 }
 
 export function isPathInside(rootDir: string, targetPath: string): boolean {
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(targetPath);
+  const resolvedRoot =
+    process.platform === "win32" ? path.resolve(rootDir).toLowerCase() : path.resolve(rootDir);
+  const resolvedTarget =
+    process.platform === "win32"
+      ? path.resolve(targetPath).toLowerCase()
+      : path.resolve(targetPath);
   if (resolvedTarget === resolvedRoot) return true;
   const rel = path.relative(resolvedRoot, resolvedTarget);
-  return Boolean(rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+  return Boolean(rel && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }
 
 export function resolveSafeRepoFile(
@@ -241,6 +250,8 @@ export async function locateSearchableRepos(input: {
   repositoryPaths: Record<string, string>;
   localRoot?: string;
   workspaceMounts?: WorkspaceRepoMount[];
+  refreshOrigin?: boolean;
+  refreshRepoIds?: string[];
 }): Promise<{ readyRepos: SearchableRepo[]; missingRepos: MissingRepo[] }> {
   const mountByRepoId = new Map<string, WorkspaceRepoMount>();
   for (const mount of input.workspaceMounts ?? []) {
@@ -248,6 +259,9 @@ export async function locateSearchableRepos(input: {
       mountByRepoId.set(mount.repositoryId, mount);
     }
   }
+  const refreshIdSet = new Set(
+    (input.refreshRepoIds ?? []).map((id) => String(id || "").trim()).filter(Boolean),
+  );
 
   const readyRepos: SearchableRepo[] = [];
   const missingRepos: MissingRepo[] = [];
@@ -292,19 +306,65 @@ export async function locateSearchableRepos(input: {
       }
     }
 
+    const compareBranch = (repo.commitCompareBranch || "production").trim() || "production";
+    const source: "workspace" | "repository" = wsDir ? "workspace" : "repository";
     const inside = await tryGit(rootPath, ["rev-parse", "--is-inside-work-tree"]).catch(
       () => undefined,
     );
     const isGitRepo = inside?.trim() === "true";
     let branch = wsMount?.branch || "";
     let headSha = "";
+    let defaultRef = "";
+    let isShallow = false;
+
     if (isGitRepo) {
-      const [branchOut, shaOut] = await Promise.all([
+      const [branchOut, shaOut, shallowOut] = await Promise.all([
         tryGit(rootPath, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => undefined),
         tryGit(rootPath, ["rev-parse", "--short=7", "HEAD"]).catch(() => undefined),
+        tryGit(rootPath, ["rev-parse", "--is-shallow-repository"]).catch(() => undefined),
       ]);
       if (branchOut?.trim()) branch = branchOut.trim();
       if (shaOut?.trim()) headSha = shaOut.trim();
+      isShallow = shallowOut?.trim() === "true";
+
+      // Source repositories are shared bare-like bases for worktrees: their working tree HEAD
+      // often lags behind `origin/<compareBranch>` or sits on another branch. Prefer reading
+      // `origin/<compareBranch>` directly via Git plumbing (zero mutation to working tree),
+      // while workspace mounts always read the active working tree.
+      if (source === "repository") {
+        const shouldRefresh = Boolean(input.refreshOrigin || refreshIdSet.has(repo.id));
+        if (shouldRefresh) {
+          const remotesOut = await tryGit(rootPath, ["remote"]).catch(() => undefined);
+          const hasOrigin = Boolean(remotesOut?.split(/\r?\n/).includes("origin"));
+          if (hasOrigin) {
+            const cacheKey = `${rootPath}::${compareBranch}`;
+            const lastAt = originRefreshTimestamps.get(cacheKey) ?? 0;
+            if (Date.now() - lastAt >= ORIGIN_REFRESH_TTL_MS) {
+              originRefreshTimestamps.set(cacheKey, Date.now());
+              await fetchOriginBranchCommit(
+                rootPath,
+                compareBranch,
+                ORIGIN_REFRESH_TIMEOUT_MS,
+              ).catch(() => undefined);
+            }
+          }
+        }
+        const remoteRef = compareBranch.startsWith("origin/")
+          ? compareBranch
+          : `origin/${compareBranch}`;
+        const remoteSha = await tryGit(rootPath, [
+          "rev-parse",
+          "--verify",
+          "--short=7",
+          "--end-of-options",
+          `${remoteRef}^{commit}`,
+        ]).catch(() => undefined);
+        if (remoteSha?.trim()) {
+          defaultRef = remoteRef;
+          branch = remoteRef;
+          headSha = remoteSha.trim();
+        }
+      }
     }
 
     readyRepos.push({
@@ -312,10 +372,12 @@ export async function locateSearchableRepos(input: {
       alias: repo.alias,
       rootPath,
       subpath,
-      source: wsDir ? "workspace" : "repository",
+      source,
       branch,
       headSha,
-      compareBranch: (repo.commitCompareBranch || "production").trim() || "production",
+      compareBranch,
+      ...(defaultRef ? { defaultRef } : {}),
+      ...(isShallow ? { isShallow: true } : {}),
       isGitRepo,
       profile,
     });

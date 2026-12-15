@@ -10,27 +10,15 @@ import {
 import { effectiveWorkspaceKind, useLocalMounts } from "../../api/local.ts";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Empty, Icon } from "../../components/Ui.tsx";
+import { AppShell } from "../../components/AppShell.tsx";
+import { Empty, ErrorState, formatShortStamp, Icon, Search } from "../../components/Ui.tsx";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { ArchiveReleaseDialog } from "./ArchiveReleaseDialog.tsx";
 import { releaseDisplayName } from "./release-calendar.ts";
 import { ReleaseDateField } from "./ReleaseDateField.tsx";
 import { ArchiveWorkspaceButton } from "../workbench/ArchiveWorkspaceButton.tsx";
-import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
 
 type View = "versions" | "requirements" | "workspaces";
-
-function formatArchiveTime(value?: string | null) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
 
 export function ArchiveCenterPage() {
   const releases = useReleases(100, true);
@@ -122,7 +110,7 @@ export function ArchiveCenterPage() {
   );
 
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter archive-center">
         <div className="workspace-breadcrumb">
           <Link to="/versions">版本</Link>
@@ -132,26 +120,23 @@ export function ArchiveCenterPage() {
         <header className="agent-page-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">归档中心</h1>
-            <span className="agent-count-pill">
-              {archivedReleases.length +
-                requirementRows.length +
-                (archivedWorkspaces.data?.items.length ?? 0)}
-            </span>
+          </div>
+          <div className="agent-page-actions">
+            <Search
+              ariaLabel="搜索归档"
+              value={search}
+              placeholder={
+                view === "requirements"
+                  ? "搜索需求编号、标题、Workspace 或仓库"
+                  : view === "workspaces"
+                    ? "搜索 Workspace 名称或说明"
+                    : "搜索版本号或说明"
+              }
+              onChange={setSearch}
+            />
           </div>
         </header>
         <div className="archive-filters">
-          <input
-            aria-label="搜索归档"
-            placeholder={
-              view === "requirements"
-                ? "搜索需求编号、标题、Workspace 或仓库"
-                : view === "workspaces"
-                  ? "搜索 Workspace 名称或说明"
-                  : "搜索版本号或说明"
-            }
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
           {view === "requirements" ? (
             <>
               <select
@@ -214,6 +199,12 @@ export function ArchiveCenterPage() {
         {view === "versions" ? (
           releases.isLoading ? (
             <div className="skeleton detail" />
+          ) : releases.isError ? (
+            <ErrorState
+              title="归档版本加载失败"
+              error={releases.error}
+              onRetry={() => void releases.refetch()}
+            />
           ) : (
             <div className="archive-version-list">
               {visibleReleases.length ? (
@@ -234,9 +225,7 @@ export function ArchiveCenterPage() {
                         <Link to={"/versions/" + release.id}>
                           <span className="archive-label">已归档</span>
                           <h2>{releaseDisplayName(release, numberingEnabled)}</h2>
-                          <p className={release.notes_md ? undefined : "is-empty"}>
-                            {release.notes_md || "未添加版本说明"}
-                          </p>
+                          {release.notes_md ? <p>{release.notes_md}</p> : null}
                           <div>
                             <span>发布 {release.release_date || "待定"}</span>
                             <span>
@@ -244,7 +233,7 @@ export function ArchiveCenterPage() {
                             </span>
                           </div>
                           {release.archived_at ? (
-                            <small>归档于 {formatArchiveTime(release.archived_at)}</small>
+                            <small>归档于 {formatShortStamp(release.archived_at)}</small>
                           ) : null}
                         </Link>
                         <ArchiveReleaseDialog
@@ -288,12 +277,14 @@ export function ArchiveCenterPage() {
         {view === "requirements" ? (
           requirements.isLoading ? (
             <div className="skeleton detail" />
+          ) : requirements.isError ? (
+            <ErrorState
+              title="归档需求加载失败"
+              error={requirements.error}
+              onRetry={() => void requirements.refetch()}
+            />
           ) : (
             <>
-              <p className="archive-group-hint">
-                共 {visibleRequirements.length}{" "}
-                个需求，每个需求只属于一个版本，按所属版本的发布日期分组。
-              </p>
               {visibleRequirements.length ? (
                 requirementGroups.map((date) => {
                   const groupRows = visibleRequirements.filter(
@@ -368,6 +359,12 @@ export function ArchiveCenterPage() {
         {view === "workspaces" ? (
           archivedWorkspaces.isLoading ? (
             <div className="skeleton detail" />
+          ) : archivedWorkspaces.isError ? (
+            <ErrorState
+              title="归档 Workspace 加载失败"
+              error={archivedWorkspaces.error}
+              onRetry={() => void archivedWorkspaces.refetch()}
+            />
           ) : (
             <div className="archive-version-list archive-workspace-list">
               {visibleWorkspaces.length ? (
@@ -381,9 +378,7 @@ export function ArchiveCenterPage() {
                           <p className="workspace-card-slug">
                             <code>{workspaceSecondarySlug(workspace)}</code>
                           </p>
-                        ) : (
-                          <p className="is-empty">未添加说明</p>
-                        )}
+                        ) : null}
                         <div>
                           <span>
                             {effectiveWorkspaceKind(workspace, mounts.data?.items) === "virtual"
@@ -393,7 +388,7 @@ export function ArchiveCenterPage() {
                           <span>未关联需求</span>
                         </div>
                         {workspace.archived_at ? (
-                          <small>归档于 {formatArchiveTime(workspace.archived_at)}</small>
+                          <small>归档于 {formatShortStamp(workspace.archived_at)}</small>
                         ) : null}
                       </Link>
                       <ArchiveWorkspaceButton
@@ -414,6 +409,6 @@ export function ArchiveCenterPage() {
           )
         ) : null}
       </section>
-    </WorkbenchFrame>
+    </AppShell>
   );
 }

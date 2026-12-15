@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import release_service
 from app.core.exceptions import LocalExecutionRequired
-from app.modules.archive.guard import reject_archived_mutation
+from app.infra.db.session import get_db_session
 from app.modules.releases.push_plan import push_plan_settings, save_push_plan_settings
 from app.modules.releases.schemas import (
     PushPlanSettingsResponse,
@@ -15,10 +16,7 @@ from app.modules.releases.schemas import (
 )
 from app.modules.releases.service import ReleaseService
 
-router = APIRouter(
-    tags=["settings"],
-    dependencies=[Depends(reject_archived_mutation)],
-)
+router = APIRouter(tags=["settings"])
 
 
 @router.get("/settings/version-numbering", response_model=VersionNumberingResponse)
@@ -56,17 +54,17 @@ async def update_version_baseline(
 
 @router.get("/settings/push-plan", response_model=PushPlanSettingsResponse)
 async def read_push_plan_settings(
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> PushPlanSettingsResponse:
-    return await push_plan_settings(service.session)
+    return await push_plan_settings(session)
 
 
 @router.patch("/settings/push-plan", response_model=PushPlanSettingsResponse)
 async def update_push_plan_settings(
     body: UpdatePushPlanSettingsRequest,
-    service: ReleaseService = Depends(release_service),
+    session: AsyncSession = Depends(get_db_session),
 ) -> PushPlanSettingsResponse:
-    return await save_push_plan_settings(service.session, body)
+    return await save_push_plan_settings(session, body)
 
 
 @router.post("/dialogs/select-directory")

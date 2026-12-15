@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -21,6 +21,7 @@ from app.modules.workspaces.schemas import (
     CreateWorkspaceRequest,
     MountReceiptRequest,
     UpdateWorkspaceRequest,
+    WorkspaceRepositoryInput,
     WorkspaceResponse,
 )
 
@@ -32,25 +33,24 @@ class WorkspaceService:
     async def list_workspaces(
         self, page: int, page_size: int, *, include_archived: bool = False
     ) -> tuple[list[WorkspaceModel], int]:
-        archived_requirements = (
-            select(ReleaseRequirementModel.requirement_id)
-            .join(ReleaseModel, ReleaseModel.id == ReleaseRequirementModel.release_id)
-            .where(ReleaseModel.archived_at.is_not(None))
-        )
-        cancelled_requirements = select(RequirementModel.id).where(
-            RequirementModel.cancelled_at.is_not(None)
-        )
         statement = select(WorkspaceModel)
         if not include_archived:
+            archived_requirements = (
+                select(ReleaseRequirementModel.requirement_id)
+                .join(ReleaseModel, ReleaseModel.id == ReleaseRequirementModel.release_id)
+                .where(ReleaseModel.archived_at.is_not(None))
+            )
+            cancelled_requirements = select(RequirementModel.id).where(
+                RequirementModel.cancelled_at.is_not(None)
+            )
             statement = statement.where(
                 WorkspaceModel.archived_at.is_(None),
                 or_(
                     WorkspaceModel.requirement_id.is_(None),
-                    WorkspaceModel.requirement_id.not_in(archived_requirements),
-                ),
-                or_(
-                    WorkspaceModel.requirement_id.is_(None),
-                    WorkspaceModel.requirement_id.not_in(cancelled_requirements),
+                    and_(
+                        WorkspaceModel.requirement_id.not_in(archived_requirements),
+                        WorkspaceModel.requirement_id.not_in(cancelled_requirements),
+                    ),
                 ),
             )
         total = await self.session.scalar(select(func.count()).select_from(statement.subquery()))
@@ -74,32 +74,44 @@ class WorkspaceService:
             raise NotFoundError("Workspace 不存在")
         return row
 
+    async def _build_repositories(
+        self, items: list[WorkspaceRepositoryInput]
+    ) -> list[WorkspaceRepositoryModel]:
+        repo_ids = {item.repository_id for item in items}
+        if repo_ids:
+            existing_ids = set(
+                (
+                    await self.session.scalars(
+                        select(RepositoryModel.id).where(RepositoryModel.id.in_(repo_ids))
+                    )
+                ).all()
+            )
+            if existing_ids != repo_ids:
+                raise NotFoundError("仓库不存在")
+        return [
+            WorkspaceRepositoryModel(
+                repository_id=item.repository_id,
+                branch=item.branch,
+                from_ref=item.from_ref,
+                mode=item.mode,
+                subpath=normalize_subpath(item.subpath, "子目录无效"),
+                sort_order=index,
+            )
+            for index, item in enumerate(items)
+        ]
+
     async def create_workspace(self, body: CreateWorkspaceRequest) -> WorkspaceModel:
         if body.requirement_id is not None:
-            requirement = await self.session.get(RequirementModel, body.requirement_id)
-            if requirement is None:
+            if await self.session.get(RequirementModel, body.requirement_id) is None:
                 raise NotFoundError("需求不存在")
-        for item in body.repositories:
-            repository = await self.session.get(RepositoryModel, item.repository_id)
-            if repository is None:
-                raise NotFoundError("仓库不存在")
+        repositories = await self._build_repositories(body.repositories)
         row = WorkspaceModel(
             slug=body.slug,
             description=body.description,
             kind=body.kind,
             requirement_id=body.requirement_id,
+            repositories=repositories,
         )
-        for index, item in enumerate(body.repositories):
-            row.repositories.append(
-                WorkspaceRepositoryModel(
-                    repository_id=item.repository_id,
-                    branch=item.branch,
-                    from_ref=item.from_ref,
-                    mode=item.mode,
-                    subpath=normalize_subpath(item.subpath, "子目录无效"),
-                    sort_order=index,
-                )
-            )
         self.session.add(row)
         await self.session.commit()
         await self.session.refresh(row, attribute_names=["repositories"])
@@ -116,31 +128,18 @@ class WorkspaceService:
         if body.description is not None:
             row.description = body.description
             changed = True
-        if body.requirement_id is not None:
-            if row.archived_at is not None:
-                raise ConflictError("已归档 Workspace 不能关联需求")
-            requirement = await self.session.get(RequirementModel, body.requirement_id)
-            if requirement is None:
-                raise NotFoundError("需求不存在")
+        if "requirement_id" in body.model_fields_set:
+            if body.requirement_id is not None:
+                if row.archived_at is not None:
+                    raise ConflictError("已归档 Workspace 不能关联需求")
+                if await self.session.get(RequirementModel, body.requirement_id) is None:
+                    raise NotFoundError("需求不存在")
             row.requirement_id = body.requirement_id
             changed = True
         if body.repositories is not None:
-            for item in body.repositories:
-                repository = await self.session.get(RepositoryModel, item.repository_id)
-                if repository is None:
-                    raise NotFoundError("仓库不存在")
+            repositories = await self._build_repositories(body.repositories)
             row.repositories.clear()
-            for index, item in enumerate(body.repositories):
-                row.repositories.append(
-                    WorkspaceRepositoryModel(
-                        repository_id=item.repository_id,
-                        branch=item.branch,
-                        from_ref=item.from_ref,
-                        mode=item.mode,
-                        subpath=normalize_subpath(item.subpath, "子目录无效"),
-                        sort_order=index,
-                    )
-                )
+            row.repositories.extend(repositories)
             changed = True
         if changed:
             row.updated_at = utcnow()
@@ -151,17 +150,26 @@ class WorkspaceService:
     async def latest_mount_states(self, workspace_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
         if not workspace_ids:
             return {}
+        ranked = (
+            select(
+                MountReceiptModel.workspace_id.label("workspace_id"),
+                MountReceiptModel.state.label("state"),
+                func.row_number()
+                .over(
+                    partition_by=MountReceiptModel.workspace_id,
+                    order_by=(MountReceiptModel.created_at.desc(), MountReceiptModel.id.desc()),
+                )
+                .label("rn"),
+            )
+            .where(MountReceiptModel.workspace_id.in_(workspace_ids))
+            .subquery()
+        )
         rows = (
             await self.session.execute(
-                select(MountReceiptModel.workspace_id, MountReceiptModel.state)
-                .where(MountReceiptModel.workspace_id.in_(workspace_ids))
-                .order_by(MountReceiptModel.created_at.desc())
+                select(ranked.c.workspace_id, ranked.c.state).where(ranked.c.rn == 1)
             )
         ).all()
-        states: dict[uuid.UUID, str] = {}
-        for workspace_id, state in rows:
-            states.setdefault(workspace_id, state)
-        return states
+        return {workspace_id: state for workspace_id, state in rows}
 
     async def present(self, row: WorkspaceModel) -> WorkspaceResponse:
         return (await self.present_many([row]))[0]
@@ -171,31 +179,27 @@ class WorkspaceService:
         items: list[WorkspaceResponse] = []
         for row in rows:
             response = WorkspaceResponse.model_validate(row, from_attributes=True)
-            state = states.get(row.id)
-            if state:
+            if state := states.get(row.id):
                 response.local_state = state
             items.append(response)
         return items
 
-    async def archive_workspace(self, workspace_id: uuid.UUID) -> WorkspaceModel:
+    async def _set_archived(self, workspace_id: uuid.UUID, *, archived: bool) -> WorkspaceModel:
         row = await self.get_workspace(workspace_id)
         if row.requirement_id is not None:
             raise ConflictError("已关联需求的 Workspace 随需求归档，请恢复对应版本或需求")
-        row.archived_at = utcnow()
-        row.updated_at = utcnow()
+        now = utcnow()
+        row.archived_at = now if archived else None
+        row.updated_at = now
         await self.session.commit()
         await self.session.refresh(row)
         return row
 
+    async def archive_workspace(self, workspace_id: uuid.UUID) -> WorkspaceModel:
+        return await self._set_archived(workspace_id, archived=True)
+
     async def restore_workspace(self, workspace_id: uuid.UUID) -> WorkspaceModel:
-        row = await self.get_workspace(workspace_id)
-        if row.requirement_id is not None:
-            raise ConflictError("已关联需求的 Workspace 随需求归档，请恢复对应版本或需求")
-        row.archived_at = None
-        row.updated_at = utcnow()
-        await self.session.commit()
-        await self.session.refresh(row)
-        return row
+        return await self._set_archived(workspace_id, archived=False)
 
     async def delete_workspace(self, workspace_id: uuid.UUID) -> None:
         row = await self.get_workspace(workspace_id)

@@ -45,7 +45,7 @@ class PaginatedRepositoriesResponse(BaseModel):
 class RepositoryGroupMemberInput(BaseModel):
     repository_id: uuid.UUID
     is_primary: bool = True
-    sort_order: int = 0
+    sort_order: int | None = None
 
 
 class RepositoryGroupMemberResponse(BaseModel):

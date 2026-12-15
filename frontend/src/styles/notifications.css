@@ -80,7 +80,7 @@
   border: 0;
   background: transparent;
   box-shadow: none;
-  color: var(--color-blue-9);
+  color: var(--color-ink-subtle);
   font-size: 20px;
 }
 .app-toast .app-toast-close:focus-visible {

@@ -1,4 +1,4 @@
-import { Check, Copy, GitMerge, ZoomIn, ZoomOut } from "lucide-react";
+import { Check, Copy, GitMerge, Info, ZoomIn, ZoomOut } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { AgentXRayEvent, AgentXRayRunSummary, AgentXRaySource } from "../../../api/xray.ts";
 import { shortSourceFile, XRaySourceBadge } from "./XRayJsonTree.tsx";
@@ -13,6 +13,9 @@ export type FlowNodeVariant =
   | "guardrail"
   | "ledger"
   | "action"
+  | "checkpoint"
+  | "reflection"
+  | "memory"
   | "end";
 
 export type FlowNode = {
@@ -57,6 +60,18 @@ export type FlowGraph = {
   edges: FlowEdge[];
   waveBoxes: FlowWaveBox[];
 };
+
+function readToolName(data?: Record<string, unknown>): string {
+  if (!data) return "";
+  if (typeof data.toolName === "string" && data.toolName) return data.toolName;
+  if (typeof data.name === "string" && data.name) return data.name;
+  return "";
+}
+
+function isToolFailed(data?: Record<string, unknown>): boolean {
+  if (!data) return false;
+  return data.ok === false || data.rejected === true || Boolean(data.error);
+}
 
 function clip(text: string, max: number): string {
   const clean = text.replace(/\s+/g, " ").trim();
@@ -167,7 +182,7 @@ function deriveStages(
     kind: "single",
     variant: "start",
     title: "开始运行",
-    subtitle: clip(run?.userPrompt || String(runStart?.data.userPrompt || events[0].title), 34),
+    subtitle: clip(run?.userPrompt || String(runStart?.data.userPrompt || events[0].title), 24),
     badge: run?.model || String(runStart?.data.model || ""),
     seq: runStart?.seq ?? events[0].seq,
     source: runStart?.source ?? events[0].source,
@@ -182,7 +197,6 @@ function deriveStages(
   let idx = 0;
   let lastRoundTailStageIdx: number | null = null;
   let lastRoundHadTools = false;
-  let lastRoundNumber: number | null = null;
 
   while (idx < bodyEvents.length) {
     const ev = bodyEvents[idx];
@@ -238,6 +252,67 @@ function deriveStages(
         title: clip(ev.title, 32),
         subtitle: String(ev.data.intent || ev.data.phase || ev.agentId),
         badge: ev.durationMs ? `${ev.durationMs}ms` : ev.agentId,
+        seq: ev.seq,
+        source: ev.source,
+      });
+      idx += 1;
+      continue;
+    }
+
+    if (ev.kind === "graph_checkpoint") {
+      const nodeLabel = String(ev.data.nodeLabel || ev.data.nodeId || "node");
+      const nextNode = String(ev.data.nextNode || "");
+      const edgeLabel = typeof ev.data.edgeLabel === "string" ? ev.data.edgeLabel : "";
+      const cpStatus = String(ev.data.status || "running");
+      const stepNum = ev.data.step !== undefined ? `CP#${String(ev.data.step)}` : "CP";
+      stages.push({
+        kind: "single",
+        variant: "checkpoint",
+        title: clip(`StateGraph · ${nodeLabel}`, 34),
+        subtitle: clip(
+          edgeLabel ? `${edgeLabel} → ${nextNode}` : `转移 → ${nextNode || "__end__"}`,
+          36,
+        ),
+        badge: cpStatus === "interrupted" ? "HITL暂停" : stepNum,
+        seq: ev.seq,
+        source: ev.source,
+      });
+      idx += 1;
+      continue;
+    }
+
+    if (ev.kind === "reflection_eval") {
+      const verdict = String(ev.data.verdict || "pass");
+      const phase = String(ev.data.phase || "evaluate");
+      stages.push({
+        kind: "single",
+        variant: "reflection",
+        title: phase === "post_revision" ? "Critic 反思修订复验" : "Critic 证据评估",
+        subtitle: clip(ev.title, 36),
+        badge: verdict === "pass" ? "PASS" : verdict === "revise" ? "触发修订" : "WARN",
+        seq: ev.seq,
+        source: ev.source,
+      });
+      idx += 1;
+      continue;
+    }
+
+    if (ev.kind === "memory_event") {
+      const phase = String(ev.data.phase || "memory");
+      const phaseLabels: Record<string, string> = {
+        recall: "长期记忆召回",
+        save: "沉淀长期记忆",
+        history_search: "SQL 历史检索",
+        compaction: "上下文压缩",
+        model_routing: "多模型路由",
+        extract: "压缩提炼记忆",
+      };
+      stages.push({
+        kind: "single",
+        variant: "memory",
+        title: phaseLabels[phase] || "记忆/路由事件",
+        subtitle: clip(ev.title, 36),
+        badge: phase,
         seq: ev.seq,
         source: ev.source,
       });
@@ -310,7 +385,7 @@ function deriveStages(
           variant: "decision",
           title: `调用 ${toolEvs.length} 个工具?`,
           subtitle: toolEvs
-            .map((t) => String(t.data.toolName || "tool"))
+            .map((t) => readToolName(t.data) || "tool")
             .slice(0, 3)
             .join(", "),
           seq: respEv?.seq ?? toolEvs[0].seq,
@@ -327,16 +402,15 @@ function deriveStages(
           stages.push({
             kind: "tools",
             items: chunk.map((toolEv) => ({
-              title: String(toolEv.data.toolName || toolEv.title),
+              title: readToolName(toolEv.data) || toolEv.title,
               subtitle: clip(String(toolEv.data.summary || toolEv.data.error || toolEv.title), 26),
-              badge:
-                toolEv.data.truncated === true
+              badge: isToolFailed(toolEv.data)
+                ? "失败"
+                : toolEv.data.truncated === true
                   ? "P-01截断"
-                  : toolEv.data.ok === false
-                    ? "失败"
-                    : toolEv.durationMs !== undefined
-                      ? `${toolEv.durationMs}ms`
-                      : undefined,
+                  : toolEv.durationMs !== undefined
+                    ? `${toolEv.durationMs}ms`
+                    : undefined,
               seq: toolEv.seq,
               source: toolEv.source,
             })),
@@ -346,7 +420,7 @@ function deriveStages(
 
         // If analyze_repos was called in this round, fan-out the matching Wave here
         const hasAnalyzeRepos = toolEvs.some(
-          (t) => t.data.toolName === "analyze_repos" && t.data.ok !== false,
+          (t) => readToolName(t.data) === "analyze_repos" && !isToolFailed(t.data),
         );
         if (hasAnalyzeRepos) {
           const nextWave = sortedWaveNums[waveCursor];
@@ -363,7 +437,6 @@ function deriveStages(
 
         lastRoundTailStageIdx = stages.length - 1;
         lastRoundHadTools = true;
-        lastRoundNumber = roundNum;
       } else {
         if (!reqEv && !respEv && guardEvs.length > 0) {
           for (const g of guardEvs) {
@@ -380,7 +453,6 @@ function deriveStages(
         }
         lastRoundTailStageIdx = stages.length - 1;
         lastRoundHadTools = false;
-        lastRoundNumber = roundNum;
       }
       continue;
     }
@@ -430,9 +502,13 @@ function deriveStages(
         kind: "tools",
         items: [
           {
-            title: String(ev.data.toolName || ev.title),
-            subtitle: clip(String(ev.data.summary || ev.title), 26),
-            badge: ev.durationMs ? `${ev.durationMs}ms` : undefined,
+            title: readToolName(ev.data) || ev.title,
+            subtitle: clip(String(ev.data.summary || ev.data.error || ev.title), 26),
+            badge: isToolFailed(ev.data)
+              ? "失败"
+              : ev.durationMs
+                ? `${ev.durationMs}ms`
+                : undefined,
             seq: ev.seq,
             source: ev.source,
           },
@@ -453,9 +529,6 @@ function deriveStages(
       });
     }
   }
-
-  // Suppress unused variable warning for lastRoundNumber
-  void lastRoundNumber;
 
   const endStatus = String(runEnd?.data.status || run?.status || "completed");
   const endDuration = runEnd?.durationMs ?? run?.durationMs ?? undefined;
@@ -882,6 +955,7 @@ export function XRayFlowchart({
   const [zoom, setZoom] = useState(1);
   const [selectedNodeId, setSelectedNodeId] = useState<string>("");
   const [copiedMermaid, setCopiedMermaid] = useState(false);
+  const [showLegend, setShowLegend] = useState(false);
 
   const graph = useMemo(() => buildFlowGraph(events, run), [events, run]);
   const mermaidSource = useMemo(() => buildMermaidFlowchart(events, run), [events, run]);
@@ -899,14 +973,24 @@ export function XRayFlowchart({
     >
       <div className="xray-flow-head">
         <div className="xray-card-head-left">
-          <GitMerge size={14} />
-          <strong>全链路执行流程图</strong>
-          <span className="xray-badge is-accent">{graph.nodes.length} 节点</span>
+          <GitMerge size={13} />
+          <strong>执行流程图</strong>
+          <span className="xray-badge">{graph.nodes.length} 节点</span>
           {graph.waveBoxes.length > 0 ? (
-            <span className="xray-badge is-ok">{graph.waveBoxes.length} 波并发 Sub-Agent</span>
+            <span className="xray-badge is-ok">{graph.waveBoxes.length} 波并发</span>
           ) : null}
         </div>
         <div className="xray-flow-actions">
+          <button
+            type="button"
+            className={"xray-mini-btn" + (showLegend ? " is-active" : "")}
+            aria-expanded={showLegend}
+            title="显示或隐藏节点图例"
+            onClick={() => setShowLegend((v) => !v)}
+          >
+            <Info size={11} />
+            <span>图例</span>
+          </button>
           <div className="xray-segmented" role="group" aria-label="缩放流程图">
             <button
               type="button"
@@ -928,7 +1012,9 @@ export function XRayFlowchart({
           </div>
           <button
             type="button"
-            className="xray-mini-btn is-primary"
+            className="xray-mini-btn"
+            aria-label="复制 Mermaid 源码"
+            title="复制 Mermaid 源码"
             onClick={() => {
               if (!navigator.clipboard?.writeText) return;
               void navigator.clipboard.writeText(mermaidSource).then(() => {
@@ -938,21 +1024,26 @@ export function XRayFlowchart({
             }}
           >
             {copiedMermaid ? <Check size={11} /> : <Copy size={11} />}
-            <span>{copiedMermaid ? "已复制 Mermaid" : "复制 Mermaid 源码"}</span>
+            <span>{copiedMermaid ? "已复制" : "Mermaid"}</span>
           </button>
         </div>
       </div>
 
-      <div className="xray-flow-legend">
-        <span className="xray-flow-legend-item is-start">起止</span>
-        <span className="xray-flow-legend-item is-context">上下文组装</span>
-        <span className="xray-flow-legend-item is-llm">LLM 推理</span>
-        <span className="xray-flow-legend-item is-tool">工具执行</span>
-        <span className="xray-flow-legend-item is-worker">Sub-Agent</span>
-        <span className="xray-flow-legend-item is-guardrail">护栏拦截</span>
-        <span className="xray-flow-legend-item is-ledger">证据账本</span>
-        <span className="xray-meta-inline">点击任意节点可定位到对应原始事件</span>
-      </div>
+      {showLegend ? (
+        <div className="xray-flow-legend">
+          <span className="xray-flow-legend-item is-start">起止</span>
+          <span className="xray-flow-legend-item is-context">上下文组装</span>
+          <span className="xray-flow-legend-item is-llm">LLM 推理</span>
+          <span className="xray-flow-legend-item is-tool">工具执行</span>
+          <span className="xray-flow-legend-item is-worker">Sub-Agent</span>
+          <span className="xray-flow-legend-item is-guardrail">护栏拦截</span>
+          <span className="xray-flow-legend-item is-ledger">证据账本</span>
+          <span className="xray-flow-legend-item is-checkpoint">StateGraph 检查点</span>
+          <span className="xray-flow-legend-item is-reflection">Critic 反思</span>
+          <span className="xray-flow-legend-item is-memory">记忆 / 路由</span>
+          <span className="xray-meta-inline">点击节点选中，双击直达原始事件</span>
+        </div>
+      ) : null}
 
       <div className="xray-flow-canvas">
         <svg
@@ -1061,13 +1152,25 @@ export function XRayFlowchart({
                 {isDecision ? (
                   <polygon points={diamondPoints} />
                 ) : (
-                  <rect
-                    x={node.x}
-                    y={node.y}
-                    width={node.w}
-                    height={node.h}
-                    rx={isTerminal ? node.h / 2 : 9}
-                  />
+                  <>
+                    <rect
+                      x={node.x}
+                      y={node.y}
+                      width={node.w}
+                      height={node.h}
+                      rx={isTerminal ? 12 : 8}
+                    />
+                    {!isTerminal ? (
+                      <rect
+                        className="xray-svg-node-accent"
+                        x={node.x + 1}
+                        y={node.y + 8}
+                        width={3}
+                        height={Math.max(12, node.h - 16)}
+                        rx={1.5}
+                      />
+                    ) : null}
+                  </>
                 )}
                 <text
                   x={cx}

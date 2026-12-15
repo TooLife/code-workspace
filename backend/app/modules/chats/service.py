@@ -2,35 +2,47 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.infra.db.base import utcnow
 from app.modules.chats.models import ChatActionCardModel, ChatMessageModel, ChatSessionModel
 from app.modules.chats.schemas import (
     ChatActionCardResponse,
     ChatMessageResponse,
+    ChatMessageSearchHit,
     ChatSessionDetailResponse,
     ChatSessionSummaryResponse,
     CreateChatMessageRequest,
     CreateChatSessionRequest,
     UpdateActionCardRequest,
-    UpdateChatMessageRequest,
     UpdateChatSessionRequest,
 )
+
+_TERMINAL_CARD_STATUSES = frozenset({"succeeded", "cancelled"})
 
 
 def _loads(raw: str, fallback: Any) -> Any:
     if not raw:
         return fallback
     try:
-        return json.loads(raw)
+        parsed = json.loads(raw)
     except ValueError:
         return fallback
+    return parsed if isinstance(parsed, type(fallback)) else fallback
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def present_action_card(row: ChatActionCardModel) -> ChatActionCardResponse:
@@ -73,6 +85,9 @@ def present_session_summary(row: ChatSessionModel) -> ChatSessionSummaryResponse
         title=row.title,
         pinned=row.pinned,
         last_message_at=row.last_message_at,
+        summary_md=row.summary_md or "",
+        summary_upto_seq=int(row.summary_upto_seq or 0),
+        compacted_at=row.compacted_at,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -84,6 +99,9 @@ def present_session_detail(row: ChatSessionModel) -> ChatSessionDetailResponse:
         title=row.title,
         pinned=row.pinned,
         last_message_at=row.last_message_at,
+        summary_md=row.summary_md or "",
+        summary_upto_seq=int(row.summary_upto_seq or 0),
+        compacted_at=row.compacted_at,
         created_at=row.created_at,
         updated_at=row.updated_at,
         messages=[present_message(message) for message in row.messages],
@@ -101,19 +119,75 @@ class ChatService:
         count_stmt = select(func.count(ChatSessionModel.id))
         keyword = (query or "").strip()
         if keyword:
-            pattern = f"%{keyword.lower()}%"
-            cond = func.lower(ChatSessionModel.title).like(pattern)
+            pattern = f"%{_escape_like(keyword.lower())}%"
+            cond = func.lower(ChatSessionModel.title).like(pattern, escape="\\")
             stmt = stmt.where(cond)
             count_stmt = count_stmt.where(cond)
         order_time = func.coalesce(ChatSessionModel.last_message_at, ChatSessionModel.created_at)
         stmt = (
-            stmt.order_by(desc(ChatSessionModel.pinned), desc(order_time))
+            stmt.order_by(
+                desc(ChatSessionModel.pinned), desc(order_time), desc(ChatSessionModel.id)
+            )
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
         rows = list((await self.session.execute(stmt)).scalars().all())
         total = int((await self.session.execute(count_stmt)).scalar_one())
         return rows, total
+
+    async def search_messages(
+        self,
+        query: str,
+        session_id: uuid.UUID | None = None,
+        limit: int = 12,
+    ) -> tuple[list[ChatMessageSearchHit], int]:
+        keyword = (query or "").strip()
+        if not keyword:
+            return [], 0
+        pattern = f"%{_escape_like(keyword.lower())}%"
+        cond = func.lower(ChatMessageModel.content_md).like(pattern, escape="\\")
+        base_filter = [cond]
+        if session_id is not None:
+            base_filter.append(ChatMessageModel.session_id == session_id)
+
+        count_stmt = select(func.count(ChatMessageModel.id)).where(*base_filter)
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+        if total == 0:
+            return [], 0
+
+        stmt = (
+            select(ChatMessageModel, ChatSessionModel.title)
+            .join(ChatSessionModel, ChatMessageModel.session_id == ChatSessionModel.id)
+            .where(*base_filter)
+            .order_by(desc(ChatMessageModel.created_at), desc(ChatMessageModel.seq))
+            .limit(max(1, min(50, limit)))
+        )
+        rows = (await self.session.execute(stmt)).all()
+        low_kw = keyword.lower()
+        hits: list[ChatMessageSearchHit] = []
+        for msg, session_title in rows:
+            content = (msg.content_md or "").strip()
+            pos = content.lower().find(low_kw)
+            if pos >= 0:
+                start = max(0, pos - 90)
+                end = min(len(content), pos + len(keyword) + 180)
+                prefix = "…" if start > 0 else ""
+                suffix = "…" if end < len(content) else ""
+                snippet = prefix + content[start:end].replace("\n", " ") + suffix
+            else:
+                snippet = content[:260].replace("\n", " ")
+            hits.append(
+                ChatMessageSearchHit(
+                    message_id=msg.id,
+                    session_id=msg.session_id,
+                    session_title=session_title or "新对话",
+                    seq=msg.seq,
+                    role=msg.role,
+                    snippet=snippet,
+                    created_at=msg.created_at,
+                )
+            )
+        return hits, total
 
     async def create_session(self, body: CreateChatSessionRequest) -> ChatSessionModel:
         row = ChatSessionModel(title=body.title.strip() or "新对话")
@@ -142,25 +216,51 @@ class ChatService:
         if row is None:
             raise NotFoundError("对话会话不存在", code="CHAT_SESSION_NOT_FOUND")
         if body.title is not None:
-            row.title = body.title.strip() or "新对话"
+            row.title = body.title.strip() or row.title
         if body.pinned is not None:
             row.pinned = body.pinned
+        if body.summary_md is not None:
+            cleaned_summary = body.summary_md.strip()
+            row.summary_md = cleaned_summary
+            if body.summary_upto_seq is not None:
+                row.summary_upto_seq = body.summary_upto_seq
+            elif not cleaned_summary:
+                row.summary_upto_seq = 0
+            row.compacted_at = utcnow() if cleaned_summary else None
+        elif body.summary_upto_seq is not None:
+            row.summary_upto_seq = body.summary_upto_seq
         row.updated_at = utcnow()
         await self.session.commit()
         await self.session.refresh(row)
         return row
 
     async def delete_session(self, session_id: uuid.UUID) -> None:
-        row = await self.session.get(ChatSessionModel, session_id)
-        if row is None:
+        exists = await self.session.scalar(
+            select(ChatSessionModel.id).where(ChatSessionModel.id == session_id)
+        )
+        if exists is None:
             raise NotFoundError("对话会话不存在", code="CHAT_SESSION_NOT_FOUND")
-        await self.session.delete(row)
+        await self.session.execute(
+            delete(ChatActionCardModel).where(ChatActionCardModel.session_id == session_id)
+        )
+        await self.session.execute(
+            delete(ChatMessageModel).where(ChatMessageModel.session_id == session_id)
+        )
+        await self.session.execute(
+            delete(ChatSessionModel).where(ChatSessionModel.id == session_id)
+        )
         await self.session.commit()
 
     async def add_message(
         self, session_id: uuid.UUID, body: CreateChatMessageRequest
     ) -> ChatMessageModel:
-        chat = await self.session.get(ChatSessionModel, session_id)
+        chat = (
+            await self.session.execute(
+                select(ChatSessionModel)
+                .where(ChatSessionModel.id == session_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
         if chat is None:
             raise NotFoundError("对话会话不存在", code="CHAT_SESSION_NOT_FOUND")
         max_seq = (
@@ -176,14 +276,15 @@ class ChatService:
             seq=int(max_seq) + 1,
             role=body.role,
             content_md=body.content_md,
-            mentions_json=json.dumps([item.model_dump() for item in body.mentions], ensure_ascii=False),
-            steps_json=json.dumps([item.model_dump() for item in body.steps], ensure_ascii=False),
+            mentions_json=_dumps([item.model_dump() for item in body.mentions]),
+            steps_json=_dumps([item.model_dump() for item in body.steps]),
             status=body.status,
             error_message=body.error_message,
         )
         self.session.add(message)
         await self.session.flush()
-        for card in body.action_cards:
+        for idx, card in enumerate(body.action_cards):
+            card_time = now + timedelta(microseconds=idx)
             self.session.add(
                 ChatActionCardModel(
                     session_id=session_id,
@@ -191,53 +292,16 @@ class ChatService:
                     intent=card.intent,
                     title=card.title,
                     status="pending",
-                    payload_json=json.dumps(card.payload, ensure_ascii=False),
-                    preview_json=json.dumps(card.preview, ensure_ascii=False),
+                    payload_json=_dumps(card.payload),
+                    preview_json=_dumps(card.preview),
                     result_json="{}",
                     error_message="",
+                    created_at=card_time,
+                    updated_at=card_time,
                 )
             )
         chat.last_message_at = now
         chat.updated_at = now
-        await self.session.commit()
-        return await self._load_message(message.id)
-
-    async def update_message(
-        self, session_id: uuid.UUID, message_id: uuid.UUID, body: UpdateChatMessageRequest
-    ) -> ChatMessageModel:
-        message = await self._load_message(message_id)
-        if message.session_id != session_id:
-            raise NotFoundError("对话消息不存在", code="CHAT_MESSAGE_NOT_FOUND")
-        if body.content_md is not None:
-            message.content_md = body.content_md
-        if body.steps is not None:
-            message.steps_json = json.dumps(
-                [item.model_dump() for item in body.steps], ensure_ascii=False
-            )
-        if body.status is not None:
-            message.status = body.status
-        if body.error_message is not None:
-            message.error_message = body.error_message
-        if body.action_cards is not None:
-            for card in body.action_cards:
-                self.session.add(
-                    ChatActionCardModel(
-                        session_id=session_id,
-                        message_id=message.id,
-                        intent=card.intent,
-                        title=card.title,
-                        status="pending",
-                        payload_json=json.dumps(card.payload, ensure_ascii=False),
-                        preview_json=json.dumps(card.preview, ensure_ascii=False),
-                        result_json="{}",
-                        error_message="",
-                    )
-                )
-        message.updated_at = utcnow()
-        chat = await self.session.get(ChatSessionModel, session_id)
-        if chat is not None:
-            chat.last_message_at = message.updated_at
-            chat.updated_at = message.updated_at
         await self.session.commit()
         return await self._load_message(message.id)
 
@@ -251,16 +315,25 @@ class ChatService:
         self, card_id: uuid.UUID, body: UpdateActionCardRequest
     ) -> ChatActionCardModel:
         card = await self.get_action_card(card_id)
+        if (
+            body.status is not None
+            and card.status in _TERMINAL_CARD_STATUSES
+            and body.status != card.status
+        ):
+            raise ConflictError(
+                "该动作卡片已结束，不能再变更状态",
+                code="ACTION_CARD_FINAL",
+            )
         if body.status is not None:
             card.status = body.status
         if body.title is not None:
             card.title = body.title.strip() or card.title
         if body.payload is not None:
-            card.payload_json = json.dumps(body.payload, ensure_ascii=False)
+            card.payload_json = _dumps(body.payload)
         if body.preview is not None:
-            card.preview_json = json.dumps(body.preview, ensure_ascii=False)
+            card.preview_json = _dumps(body.preview)
         if body.result is not None:
-            card.result_json = json.dumps(body.result, ensure_ascii=False)
+            card.result_json = _dumps(body.result)
         if body.error_message is not None:
             card.error_message = body.error_message
         card.updated_at = utcnow()

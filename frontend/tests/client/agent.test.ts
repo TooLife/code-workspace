@@ -5,9 +5,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createChatAgentTools } from "../../client/agent-tools.ts";
 import { buildClient } from "../../client/server.ts";
-import { writeState } from "../../client/state.ts";
+import { readState, writeState } from "../../client/state.ts";
 
 function startHttpServer(
   handler: (req: http.IncomingMessage, body: string, res: http.ServerResponse) => void,
@@ -1051,11 +1052,15 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
     assert.ok(metaBefore.system_prompt.tokens > 20);
     assert.equal(metaBefore.rules.count, 6);
     assert.ok(metaBefore.rules.tokens > 100);
-    assert.equal(metaBefore.skills.count, 5);
+    assert.equal(metaBefore.skills.count, 9);
     assert.ok(metaBefore.skills.index_tokens > 30);
-    assert.equal(metaBefore.tools.count, 24);
+    assert.equal(metaBefore.tools.count, 29);
     assert.ok(metaBefore.tools.items.some((item) => item.name === "get_workspace_git_status"));
     assert.ok(metaBefore.tools.items.some((item) => item.name === "propose_send_notification"));
+    assert.ok(metaBefore.tools.items.some((item) => item.name === "propose_upsert_mcp_server"));
+    assert.ok(metaBefore.tools.items.some((item) => item.name === "search_chat_history"));
+    assert.ok(metaBefore.tools.items.some((item) => item.name === "search_long_term_memory"));
+    assert.ok(metaBefore.tools.items.some((item) => item.name === "save_long_term_memory"));
     assert.ok(metaBefore.tools.tokens > 500);
     assert.equal(metaBefore.last_turn_usage, null);
 
@@ -2202,6 +2207,246 @@ test("propose_task_plan 创建需求后排期自动暂停拉取实时版本号�
     assert.match(capturedHistoryContent, /task_plan/);
     assert.match(capturedHistoryContent, /req-30/);
     assert.match(capturedHistoryContent, /V1\.9\.27/);
+  } finally {
+    await app.close();
+    await backend.close();
+    await llm.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("propose_upsert_mcp_server 生成脱敏预览并在确认后持久化到本机客户端", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-mcp-upsert-"));
+  const cards = new Map<string, Record<string, unknown>>();
+  const backend = await startHttpServer((req, body, res) => {
+    const match = req.url?.match(/^\/api\/chats\/actions\/([^?]+)/);
+    if (match && req.method === "GET") {
+      const card = cards.get(match[1]);
+      if (!card) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: "not found" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(card));
+      return;
+    }
+    if (match && req.method === "PATCH") {
+      const patch = JSON.parse(body || "{}") as Record<string, unknown>;
+      const updated = { ...(cards.get(match[1]) ?? {}), ...patch };
+      cards.set(match[1], updated);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(updated));
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ message: "not found" }));
+  });
+  const app = await buildClient({ home, apiOrigin: backend.origin });
+  try {
+    const tools = createChatAgentTools(backend.origin, () => readState(home), { home });
+    const proposeMcp = tools.find((item) => item.name === "propose_upsert_mcp_server");
+    assert.ok(proposeMcp, "应注册 propose_upsert_mcp_server 工具");
+
+    const proposed = await proposeMcp.execute({
+      id: "erp-mysql-staging",
+      command: "uvx",
+      args: ["--with", "mcp<2", "--from", "mysql-mcp-server", "mysql_mcp_server"],
+      env: {
+        MYSQL_HOST: "192.0.2.10",
+        MYSQL_PASSWORD: "super-secret-password",
+      },
+      enabled: false,
+    });
+    assert.ok(proposed.proposal);
+    assert.equal(proposed.proposal.intent, "upsert_mcp_server");
+    const maskedEnv = proposed.proposal.preview.masked_env as Record<string, string>;
+    assert.equal(maskedEnv.MYSQL_HOST, "192.0.2.10");
+    assert.equal(maskedEnv.MYSQL_PASSWORD, "••••••••");
+
+    cards.set("card-mcp-1", {
+      id: "card-mcp-1",
+      session_id: "sess-mcp",
+      message_id: "msg-mcp",
+      intent: proposed.proposal.intent,
+      title: proposed.proposal.title,
+      status: "pending",
+      payload: proposed.proposal.payload,
+      preview: proposed.proposal.preview,
+      result: {},
+      error_message: "",
+    });
+
+    const execRes = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-mcp-1/execute",
+      payload: {},
+    });
+    assert.equal(execRes.statusCode, 200);
+    const done = JSON.parse(execRes.body) as {
+      status: string;
+      result: { server?: { id: string; env?: Record<string, string> }; href?: string };
+    };
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.result.href, "/settings");
+    assert.equal(done.result.server?.id, "erp-mysql-staging");
+    assert.notEqual(done.result.server?.env?.MYSQL_PASSWORD, "super-secret-password");
+
+    const persisted = readState(home).mcpServers ?? [];
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0].id, "erp-mysql-staging");
+    assert.equal(persisted[0].env?.MYSQL_PASSWORD, "super-secret-password");
+  } finally {
+    await app.close();
+    await backend.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("前后端 ActionIntent 联合类型与后端 Pydantic Literal 保持 100% 一致", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const backendSchemas = fs.readFileSync(
+    path.join(root, "backend/app/modules/chats/schemas.py"),
+    "utf8",
+  );
+  const clientTypes = fs.readFileSync(
+    path.join(root, "frontend/client/runtime/ai/chat-agent.ts"),
+    "utf8",
+  );
+  const webTypes = fs.readFileSync(path.join(root, "frontend/src/api/chat.ts"), "utf8");
+
+  const extractQuoted = (block: string) =>
+    [...block.matchAll(/"([a-z0-9_]+)"/g)].map((match) => match[1]).sort();
+
+  const backendBlock = backendSchemas.match(/ActionIntent\s*=\s*Literal\[([\s\S]*?)\]/)?.[1] || "";
+  const clientBlock = clientTypes.match(/export type ChatActionIntent\s*=([\s\S]*?);/)?.[1] || "";
+  const webBlock = webTypes.match(/export type SingleActionIntent\s*=([\s\S]*?);/)?.[1] || "";
+
+  const backendIntents = extractQuoted(backendBlock);
+  const clientIntents = extractQuoted(clientBlock);
+  const webIntents = [...extractQuoted(webBlock), "task_plan"].sort();
+
+  assert.ok(backendIntents.length >= 18, "应解析出后端 ActionIntent 列表");
+  assert.deepEqual(
+    backendIntents,
+    clientIntents,
+    "后端 ActionIntent 必须与客户端 ChatActionIntent 完全一致",
+  );
+  assert.deepEqual(
+    webIntents,
+    clientIntents,
+    "前端 SingleActionIntent + task_plan 必须与客户端一致",
+  );
+});
+
+test("对话回存遇到后端 422 校验失败时，SSE 与透视台 run_end 均保留完整字段原因与原始响应体", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-422-xray-"));
+  const llm = await startHttpServer((_req, _body, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        choices: [
+          { message: { role: "assistant", content: "测试回复正文" }, finish_reason: "stop" },
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 20 },
+      }),
+    );
+  });
+  const backend = await startHttpServer((req, body, res) => {
+    if (req.url === "/api/chats/s-422" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "s-422", title: "校验失败测试", messages: [] }));
+      return;
+    }
+    if (req.url === "/api/chats/s-422/messages" && req.method === "POST") {
+      const parsed = JSON.parse(body || "{}") as { role?: string; status?: string };
+      if (parsed.role === "assistant" && parsed.status === "completed") {
+        res.writeHead(422, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            code: "VALIDATION_ERROR",
+            message: "请求参数无效",
+            details: [
+              {
+                loc: ["body", "action_cards", 0, "intent"],
+                msg: "Input should be 'call_mcp_tool'",
+                input: "unknown_intent",
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: parsed.role === "user" ? "m-user" : "m-err",
+          session_id: "s-422",
+          seq: parsed.role === "user" ? 1 : 2,
+          role: parsed.role,
+          content_md: "",
+          status: parsed.status || "completed",
+          action_cards: [],
+        }),
+      );
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ items: [], total: 0, page: 1, page_size: 20 }));
+  });
+  writeState(
+    {
+      ...readState(home),
+      ai: {
+        baseUrl: llm.origin,
+        apiKey: "test-key",
+        model: "glm-test",
+      },
+    },
+    home,
+  );
+  const app = await buildClient({ home, apiOrigin: backend.origin });
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const turnRes = await fetch(`${address}/local/agent/sessions/s-422/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "触发回存 422" }),
+    });
+    assert.equal(turnRes.status, 200);
+    const sse = await turnRes.text();
+    assert.match(sse, /body\.action_cards\.0\.intent/);
+    assert.match(sse, /unknown_intent/);
+
+    const runsRes = await app.inject({ method: "GET", url: "/local/agent/runs?sessionId=s-422" });
+    assert.equal(runsRes.statusCode, 200);
+    const runs = (
+      JSON.parse(runsRes.body) as {
+        items: Array<{ runId: string; status: string; error?: string }>;
+      }
+    ).items;
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].status, "failed");
+    assert.match(runs[0].error || "", /body\.action_cards\.0\.intent/);
+
+    const detailRes = await app.inject({
+      method: "GET",
+      url: `/local/agent/runs/${runs[0].runId}`,
+    });
+    assert.equal(detailRes.statusCode, 200);
+    const detail = JSON.parse(detailRes.body) as {
+      events: Array<{
+        kind: string;
+        data: {
+          errorDetail?: { stage?: string; httpStatus?: number; responseBody?: { code?: string } };
+        };
+      }>;
+    };
+    const endEvent = detail.events.find((ev) => ev.kind === "run_end");
+    assert.ok(endEvent, "应记录 run_end 事件");
+    assert.equal(endEvent.data.errorDetail?.stage, "persist_assistant_message");
+    assert.equal(endEvent.data.errorDetail?.httpStatus, 422);
+    assert.equal(endEvent.data.errorDetail?.responseBody?.code, "VALIDATION_ERROR");
   } finally {
     await app.close();
     await backend.close();

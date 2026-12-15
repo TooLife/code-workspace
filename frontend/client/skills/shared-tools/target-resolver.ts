@@ -161,11 +161,20 @@ export type ResolvedCodeSearchScope = {
   missingRequestedAliases: string[];
 };
 
-function mountFolderPath(directory: string, repositoryId: string, alias: string): string {
+function mountFolderPath(
+  directory: string,
+  repositoryId: string,
+  alias: string,
+  repositoryFolders?: Record<string, string>,
+): string {
+  const mapped = repositoryFolders?.[repositoryId];
+  if (mapped && fs.existsSync(path.join(directory, mapped))) {
+    return path.join(directory, mapped);
+  }
   if (directory && fs.existsSync(path.join(directory, repositoryId))) {
     return path.join(directory, repositoryId);
   }
-  return path.join(directory, alias);
+  return path.join(directory, mapped || alias);
 }
 
 function parseExplicitRepoParams(params?: Record<string, unknown>): string[] {
@@ -306,7 +315,12 @@ export async function resolveCodeSearchScope(
         if (!repo) continue;
         selectedIds.add(repo.id);
         if (localMount?.directory) {
-          const dir = mountFolderPath(localMount.directory, repo.id, repo.alias);
+          const dir = mountFolderPath(
+            localMount.directory,
+            repo.id,
+            repo.alias,
+            localMount.repositoryFolders,
+          );
           const mountKey = `${repo.id}:${dir}`;
           if (!seenMountKey.has(mountKey)) {
             seenMountKey.add(mountKey);

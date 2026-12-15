@@ -9,14 +9,12 @@ import {
 } from "../../api/hooks.ts";
 import {
   effectiveWorkspaceKind,
-  useCloneRepository,
   useDiscoveredWorkspaces,
   useLocalMounts,
   useLocalSettings,
   useMaterializeLog,
   useMaterializeWorkspace,
   useRecognizeWorkspace,
-  useRepositoryPath,
   useSelectDirectory,
 } from "../../api/local.ts";
 import type { Release, Repository, WorkspaceDefinition } from "../../api/types.ts";
@@ -24,10 +22,10 @@ import { ApiClientError } from "../../api/client.ts";
 import {
   ArrowRight,
   Calendar,
-  ChevronDown,
   FolderGit2,
   FolderOpen,
   LayoutGrid,
+  Link2,
   List,
   Sparkles,
 } from "lucide-react";
@@ -35,17 +33,17 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AppShell } from "../../components/AppShell.tsx";
-import { Empty, Icon, ModalPortal, Search } from "../../components/Ui.tsx";
+import { Empty, ErrorState, ModalPortal, Search } from "../../components/Ui.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { releaseDisplayName } from "../versions/release-calendar.ts";
 import {
+  WorkspaceEditorHeader,
+  WorkspaceFooterStatus,
   WorkspaceRepositoryPicker,
-  WorkspaceSelectionPreview,
+  WorkspaceSelectedReposTable,
   workspaceDefaultsFrom,
 } from "./WorkspaceEditorParts.tsx";
-
-export { WorkspaceSelectionPreview };
 
 export function archivedRequirementIds(releases: Release[] | undefined) {
   return new Set(
@@ -237,7 +235,7 @@ export function WorkbenchPage() {
   );
 
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter wb-page">
         <header className="agent-page-header">
           <div className="agent-page-title-group">
@@ -307,7 +305,6 @@ export function WorkbenchPage() {
             </div>
           </div>
         ) : null}
-        {workspaces.isError ? <div className="error-box">工作台加载失败</div> : null}
         {discoveredUnregistered.length > 0 ? (
           <div className="wb-discovered" role="region" aria-label="发现本机目录">
             <div className="wb-discovered-head">
@@ -320,7 +317,7 @@ export function WorkbenchPage() {
                   <div className="wb-discovered-info">
                     <div className="wb-discovered-title">
                       <strong>{item.slug}</strong>
-                      <span className="muted">{item.description || "未添加说明"}</span>
+                      {item.description ? <span className="muted">{item.description}</span> : null}
                     </div>
                     <code>{item.directory}</code>
                   </div>
@@ -338,10 +335,18 @@ export function WorkbenchPage() {
           </div>
         ) : null}
         {recognize.error instanceof ApiClientError ? (
-          <p role="alert">{recognize.error.message}</p>
+          <div className="error-box" role="alert">
+            {recognize.error.message}
+          </div>
         ) : null}
         {workspaces.isLoading ? (
           <div className="skeleton-grid" />
+        ) : workspaces.isError ? (
+          <ErrorState
+            title="工作台加载失败"
+            error={workspaces.error}
+            onRetry={() => void workspaces.refetch()}
+          />
         ) : !visible.length && !creatingWorkspace ? (
           <Empty
             title={search.trim() || filter !== "all" ? "没有匹配的 Workspace" : "还没有 Workspace"}
@@ -529,7 +534,7 @@ export function WorkbenchPage() {
           }}
         />
       ) : null}
-    </WorkbenchFrame>
+    </AppShell>
   );
 }
 
@@ -610,13 +615,15 @@ export function CreateWorkspaceForm({
   embedded?: boolean;
   requirementLocked?: boolean;
 }) {
+  const [batchBranch, setBatchBranch] = useState("");
   const linked = requirements.find((item) => item.id === requirementId);
-  const active = drafts.find((draft) => draft.repositoryId === activeId);
-  const repository = repositories.find((repo) => repo.id === activeId);
   const requirementItems = requirements.filter((item) =>
     `${item.key} ${item.title}`.toLowerCase().includes(requirementSearch.trim().toLowerCase()),
   );
-  const missingBranch = drafts.some((draft) => draft.mode === "worktree" && !draft.branch.trim());
+  const isDraftIncomplete = (draft: { mode: string; branch: string }) =>
+    draft.mode === "worktree" && !draft.branch.trim();
+  const missingCount = drafts.filter(isDraftIncomplete).length;
+  const missingBranch = missingCount > 0;
   function select(repo: Repository, checked: boolean) {
     if (!checked) {
       const next = drafts.filter((draft) => draft.repositoryId !== repo.id);
@@ -628,7 +635,7 @@ export function CreateWorkspaceForm({
       ...drafts,
       {
         repositoryId: repo.id,
-        branch: "",
+        branch: batchBranch.trim(),
         fromRef: repo.commit_compare_branch || "",
         mode: "worktree",
         subpath: repo.subpath || "",
@@ -638,11 +645,12 @@ export function CreateWorkspaceForm({
   }
   function selectMany(reposToAdd: Repository[]) {
     const existing = new Set(drafts.map((item) => item.repositoryId));
+    const fallbackBranch = batchBranch.trim();
     const additions: MountDraft[] = reposToAdd
       .filter((repo) => !existing.has(repo.id))
       .map((repo) => ({
         repositoryId: repo.id,
-        branch: "",
+        branch: fallbackBranch,
         fromRef: repo.commit_compare_branch || "",
         mode: "worktree",
         subpath: repo.subpath || "",
@@ -651,43 +659,81 @@ export function CreateWorkspaceForm({
     onDrafts([...drafts, ...additions]);
     onActive(additions[0].repositoryId);
   }
+  function deselectMany(idsToRemove: string[]) {
+    const removing = new Set(idsToRemove);
+    const next = drafts.filter((draft) => !removing.has(draft.repositoryId));
+    onDrafts(next);
+    if (removing.has(activeId)) onActive(next[0]?.repositoryId || "");
+  }
+  function clearAll() {
+    onDrafts([]);
+    onActive("");
+  }
   function remove(id: string) {
     const next = drafts.filter((draft) => draft.repositoryId !== id);
     onDrafts(next);
     if (activeId === id) onActive(next[0]?.repositoryId || "");
   }
+  function applyBatchBranch() {
+    const branch = batchBranch.trim();
+    if (!branch) return;
+    onDrafts(drafts.map((draft) => ({ ...draft, branch })));
+  }
   const editor = (
     <>
-      <header className="we-header">
-        <div>
-          <h2>创建 Workspace</h2>
-          <p>选择挂载仓库，再配置创建方式与分支。</p>
-        </div>
-      </header>
+      <WorkspaceEditorHeader
+        title="创建 Workspace"
+        modeLabel="本地挂载"
+        modeTone="local"
+        onClose={embedded ? undefined : onClose}
+        pending={pending}
+        context={
+          <>
+            {requirementLocked ? null : (
+              <div className="we-ctx-group">
+                <button
+                  type="button"
+                  className={"we-meta-pill-btn" + (linked ? " is-linked" : "")}
+                  disabled={pending}
+                  title={linked ? `${linked.key} · ${linked.title}` : "关联需求（可选）"}
+                  onClick={onPickRequirement}
+                >
+                  <Link2 size={12} />
+                  <span>{linked ? linked.key + " · " + linked.title : "选择需求"}</span>
+                </button>
+                {linked ? (
+                  <button
+                    type="button"
+                    className="we-meta-clear-btn"
+                    disabled={pending}
+                    onClick={onClearRequirement}
+                  >
+                    清除
+                  </button>
+                ) : null}
+              </div>
+            )}
+            <div className="we-ctx-dir" title={root || "未选择工作目录"}>
+              <FolderOpen size={12} />
+              <code className="we-ctx-dir-path">{root || "未选择工作目录"}</code>
+              <button
+                type="button"
+                className="we-meta-pill-btn"
+                disabled={pending}
+                onClick={onSelectDirectory}
+              >
+                选择工作目录
+              </button>
+            </div>
+          </>
+        }
+      />
       <form
         onSubmit={(event) => {
           event.preventDefault();
           onSubmit();
         }}
       >
-        <div className="we-requirement-link">
-          {requirementLocked ? null : (
-            <button type="button" disabled={pending} onClick={onPickRequirement}>
-              {linked ? linked.key + " · " + linked.title : "选择需求"}
-            </button>
-          )}
-          {linked && !requirementLocked ? (
-            <button type="button" disabled={pending} onClick={onClearRequirement}>
-              清除
-            </button>
-          ) : null}
-          <span className="muted" title={root || undefined}>
-            {root || "未选择工作目录"}
-          </span>
-          <button type="button" onClick={onSelectDirectory}>
-            选择工作目录
-          </button>
-        </div>
         {pickingRequirement
           ? createPortal(
               <>
@@ -747,35 +793,34 @@ export function CreateWorkspaceForm({
           : null}
         <fieldset className="we-basics" disabled={pending}>
           <label>
-            Workspace 名称
+            <span className="we-basic-label-row">
+              <span>Workspace 名称</span>
+              <small>字母、数字、. _ -</small>
+            </span>
             <input
               name="slug"
               aria-label="Workspace 名称"
+              placeholder="例如 requirement-39001"
+              title="支持字母、数字、点、下划线和短横线"
               value={slug}
               pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"
               required
               onChange={(event) => onSlug(event.target.value)}
             />
-            <small>支持字母、数字、点、下划线和短横线</small>
           </label>
           <label>
-            描述
+            <span className="we-basic-label-row">
+              <span>描述</span>
+            </span>
             <input
               name="description"
               aria-label="描述"
+              placeholder="简述本次开发目标（选填）"
               value={description}
               onChange={(event) => onDescription(event.target.value)}
             />
           </label>
         </fieldset>
-        <WorkspaceSelectionPreview
-          drafts={drafts}
-          repositories={repositories}
-          activeId={activeId}
-          pending={pending}
-          onActive={onActive}
-          onRemove={remove}
-        />
         <div className="we-body">
           <WorkspaceRepositoryPicker
             repositories={repositories}
@@ -788,29 +833,31 @@ export function CreateWorkspaceForm({
             onActive={onActive}
             onSelect={select}
             onSelectMany={selectMany}
+            onDeselectMany={deselectMany}
           />
-          <section className="we-config">
-            {active && repository ? (
-              <RepositoryConfig
-                repository={repository}
-                draft={active}
-                disabled={pending}
-                onChange={(changes) =>
-                  onDrafts(
-                    drafts.map((draft) =>
-                      draft.repositoryId === active.repositoryId ? { ...draft, ...changes } : draft,
-                    ),
-                  )
-                }
-              />
-            ) : (
-              <div className="we-empty">
-                <Icon name="repo" />
-                <h3>选择一个仓库</h3>
-                <p>勾选左侧仓库，配置它的挂载方式与分支。</p>
-              </div>
-            )}
-          </section>
+          <WorkspaceSelectedReposTable
+            drafts={drafts}
+            repositories={repositories}
+            activeId={activeId}
+            batchBranch={batchBranch}
+            onBatchBranchChange={setBatchBranch}
+            onApplyBatchBranch={applyBatchBranch}
+            pending={pending}
+            isLocal
+            showLocalClone
+            allowCheckoutEmptyBranch
+            isDraftIncomplete={isDraftIncomplete}
+            onActive={onActive}
+            onChangeDraft={(repositoryId, changes) =>
+              onDrafts(
+                drafts.map((draft) =>
+                  draft.repositoryId === repositoryId ? { ...draft, ...changes } : draft,
+                ),
+              )
+            }
+            onRemove={remove}
+            onClearAll={clearAll}
+          />
         </div>
         {error ? (
           <div className="we-feedback">
@@ -818,13 +865,17 @@ export function CreateWorkspaceForm({
           </div>
         ) : null}
         <footer className="we-footer">
-          <small>
-            {requirementLocked
-              ? "创建后自动关联当前需求。该需求已有 Workspace 时会再增加一个。"
-              : linked
-                ? "创建后将与 " + linked.key + " 关联，不改写该需求已有仓库映射。"
-                : "创建本地目录与 .code-workspace；不会自动关联需求，可稍后在详情中绑定。"}
-          </small>
+          <WorkspaceFooterStatus
+            count={drafts.length}
+            missingCount={missingCount}
+            note={
+              requirementLocked
+                ? "创建后自动关联当前需求。该需求已有 Workspace 时会再增加一个。"
+                : linked
+                  ? `创建后将自动关联 ${linked.key}，不改写已有仓库映射。`
+                  : undefined
+            }
+          />
           <div>
             <button type="button" disabled={pending} onClick={onClose}>
               取消
@@ -896,102 +947,6 @@ function CreateJobCard({
   );
 }
 
-function RepositoryConfig({
-  repository,
-  draft,
-  disabled,
-  onChange,
-}: {
-  repository: Repository;
-  draft: MountDraft;
-  disabled: boolean;
-  onChange: (changes: Partial<MountDraft>) => void;
-}) {
-  const localPath = useRepositoryPath(repository.id, true);
-  const clone = useCloneRepository();
-  return (
-    <>
-      <div className="we-config-heading">
-        <Icon name="repo" />
-        <div>
-          <h3>{repository.alias}</h3>
-          <p title={localPath.data?.path || repository.remote_url || undefined}>
-            {localPath.data?.path ||
-              (repository.remote_url
-                ? "创建时从远程地址拉取到当前电脑"
-                : "请先到仓库管理中配置本地来源")}
-          </p>
-        </div>
-      </div>
-      <fieldset disabled={disabled} className="we-fields">
-        <label>
-          挂载方式
-          <div className="we-select-wrap">
-            <select
-              aria-label="挂载方式"
-              value={draft.mode}
-              onChange={(event) =>
-                onChange({ mode: event.target.value === "checkout" ? "checkout" : "worktree" })
-              }
-            >
-              <option value="checkout">Checkout · 独立仓库副本</option>
-              <option value="worktree">Worktree · 共享 Git 对象</option>
-            </select>
-            <ChevronDown size={14} className="we-select-chevron" />
-          </div>
-          <small>
-            {draft.mode === "worktree"
-              ? "共享源仓库的 Git 数据；目标分支不能被其他 Worktree 占用。"
-              : "独立工作目录，不改变源仓库当前分支。"}
-          </small>
-        </label>
-        <label>
-          目标分支
-          <input
-            aria-label="目标分支"
-            value={draft.branch}
-            placeholder="例如 feature/order-detail"
-            onChange={(event) => onChange({ branch: event.target.value })}
-          />
-          <small>Worktree 需填写目标分支；Checkout 留空时使用 From Branch。</small>
-        </label>
-        <label>
-          From Branch
-          <input
-            aria-label="From Branch"
-            value={draft.fromRef}
-            placeholder="例如 origin/main"
-            onChange={(event) => onChange({ fromRef: event.target.value })}
-          />
-        </label>
-        <details className="we-advanced">
-          <summary>高级选项</summary>
-          <label>
-            Subpath
-            <input
-              aria-label="Subpath"
-              value={draft.subpath}
-              placeholder="可选，相对目录"
-              onChange={(event) => onChange({ subpath: event.target.value })}
-            />
-            <small>仅挂载仓库中的指定子目录。</small>
-          </label>
-        </details>
-        {repository.remote_url ? (
-          <button
-            type="button"
-            disabled={clone.isPending}
-            onClick={() => clone.mutate(repository.id)}
-          >
-            克隆到本机
-          </button>
-        ) : null}
-        {clone.error instanceof ApiClientError ? <span>{clone.error.message}</span> : null}
-      </fieldset>
-    </>
-  );
-}
-
 function WorkspaceCard({
   item,
   index,
@@ -1027,30 +982,30 @@ function WorkspaceCard({
             {effectiveKind === "virtual" ? "虚拟" : "本地"}
           </span>
         </div>
-        <div className="wb-card-identity">
-          {secondarySlug ? (
-            <code className="wb-slug-code" title={secondarySlug}>
-              {secondarySlug}
-            </code>
-          ) : (
-            <span className="wb-empty-desc">未添加说明</span>
-          )}
-          {linked ? (
-            <span
-              className="wb-req-pill"
-              title={[requirementKey, requirementTitle].filter(Boolean).join(" · ")}
-            >
-              已关联 · {requirementKey || "需求"}
-            </span>
-          ) : null}
-          {releaseLabel ? (
-            <span className="wb-release-pill">
-              <Calendar size={11} />
-              {releaseLabel}
-            </span>
-          ) : null}
-          {item.archived_at ? <span className="archive-label">已归档</span> : null}
-        </div>
+        {secondarySlug || linked || releaseLabel || item.archived_at ? (
+          <div className="wb-card-identity">
+            {secondarySlug ? (
+              <code className="wb-slug-code" title={secondarySlug}>
+                {secondarySlug}
+              </code>
+            ) : null}
+            {linked ? (
+              <span
+                className="wb-req-pill"
+                title={[requirementKey, requirementTitle].filter(Boolean).join(" · ")}
+              >
+                已关联 · {requirementKey || "需求"}
+              </span>
+            ) : null}
+            {releaseLabel ? (
+              <span className="wb-release-pill">
+                <Calendar size={11} />
+                {releaseLabel}
+              </span>
+            ) : null}
+            {item.archived_at ? <span className="archive-label">已归档</span> : null}
+          </div>
+        ) : null}
         <div className="wb-card-repos">
           {shownRepos.length ? (
             <>
@@ -1070,8 +1025,6 @@ function WorkspaceCard({
       <footer className="wb-card-foot">
         <span className="wb-card-foot-meta">
           <span>{formatTime(item.updated_at || item.created_at)}</span>
-          <span className="wb-foot-dot" />
-          <strong>{mountedRepos.length} 个仓库</strong>
         </span>
         <Link
           className="wb-chat-quick"
@@ -1117,9 +1070,7 @@ function WorkspaceListRow({
           <code className="wb-slug-code" title={secondarySlug}>
             {secondarySlug}
           </code>
-        ) : (
-          <span className="wb-empty-desc">未添加说明</span>
-        )}
+        ) : null}
       </Link>
       <div className="wb-table-req">
         {linked ? (

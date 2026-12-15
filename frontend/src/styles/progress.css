@@ -36,23 +36,18 @@
   max-height: 520px;
   overflow: auto;
   padding: 16px;
-  background: var(--color-neutral-light-39);
+  background: var(--color-surface-subtle);
   border-radius: 8px;
-}
-.integrity-path {
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  color: var(--color-blue-34);
 }
 
 button.repository-delete {
-  color: var(--color-red-17);
-  border-color: var(--color-neutral-light-116);
+  color: var(--color-danger);
+  border-color: var(--color-danger-border);
   background: var(--color-surface);
 }
 button.repository-delete:hover {
-  background: var(--color-neutral-light-117);
-  border-color: var(--color-amber-11);
+  background: var(--color-danger-bg);
+  border-color: var(--color-danger-border);
 }
 
 /* Compact workspace overview cards. */

@@ -1,6 +1,16 @@
 import path from "node:path";
-import type { ChatActionProposal, ChatAgentTool } from "./runtime/index.ts";
-import type { ClientState } from "./state.ts";
+import {
+  isSensitiveConfigKey,
+  recallLongTermMemories,
+  saveLongTermMemory,
+  type ChatActionProposal,
+  type ChatAgentTool,
+  type FlightRecorder,
+  type LongTermMemoryKind,
+  type McpApprovalPolicy,
+} from "./runtime/index.ts";
+import { normalizeIncomingMcpServer } from "./mcp-routes.ts";
+import { stateDirectory, type ClientState } from "./state.ts";
 import {
   deriveRepositoryAlias,
   deriveWorkspaceSlug,
@@ -46,17 +56,17 @@ export function buildChatAgentSystemPromptParts(options: {
   const ruleLines = [
     "核心准则：",
     "1. 始终使用简洁、清晰的简体中文回复；编号、仓库别名、分支名、路径等技术标识保持原文。工具调用期间不要输出英文或「将继续查询」等过场文案，拿到真实结果后一次性给出完整答复。",
-    "2. 涉及查询或引用已有需求、仓库、Workspace、版本时，优先调用只读查询工具核实真实 ID 与状态，严禁凭空编造 UUID、仓库别名或版本号。按发布日期或版本号查询需求时，直接在 search_requirements 传入 release_date（如 2026-12-10）或 release_name（如 V1.9.24），禁止通过猜编号逐条穷举。涉及检查 Workspace 或需求的真实代码改动、未提交/未推送状态、或本地 Agent 会话历史时，直接调用 get_workspace_git_status / list_workspace_sessions。",
+    "2. 涉及查询或引用已有需求、仓库、Workspace、版本时，优先调用只读查询工具核实真实 ID 与状态，严禁凭空编造 UUID、仓库别名或版本号。按发布日期或版本号查询需求时，直接在 search_requirements 传入 release_date（如 2026-12-10）或 release_name（如 V1.9.24），禁止通过猜编号逐条穷举。涉及检查 Workspace 或需求的真实代码改动、外部 Coding Agent 会话进度与阻塞状态、或验收项完成度时，直接调用 get_workspace_git_status / list_workspace_sessions / get_workspace_progress_feedback。涉及回忆以往对话讨论结论或沉淀长期偏好/项目决策时，可调用 search_chat_history / search_long_term_memory / save_long_term_memory。",
     "3. 写操作编排准则（禁止跳过确认直接落库）：",
     "   - 单步写操作：调用对应的 propose_* 工具生成轻量确认卡片：",
     "     · 创建/更新/删除需求 → propose_create_requirement / propose_update_requirement / propose_delete_requirement（需求仅管理编号、标题、正文、验收项与排期，不包含仓库映射；删除默认取消进归档可恢复；明确要求彻底/永久删除时设为 permanent）",
-    "     · 创建/更新/删除 Workspace 或打开工具 → propose_create_workspace / propose_update_workspace / propose_delete_workspace / propose_open_workspace_tool（代码仓库统一由 Workspace 挂载；支持先用 list_repository_groups 查看业务模块分组模板，并在 repository_group 中一键带出该模块主要仓库；创建本地 Workspace 自动包含本机目录创建与仓库 worktree/checkout 挂载；删除有本机副本时默认仅移除本机副本）",
+    "     · 创建/更新/删除 Workspace 或打开工具 → propose_create_workspace / propose_update_workspace / propose_delete_workspace / propose_open_workspace_tool（代码仓库统一由 Workspace 挂载；支持先用 list_repository_groups 查看业务模块分组模板，并在 repository_group 中一键带出该模块主要仓库；创建本地 Workspace 自动包含本机目录创建与仓库 worktree/checkout 挂载；打开工具时可带入 write_handoff_brief=true 自动写入 .cwm-handoff.md 交接简报；删除有本机副本时默认仅移除本机副本）",
     "     · 需求排期 / 更新/归档版本 / 发送群通知 → propose_schedule_requirement / propose_update_release / propose_archive_release / propose_send_notification（均自动拉取实时预览与风险校验）",
-    "     · 登记/更新仓库 / 管理业务模块分组 → propose_create_repository / propose_update_repository / propose_manage_repository_group",
+    "     · 登记/更新仓库 / 管理业务模块分组 / 添加或更新本机 MCP Server → propose_create_repository / propose_update_repository / propose_manage_repository_group / propose_upsert_mcp_server",
     '   - 多步复合写操作（用户一句内要求串联 2 个及以上写操作，如「创建需求并生成本地 Workspace」「创建需求并排期」「登记仓库再建需求与 Workspace」等）：必须一次性调用 propose_task_plan 编排为有序「任务执行计划」卡片，后续步骤通过 "$task:t1" 引用前置新建实体，由用户核对后一键顺序执行。',
     "4. 若用户的写操作指令缺少关键必填项（例如登记仓库缺少远程地址，或排期缺少目标日期），请简明列出缺少项向用户追问，不要编造占位地址或日期。",
     "5. 严禁在回复正文中承诺未编排到确认卡片/任务计划里的「确认后我会自动继续生成/挂载」等行为。凡用户明确要求的后续步骤，应直接纳入 propose_task_plan；本地 Workspace 创建已内置仓库挂载，不要宣称需要额外手工挂载。",
-    "6. 涉及查询仓库源码实现、跨模块调用链或全链路业务流程时，调用 run_skill(skill_id='code-search', query=...)（自动支持 @workspace 与 @requirement 穿透到本机分支目录）；涉及版本分支审查或单个 Workspace/需求提测前自审（含验收项核对）时，调用 run_skill(skill_id='branch-review', ...)；切换新话题时禁止把上一轮无关仓库填入 repositories，同话题追问时先将指代词消解为完整自包含的 query。",
+    "6. Skill 路由与防重复建卡准则：当用户要求「录入需求 / 新建需求 / 起草需求」且指定了关联仓库（如 @仓库 或点名仓库别名）或要求结合代码梳理背景/目标/内容/现状与实现方案/改动文件/验收标准时，**必须优先调用 `run_skill(skill_id='requirement-draft', title=..., requirement_content=..., repositories=[...])`** 先查真实源码并生成代码校验版完整需求与预填确认卡片（若 `proposals_count > 0`，严禁再重复调用 `propose_create_requirement` 或 `propose_task_plan`）；仅当用户明确要求跳过代码检索直接快速登记编号标题、或未指定仓库且无调研诉求时才直接走 `propose_create_requirement`。其余工程场景精准路由：动手/立项前的跨仓方案设计、值不值得做、多方案权衡与定范围调用 `think`（纯只读不发写卡）；报错、崩溃、回归定位根因并需交接 Coding Agent 修复调用 `hunt`；合并或提测前对 Workspace / 关联需求的真实 Git Diff 与验收项做交付验收并输出完成账本调用 `check`；查源码实现与跨模块调用链调用 `code-search`（支持 `@workspace` / `@requirement` 穿透）；已有需求做排期前影响面评估调用 `impact-analysis`；版本跨分支冲突预警调用 `conflict-check`；Staging 审查调用 `staging-review`；仓库画像调用 `repo-summary`。切换新话题时禁止把上一轮无关仓库填入 `repositories`。",
   ];
   const mentions = options.mentionsContext
     ? `本轮用户通过 @ 引用的上下文实体：\n${options.mentionsContext}`
@@ -80,11 +90,18 @@ export function buildChatAgentSystemPrompt(options: {
     .join("\n");
 }
 
+export type ChatAgentToolsOptions = WorkflowToolsOptions & {
+  home?: string;
+  sessionId?: string;
+  recorder?: FlightRecorder;
+};
+
 export function createChatAgentTools(
   apiOrigin: string,
   loadState: () => ClientState,
-  workflowOptions?: WorkflowToolsOptions,
+  workflowOptions?: ChatAgentToolsOptions,
 ): ChatAgentTool[] {
+  const memoryHome = workflowOptions?.home || stateDirectory();
   const baseTools: ChatAgentTool[] = [
     {
       name: "search_requirements",
@@ -1012,6 +1029,336 @@ export function createChatAgentTools(
             ? `已生成${deleteDefinition ? "删除本机副本及定义" : "移除本机副本"} ${target.slug} 确认卡片`
             : `已生成删除 Workspace ${target.slug} 确认卡片`,
           data: { status: "proposal_ready", proposal },
+          proposal,
+        };
+      },
+    },
+    {
+      name: "search_chat_history",
+      label: "检索跨会话历史消息",
+      category: "Memory",
+      description:
+        "按关键词在数据库全部历史对话消息中精确检索（SQL WHERE 条件下推），用于找回早期轮次或以往会话里讨论过的结论、排期、接口名或决策。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "必填，检索关键词（如需求号、接口名或决策主题）" },
+          session_id: { type: "string", description: "可选，限定在某一条会话 ID 内检索" },
+          limit: { type: "integer", minimum: 1, maximum: 30, description: "返回条数上限，默认 10" },
+        },
+        required: ["query"],
+      },
+      execute: async (args) => {
+        const query = String(args.query || "").trim();
+        if (!query) throw new Error("请提供历史检索关键词 query");
+        const limit = Math.max(1, Math.min(30, Number(args.limit) || 10));
+        const params = new URLSearchParams({ q: query, limit: String(limit) });
+        if (typeof args.session_id === "string" && args.session_id.trim()) {
+          params.set("session_id", args.session_id.trim());
+        }
+        const res = await fetch(`${apiOrigin}/api/chats/messages/search?${params.toString()}`);
+        if (!res.ok) {
+          throw new Error(`跨会话历史检索失败（HTTP ${res.status}）`);
+        }
+        const body = (await res.json()) as {
+          query: string;
+          total: number;
+          items: Array<{
+            message_id: string;
+            session_id: string;
+            session_title: string;
+            seq: number;
+            role: string;
+            snippet: string;
+            created_at: string;
+          }>;
+        };
+        workflowOptions?.recorder?.emit({
+          agentId: "main",
+          kind: "memory_event",
+          title: `跨会话历史检索「${query}」（命中 ${body.items.length}/${body.total} 条）`,
+          source: {
+            file: "frontend/client/agent-tools.ts",
+            fn: "createChatAgentTools.search_chat_history",
+          },
+          data: {
+            phase: "history_search",
+            query,
+            total: body.total,
+            returned: body.items.length,
+            hits: body.items.slice(0, 6).map((h) => ({
+              sessionTitle: h.session_title,
+              seq: h.seq,
+              role: h.role,
+              snippet: h.snippet.slice(0, 140),
+            })),
+          },
+        });
+        return {
+          summary: `历史检索「${query}」命中 ${body.total} 条（返回前 ${body.items.length} 条）`,
+          data: body,
+        };
+      },
+    },
+    {
+      name: "search_long_term_memory",
+      label: "查询本机长期记忆",
+      category: "Memory",
+      description: "检索本机持久化的跨会话长期记忆（用户偏好、项目事实、历史技术决策与踩坑经验）。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "可选，检索关键词；留空返回高优先级记忆" },
+          kind: {
+            type: "string",
+            enum: ["preference", "project_fact", "decision", "lesson"],
+            description: "可选，按记忆类型过滤",
+          },
+          limit: { type: "integer", minimum: 1, maximum: 20, description: "返回条数上限，默认 8" },
+        },
+      },
+      execute: async (args) => {
+        const query = String(args.query || "").trim();
+        const kind =
+          typeof args.kind === "string" &&
+          ["preference", "project_fact", "decision", "lesson"].includes(args.kind)
+            ? (args.kind as LongTermMemoryKind)
+            : undefined;
+        const limit = Math.max(1, Math.min(20, Number(args.limit) || 8));
+        const result = recallLongTermMemories(memoryHome, {
+          query,
+          ...(kind ? { kind } : {}),
+          limit,
+          touchHitCount: true,
+        });
+        workflowOptions?.recorder?.emit({
+          agentId: "main",
+          kind: "memory_event",
+          title: `检索长期记忆（命中 ${result.recalled.length}/${result.totalStored} 条）`,
+          source: {
+            file: "frontend/client/runtime/ai/long-term-memory.ts",
+            fn: "recallLongTermMemories",
+          },
+          data: {
+            phase: "recall",
+            query,
+            ...(kind ? { kind } : {}),
+            totalStored: result.totalStored,
+            recalledCount: result.recalled.length,
+            items: result.recalled.map((item) => ({
+              id: item.id,
+              kind: item.kind,
+              title: item.title,
+              score: item.score,
+              matchedTerms: item.matchedTerms,
+            })),
+          },
+        });
+        return {
+          summary: `检索到 ${result.recalled.length} 条长期记忆（共存储 ${result.totalStored} 条）`,
+          data: result,
+        };
+      },
+    },
+    {
+      name: "save_long_term_memory",
+      label: "沉淀本机长期记忆",
+      category: "Memory",
+      description:
+        "将用户明确要求记住的长期偏好、项目架构事实、关键技术决策或踩坑经验持久化保存到本机长期记忆库（自动去重，跨会话生效）。",
+      parameters: {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["preference", "project_fact", "decision", "lesson"],
+            description:
+              "记忆分类：preference(用户偏好) / project_fact(项目事实) / decision(技术决策) / lesson(踩坑经验)",
+          },
+          title: { type: "string", minLength: 2, maxLength: 120, description: "简短标题" },
+          content: {
+            type: "string",
+            minLength: 2,
+            maxLength: 1200,
+            description: "清晰准确的记忆内容",
+          },
+          tags: {
+            type: "array",
+            items: { type: "string" },
+            description: "可选，关联仓库/模块/主题标签列表",
+          },
+          pinned: { type: "boolean", description: "可选，是否置顶（每轮优先召回）" },
+        },
+        required: ["kind", "title", "content"],
+      },
+      execute: async (args) => {
+        const saved = saveLongTermMemory(memoryHome, {
+          kind: args.kind as LongTermMemoryKind,
+          title: String(args.title || ""),
+          content: String(args.content || ""),
+          tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
+          pinned: Boolean(args.pinned),
+          ...(workflowOptions?.sessionId ? { sourceSessionId: workflowOptions.sessionId } : {}),
+        });
+        workflowOptions?.recorder?.emit({
+          agentId: "main",
+          kind: "memory_event",
+          title: `${saved.deduplicated ? "更新" : "新增"}本机长期记忆：${saved.entry.title}`,
+          source: {
+            file: "frontend/client/runtime/ai/long-term-memory.ts",
+            fn: "saveLongTermMemory",
+          },
+          data: {
+            phase: "save",
+            deduplicated: saved.deduplicated,
+            entry: saved.entry,
+          },
+        });
+        return {
+          summary: `${saved.deduplicated ? "已更新" : "已沉淀"}长期记忆「${saved.entry.title}」`,
+          data: saved,
+        };
+      },
+    },
+    {
+      name: "propose_upsert_mcp_server",
+      label: "准备添加或更新本机 MCP Server",
+      category: "本机配置",
+      description:
+        "生成确认卡片，将用户提供的 MCP Server 配置（支持 stdio command/args/env 或 http url/headers）添加到当前电脑本机客户端设置，并在确认后自动探测可用工具。禁止直接落盘，必须先出确认卡片。",
+      parameters: {
+        type: "object",
+        properties: {
+          id: {
+            type: "string",
+            minLength: 1,
+            maxLength: 64,
+            description: "唯一标识符（仅支持字母、数字、._-，如 erp-mysql-staging）",
+          },
+          name: {
+            type: "string",
+            maxLength: 80,
+            description: "展示名称，留空时默认与 id 相同",
+          },
+          transport: {
+            type: "string",
+            enum: ["stdio", "http"],
+            description: "传输协议：本地命令行用 stdio，远程端点用 http",
+          },
+          command: { type: "string", description: "stdio 协议的启动命令（如 uvx、npx、node）" },
+          args: {
+            type: "array",
+            items: { type: "string" },
+            description: "stdio 协议的命令参数数组",
+          },
+          cwd: { type: "string", description: "可选，stdio 工作目录" },
+          env: {
+            type: "object",
+            additionalProperties: { type: "string" },
+            description: "可选，stdio 环境变量键值映射",
+          },
+          url: { type: "string", description: "http 协议的 MCP 服务 URL" },
+          headers: {
+            type: "object",
+            additionalProperties: { type: "string" },
+            description: "可选，http 请求头键值映射",
+          },
+          approval_policy: {
+            type: "string",
+            enum: ["always_confirm_writes", "confirm_all", "auto_readonly"],
+            description: "写工具审批策略，默认 always_confirm_writes",
+          },
+          enabled: { type: "boolean", description: "是否启用，默认 true" },
+        },
+        required: ["id"],
+      },
+      execute: async (args) => {
+        const rawId = String(args.id || "").trim();
+        const rawName = String(args.name || rawId).trim();
+        const inferredTransport: "stdio" | "http" =
+          args.transport === "http" || (!args.command && Boolean(args.url)) ? "http" : "stdio";
+        const rawEnv =
+          args.env && typeof args.env === "object" && !Array.isArray(args.env)
+            ? Object.fromEntries(
+                Object.entries(args.env as Record<string, unknown>).map(([k, v]) => [
+                  k,
+                  String(v ?? ""),
+                ]),
+              )
+            : undefined;
+        const rawHeaders =
+          args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)
+            ? Object.fromEntries(
+                Object.entries(args.headers as Record<string, unknown>).map(([k, v]) => [
+                  k,
+                  String(v ?? ""),
+                ]),
+              )
+            : undefined;
+        const existing = (loadState().mcpServers ?? []).find((item) => item.id === rawId);
+        const normalized = normalizeIncomingMcpServer(
+          {
+            id: rawId,
+            name: rawName,
+            transport: inferredTransport,
+            command: typeof args.command === "string" ? args.command : undefined,
+            args: Array.isArray(args.args) ? args.args.map(String) : undefined,
+            cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+            env: rawEnv,
+            url: typeof args.url === "string" ? args.url : undefined,
+            headers: rawHeaders,
+            approvalPolicy: args.approval_policy as McpApprovalPolicy | undefined,
+            enabled: args.enabled === undefined ? true : Boolean(args.enabled),
+          },
+          existing,
+        );
+        const maskMap = (record?: Record<string, string>) =>
+          record
+            ? Object.fromEntries(
+                Object.entries(record).map(([key, value]) => [
+                  key,
+                  isSensitiveConfigKey(key) && value ? "••••••••" : value,
+                ]),
+              )
+            : {};
+        const proposal: ChatActionProposal = {
+          intent: "upsert_mcp_server",
+          title: `${existing ? "更新" : "添加"}本机 MCP Server：${normalized.name}`,
+          payload: {
+            id: normalized.id,
+            name: normalized.name,
+            transport: normalized.transport,
+            enabled: normalized.enabled,
+            approval_policy: normalized.approvalPolicy,
+            ...(normalized.transport === "stdio"
+              ? {
+                  command: normalized.command || "",
+                  args: normalized.args ?? [],
+                  ...(normalized.cwd ? { cwd: normalized.cwd } : {}),
+                  ...(normalized.env ? { env: normalized.env } : {}),
+                }
+              : {
+                  url: normalized.url || "",
+                  ...(normalized.headers ? { headers: normalized.headers } : {}),
+                }),
+          },
+          preview: {
+            is_update: Boolean(existing),
+            id: normalized.id,
+            name: normalized.name,
+            transport: normalized.transport,
+            approval_policy: normalized.approvalPolicy,
+            command_preview:
+              normalized.transport === "stdio"
+                ? [normalized.command, ...(normalized.args ?? [])].filter(Boolean).join(" ")
+                : normalized.url || "",
+            masked_env: maskMap(normalized.env),
+            masked_headers: maskMap(normalized.headers),
+          },
+        };
+        return {
+          summary: `已生成「${proposal.title}」确认卡片，待用户确认后写入本机客户端并探测工具`,
+          data: { proposal },
           proposal,
         };
       },

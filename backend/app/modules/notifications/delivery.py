@@ -5,7 +5,6 @@ import hmac
 import json
 import uuid
 from base64 import b64encode
-from datetime import UTC, datetime
 
 import httpx
 from sqlalchemy import select
@@ -13,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_secret
 from app.core.exceptions import AppError, ConflictError
+from app.infra.db.base import utcnow
 from app.modules.notifications.models import NotificationChannelModel, NotificationDeliveryModel
 from app.modules.releases.push_plan import push_plan
 from app.modules.releases.push_plan_text import render_push_plan
@@ -49,22 +49,68 @@ async def purpose_channel(session: AsyncSession, purpose: str) -> NotificationCh
     return row
 
 
-async def plan_channel(session: AsyncSession) -> NotificationChannelModel:
-    return await purpose_channel(session, "plan")
-
-
-async def preview_push_plan_notification(session: AsyncSession, release_id: uuid.UUID) -> dict:
-    channel = await plan_channel(session)
-    content = render_push_plan(await push_plan(session, release_id))
-    token = fingerprint(release_id, content, channel)
-    previous = await session.scalar(
+async def _latest_delivery_state(
+    session: AsyncSession, digest: str, purpose: str
+) -> str | None:
+    return await session.scalar(
         select(NotificationDeliveryModel.state)
         .where(
-            NotificationDeliveryModel.fingerprint == token,
-            NotificationDeliveryModel.purpose == "plan",
+            NotificationDeliveryModel.fingerprint == digest,
+            NotificationDeliveryModel.purpose == purpose,
         )
         .order_by(NotificationDeliveryModel.created_at.desc())
     )
+
+
+def _assert_not_duplicate(previous: str | None, *, confirm_repeat: bool) -> None:
+    if previous == "pending":
+        raise ConflictError("上次发送仍在处理中或中断，不能重复发送，请先核对群消息")
+    if previous and previous != "failed" and not confirm_repeat:
+        raise ConflictError("已发送或结果未知，请确认重复发送")
+
+
+async def _record_and_deliver(
+    session: AsyncSession,
+    *,
+    channel: NotificationChannelModel,
+    release_id: uuid.UUID | None,
+    purpose: str,
+    digest: str,
+    content: str,
+    delivery_id: uuid.UUID | None = None,
+) -> dict[str, str]:
+    delivery = NotificationDeliveryModel(
+        **(dict(id=delivery_id) if delivery_id is not None else {}),
+        release_id=release_id,
+        purpose=purpose,
+        fingerprint=digest,
+        content=content,
+        state="pending",
+        message="正在发送",
+        created_at=utcnow(),
+    )
+    session.add(delivery)
+    await session.commit()
+    try:
+        result = await deliver(
+            channel.platform, channel.webhook, decrypt_secret(channel.secret), content
+        )
+    except Exception:
+        delivery.state = "unknown"
+        delivery.message = "发送过程异常，请先核对群消息，不要直接重复发送"
+        await session.commit()
+        raise
+    delivery.state = result["state"]
+    delivery.message = result["message"]
+    await session.commit()
+    return result
+
+
+async def preview_push_plan_notification(session: AsyncSession, release_id: uuid.UUID) -> dict:
+    channel = await purpose_channel(session, "plan")
+    content = render_push_plan(await push_plan(session, release_id))
+    token = fingerprint(release_id, content, channel)
+    previous = await _latest_delivery_state(session, token, "plan")
     return {
         "content": content,
         "token": token,
@@ -83,41 +129,24 @@ async def notify_push_plan(
 ) -> dict[str, str]:
     if not content.strip():
         raise ConflictError("推送计划为空，请先生成或填写")
-    channel = await plan_channel(session)
-    draft = await preview_push_plan_notification(session, release_id)
-    if token != draft["token"] and content != draft["content"]:
+    channel = await purpose_channel(session, "plan")
+    expected_content = render_push_plan(await push_plan(session, release_id))
+    expected_token = fingerprint(release_id, expected_content, channel)
+    if token != expected_token and content != expected_content:
         raise ConflictError("推送计划已变化，请重新预览")
-    sent_fingerprint = fingerprint(release_id, content, channel)
-    previous = await session.scalar(
-        select(NotificationDeliveryModel.state)
-        .where(
-            NotificationDeliveryModel.fingerprint == sent_fingerprint,
-            NotificationDeliveryModel.purpose == "plan",
-        )
-        .order_by(NotificationDeliveryModel.created_at.desc())
+    sent_fingerprint = (
+        expected_token if content == expected_content else fingerprint(release_id, content, channel)
     )
-    if previous == "pending":
-        raise ConflictError("上次发送仍在处理中或中断，不能重复发送，请先核对群消息")
-    if previous and previous != "failed" and not confirm_repeat:
-        raise ConflictError("已发送或结果未知，请确认重复发送")
-    delivery = NotificationDeliveryModel(
+    previous = await _latest_delivery_state(session, sent_fingerprint, "plan")
+    _assert_not_duplicate(previous, confirm_repeat=confirm_repeat)
+    return await _record_and_deliver(
+        session,
+        channel=channel,
         release_id=release_id,
         purpose="plan",
-        fingerprint=sent_fingerprint,
+        digest=sent_fingerprint,
         content=content,
-        state="pending",
-        message="正在发送",
-        created_at=datetime.now(UTC),
     )
-    session.add(delivery)
-    await session.commit()
-    result = await deliver(
-        channel.platform, channel.webhook, decrypt_secret(channel.secret), content
-    )
-    delivery.state = result["state"]
-    delivery.message = result["message"]
-    await session.commit()
-    return result
 
 
 async def preview_review_notification(session: AsyncSession, release_id: uuid.UUID) -> dict:
@@ -131,14 +160,7 @@ async def preview_review_notification(session: AsyncSession, release_id: uuid.UU
         raise ConflictError("请先完成版本审查")
     content = review.summary
     token = fingerprint(release_id, content, channel)
-    previous = await session.scalar(
-        select(NotificationDeliveryModel.state)
-        .where(
-            NotificationDeliveryModel.fingerprint == token,
-            NotificationDeliveryModel.purpose == "review",
-        )
-        .order_by(NotificationDeliveryModel.created_at.desc())
-    )
+    previous = await _latest_delivery_state(session, token, "review")
     return {
         "content": content,
         "token": token,
@@ -156,37 +178,29 @@ async def notify_review(
     confirm_repeat: bool,
     confirm_stale: bool = False,
 ) -> dict[str, str]:
+    _ = confirm_stale
     channel = await purpose_channel(session, "review")
-    draft = await preview_review_notification(session, release_id)
-    if token != draft["token"]:
-        raise ConflictError("报告或配置变化，请重新预览")
-    if draft["stale"] and not confirm_stale:
-        raise ConflictError("请明确确认发送过期报告")
-    content = str(draft["content"])
+    review = await session.scalar(
+        select(ReviewModel)
+        .where(ReviewModel.release_id == release_id)
+        .order_by(ReviewModel.created_at.desc())
+    )
+    if review is None or not review.summary.strip():
+        raise ConflictError("请先完成版本审查")
+    content = review.summary
     sent_fingerprint = fingerprint(release_id, content, channel)
-    previous = draft["previous"]
-    if previous == "pending":
-        raise ConflictError("上次发送仍在处理中或中断，不能重复发送，请先核对群消息")
-    if previous and previous != "failed" and not confirm_repeat:
-        raise ConflictError("已发送或结果未知，请确认重复发送")
-    delivery = NotificationDeliveryModel(
+    if token != sent_fingerprint:
+        raise ConflictError("报告或配置变化，请重新预览")
+    previous = await _latest_delivery_state(session, sent_fingerprint, "review")
+    _assert_not_duplicate(previous, confirm_repeat=confirm_repeat)
+    return await _record_and_deliver(
+        session,
+        channel=channel,
         release_id=release_id,
         purpose="review",
-        fingerprint=sent_fingerprint,
+        digest=sent_fingerprint,
         content=content,
-        state="pending",
-        message="正在发送",
-        created_at=datetime.now(UTC),
     )
-    session.add(delivery)
-    await session.commit()
-    result = await deliver(
-        channel.platform, channel.webhook, decrypt_secret(channel.secret), content
-    )
-    delivery.state = result["state"]
-    delivery.message = result["message"]
-    await session.commit()
-    return result
 
 
 async def list_push_plan_deliveries(
@@ -221,29 +235,19 @@ async def send_notification_test(session: AsyncSession, purpose: str) -> dict[st
         + "通知测试，请忽略。"
     )
     delivery_id = uuid.uuid4()
-    delivery = NotificationDeliveryModel(
-        id=delivery_id,
+    return await _record_and_deliver(
+        session,
+        channel=channel,
         release_id=None,
         purpose=purpose,
-        fingerprint="test-" + delivery_id.hex,
+        digest="test-" + delivery_id.hex,
         content=content,
-        state="pending",
-        message="正在发送",
-        created_at=datetime.now(UTC),
+        delivery_id=delivery_id,
     )
-    session.add(delivery)
-    await session.commit()
-    result = await deliver(
-        channel.platform, channel.webhook, decrypt_secret(channel.secret), content
-    )
-    delivery.state = result["state"]
-    delivery.message = result["message"]
-    await session.commit()
-    return result
 
 
 async def deliver(platform: str, webhook: str, secret: str, content: str) -> dict[str, str]:
-    timestamp = str(int(datetime.now(UTC).timestamp()))
+    timestamp = str(int(utcnow().timestamp()))
     if platform == "wecom":
         payload: dict = {"msgtype": "text", "text": {"content": content}}
     else:
@@ -259,7 +263,12 @@ async def deliver(platform: str, webhook: str, secret: str, content: str) -> dic
         return {"state": "unknown", "message": "发送结果未知，请先查看群消息，不要直接重复发送"}
     if response.status_code != 200:
         return {"state": "failed", "message": f"平台返回 HTTP {response.status_code}"}
-    result = response.json()
+    try:
+        result = response.json()
+    except ValueError:
+        return {"state": "unknown", "message": "平台响应格式异常，请先核对群消息"}
+    if not isinstance(result, dict):
+        return {"state": "unknown", "message": "平台响应格式异常，请先核对群消息"}
     code = (
         result.get("errcode")
         if platform == "wecom"

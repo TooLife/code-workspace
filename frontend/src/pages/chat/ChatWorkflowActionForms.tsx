@@ -1,6 +1,12 @@
-import { AlertTriangle, Archive, ExternalLink, FolderKanban, Send } from "lucide-react";
+import { AlertTriangle, Archive, ExternalLink, FolderKanban, Plug, Send } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ChatActionCard } from "../../api/chat.ts";
+import {
+  MANAGED_CLI_PERMISSION_OPTIONS,
+  sortToolsByAvailability,
+  useLocalSettings,
+  type ManagedCliPermissionMode,
+} from "../../api/local.ts";
 
 type DiffChange = {
   field: string;
@@ -21,10 +27,22 @@ type ArchiveReqItem = {
   workspace_slug?: string;
 };
 
+const CLI_TOOL_IDS = new Set([
+  "claudecode-cli",
+  "codex-cli",
+  "cursor-cli",
+  "opencode-cli",
+  "grok-cli",
+]);
+
 const IDE_CHOICES = [
   { id: "cursor-agent", label: "Cursor Agent" },
   { id: "grok-build", label: "Grok Build" },
   { id: "grok-cli", label: "Grok Build 终端" },
+  { id: "claudecode-cli", label: "Claude Code 终端" },
+  { id: "codex-cli", label: "Codex 终端" },
+  { id: "cursor-cli", label: "Cursor CLI" },
+  { id: "opencode-cli", label: "OpenCode 终端" },
   { id: "vscode", label: "VS Code" },
   { id: "idea", label: "IntelliJ IDEA" },
   { id: "codex", label: "Codex" },
@@ -50,10 +68,22 @@ export function ChatWorkflowActionForms({
   busy,
   setPayload,
 }: ChatWorkflowActionFormsProps) {
+  const localSettings = useLocalSettings();
   if (intent === "open_workspace_tool") {
-    const ide = String(payload.ide || "cursor-agent");
+    const orderedIdeChoices = sortToolsByAvailability(
+      IDE_CHOICES,
+      localSettings.data?.toolAvailability,
+    );
+    const defaultIde = orderedIdeChoices.find((opt) => opt.available)?.id || "cursor-agent";
+    const ide = String(payload.ide || defaultIde);
+    const selectedChoice = orderedIdeChoices.find((opt) => opt.id === ide);
+    const isCliTool = CLI_TOOL_IDS.has(ide);
+    const runMode = isCliTool && payload.run_mode === "managed" ? "managed" : "interactive";
+    const injectPrompt = isCliTool && Boolean(payload.inject_prompt);
     const directory = String(preview.directory || "");
     const repoAlias = String(payload.repository_alias || preview.repository_alias || "");
+    const writeHandoff = Boolean(payload.write_handoff_brief);
+    const handoffFile = String(preview.handoff_filename || ".cwm-handoff.md");
     return (
       <div className="chat-card-form">
         <div className="chat-card-grid">
@@ -70,16 +100,136 @@ export function ChatWorkflowActionForms({
               aria-label="打开工具"
               value={ide}
               disabled={!editable || busy}
-              onChange={(event) => setPayload((c) => ({ ...c, ide: event.target.value }))}
+              onChange={(event) => {
+                const nextIde = event.target.value;
+                const nextCli = CLI_TOOL_IDS.has(nextIde);
+                setPayload((c) => ({
+                  ...c,
+                  ide: nextIde,
+                  run_mode: nextCli ? c.run_mode || "interactive" : "interactive",
+                  inject_prompt: nextCli ? (c.inject_prompt ?? true) : false,
+                }));
+              }}
             >
-              {IDE_CHOICES.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
+              {orderedIdeChoices.map((opt) => (
+                <option key={opt.id} value={opt.id} disabled={!opt.available}>
+                  {opt.available ? opt.label : `${opt.label}（本机未安装）`}
                 </option>
               ))}
             </select>
           </label>
         </div>
+        {selectedChoice && !selectedChoice.available ? (
+          <p className="chat-card-meta" role="status">
+            当前所选工具在本机未检测到，建议切换为上方已安装工具，或前往设置页配置命令路径。
+          </p>
+        ) : null}
+        {isCliTool ? (
+          <div className="chat-card-grid">
+            <label>
+              CLI 执行方式
+              <select
+                aria-label="CLI 执行方式"
+                value={runMode}
+                disabled={!editable || busy}
+                onChange={(event) =>
+                  setPayload((c) => ({
+                    ...c,
+                    run_mode: event.target.value === "managed" ? "managed" : "interactive",
+                    ...(event.target.value === "managed" && !c.permission_mode
+                      ? { permission_mode: "edit" }
+                      : {}),
+                  }))
+                }
+              >
+                <option value="interactive">交互终端打开（免复制注入开局指令）</option>
+                <option value="managed">本机后台托管运行（结构化流式 + Diff 验收）</option>
+              </select>
+            </label>
+            {runMode === "managed" ? (
+              <label>
+                托管权限档位
+                <select
+                  aria-label="托管权限档位"
+                  value={
+                    payload.permission_mode === "plan" ||
+                    payload.permission_mode === "edit" ||
+                    payload.permission_mode === "auto"
+                      ? (payload.permission_mode as ManagedCliPermissionMode)
+                      : "edit"
+                  }
+                  disabled={!editable || busy}
+                  onChange={(event) =>
+                    setPayload((c) => ({
+                      ...c,
+                      permission_mode: event.target.value as ManagedCliPermissionMode,
+                    }))
+                  }
+                >
+                  {MANAGED_CLI_PERMISSION_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+          </div>
+        ) : null}
+        {isCliTool && runMode === "managed" && payload.permission_mode === "auto" ? (
+          <p className="cli-auto-warning" role="status">
+            高危提示：全自动高权限（auto）将跳过 CLI
+            权限审批并直接修改文件与执行命令，请确认在隔离分支中运行。
+          </p>
+        ) : null}
+        <label className="chat-card-checkbox">
+          <input
+            type="checkbox"
+            checked={writeHandoff}
+            disabled={!editable || busy}
+            onChange={(event) =>
+              setPayload((c) => ({ ...c, write_handoff_brief: event.target.checked }))
+            }
+          />
+          <span>
+            启动前写入 <code>{handoffFile}</code> 研发上下文交接简报（需求正文、验收项与仓库画像）
+          </span>
+        </label>
+        {isCliTool && runMode === "interactive" ? (
+          <label className="chat-card-checkbox">
+            <input
+              type="checkbox"
+              checked={injectPrompt}
+              disabled={!editable || busy}
+              onChange={(event) =>
+                setPayload((c) => ({ ...c, inject_prompt: event.target.checked }))
+              }
+            />
+            <span>免复制自动把开局提示词 / 任务指令直接注入 CLI 启动参数</span>
+          </label>
+        ) : null}
+        {!isCliTool ? (
+          <p className="chat-card-meta">
+            启动桌面 GUI 时会自动把开局指令写入剪贴板（切到目标窗口 <code>⌘V</code> /{" "}
+            <code>Ctrl+V</code> 即可发送）。
+          </p>
+        ) : null}
+        {writeHandoff || !isCliTool || (isCliTool && runMode === "managed") ? (
+          <label>
+            {runMode === "managed"
+              ? "托管运行任务指令"
+              : !isCliTool
+                ? "GUI 开局对话指令 / 交接说明（选填）"
+                : "交接补充说明（选填）"}
+            <input
+              aria-label="交接补充说明"
+              value={String(payload.handoff_note || "")}
+              disabled={!editable || busy}
+              placeholder="例如：优先核查价格计算入口并补齐回归单测"
+              onChange={(event) => setPayload((c) => ({ ...c, handoff_note: event.target.value }))}
+            />
+          </label>
+        ) : null}
         {repoAlias ? (
           <p className="chat-card-meta">
             目标仓库子目录：<code>{repoAlias}</code>
@@ -88,6 +238,112 @@ export function ChatWorkflowActionForms({
         {directory ? (
           <p className="chat-card-meta">
             本机路径：<code>{directory}</code>
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (intent === "call_mcp_tool") {
+    const serverName = String(
+      payload.server_name || preview.server_name || payload.server_id || "",
+    );
+    const toolName = String(payload.tool_name || preview.tool_name || "");
+    const description = String(preview.description || "");
+    const argsJson = JSON.stringify(payload.arguments ?? {}, null, 2);
+    return (
+      <div className="chat-card-form">
+        <p className="chat-card-meta">
+          MCP 服务器：<strong>{serverName}</strong> · 工具：<code>{toolName}</code>
+        </p>
+        {description ? <p className="chat-card-meta">{description}</p> : null}
+        <label>
+          调用参数（JSON，可核对或编辑）
+          <textarea
+            aria-label="MCP 工具参数"
+            rows={4}
+            defaultValue={argsJson}
+            disabled={!editable || busy}
+            onBlur={(event) => {
+              try {
+                const parsed = JSON.parse(event.target.value || "{}");
+                if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                  setPayload((c) => ({ ...c, arguments: parsed }));
+                }
+              } catch {
+                // keep previous valid JSON
+              }
+            }}
+          />
+        </label>
+      </div>
+    );
+  }
+
+  if (intent === "upsert_mcp_server") {
+    const id = String(payload.id || preview.id || "");
+    const name = String(payload.name || preview.name || id);
+    const transport = payload.transport === "http" ? "http" : "stdio";
+    const commandPreview =
+      transport === "stdio"
+        ? [
+            String(payload.command || ""),
+            ...(Array.isArray(payload.args) ? payload.args.map(String) : []),
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : String(payload.url || "");
+    const maskedEnv =
+      preview.masked_env && typeof preview.masked_env === "object"
+        ? (preview.masked_env as Record<string, string>)
+        : {};
+    const maskedHeaders =
+      preview.masked_headers && typeof preview.masked_headers === "object"
+        ? (preview.masked_headers as Record<string, string>)
+        : {};
+    const maskedPairs = Object.entries(transport === "stdio" ? maskedEnv : maskedHeaders);
+    return (
+      <div className="chat-card-form">
+        <p className="chat-card-meta">
+          标识：<code>{id}</code> · 协议：<code>{transport}</code> ·{" "}
+          {Boolean(preview.is_update) ? "更新已有配置" : "新增本机 MCP Server"}
+        </p>
+        <div className="chat-card-grid">
+          <label>
+            展示名称
+            <input
+              aria-label="MCP 展示名称"
+              value={name}
+              disabled={!editable || busy}
+              onChange={(event) => setPayload((c) => ({ ...c, name: event.target.value }))}
+            />
+          </label>
+          <label>
+            写工具审批策略
+            <select
+              aria-label="MCP 审批策略"
+              value={String(payload.approval_policy || "always_confirm_writes")}
+              disabled={!editable || busy}
+              onChange={(event) =>
+                setPayload((c) => ({ ...c, approval_policy: event.target.value }))
+              }
+            >
+              <option value="always_confirm_writes">只读直执，写工具需确认（推荐）</option>
+              <option value="confirm_all">全部工具调用前均需确认</option>
+              <option value="auto_readonly">所有只读工具自动执行</option>
+            </select>
+          </label>
+        </div>
+        {commandPreview ? (
+          <p className="chat-card-meta">
+            {transport === "stdio" ? "启动命令：" : "服务地址："}
+            <code>{commandPreview}</code>
+          </p>
+        ) : null}
+        {maskedPairs.length > 0 ? (
+          <p className="chat-card-meta">
+            {transport === "stdio" ? "环境变量：" : "请求头："}
+            {maskedPairs.map(([k, v]) => `${k}=${v}`).join(" · ")}
           </p>
         ) : null}
       </div>
@@ -306,5 +562,6 @@ export function WorkflowIntentIcon({ intent }: { intent: ChatActionCard["intent"
   if (intent === "archive_release") return <Archive size={15} />;
   if (intent === "send_notification") return <Send size={15} />;
   if (intent === "manage_repository_group") return <FolderKanban size={15} />;
+  if (intent === "call_mcp_tool" || intent === "upsert_mcp_server") return <Plug size={15} />;
   return null;
 }

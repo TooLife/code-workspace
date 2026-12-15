@@ -25,9 +25,19 @@ import {
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { Empty, formatStamp, Icon, Search, SoftPath, ToastMessage } from "../../components/Ui.tsx";
+import { AppShell } from "../../components/AppShell.tsx";
+import {
+  Empty,
+  ErrorState,
+  formatStamp,
+  Icon,
+  NotFoundState,
+  Search,
+  SoftPath,
+  ToastMessage,
+} from "../../components/Ui.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
-import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
+import { RepositoryFormDialog } from "./RegisterRepositoryDialog.tsx";
 import { RepositoryGroupDialog } from "./RepositoryGroupDialog.tsx";
 
 type GroupFilter = "all" | "ungrouped" | string;
@@ -126,7 +136,7 @@ export function RepositoriesPage() {
           : "";
 
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter repository-list-page">
         <header className="agent-page-header">
           <div className="agent-page-title-group">
@@ -152,8 +162,11 @@ export function RepositoriesPage() {
             </button>
           </div>
         </header>
-        {repositories.isError ? <p role="alert">仓库加载失败</p> : null}
-        {groupError && !creatingGroup && !editingGroup ? <p role="alert">{groupError}</p> : null}
+        {groupError && !creatingGroup && !editingGroup ? (
+          <div className="error-box" role="alert">
+            {groupError}
+          </div>
+        ) : null}
 
         <div className="repo-workbench">
           <aside className="repo-group-rail" aria-label="仓库业务分组">
@@ -239,7 +252,7 @@ export function RepositoriesPage() {
                       主要 {activeGroup.primary_count} · 共 {activeGroup.total_count} 仓
                     </span>
                   </div>
-                  <p>{activeGroup.description || "未添加模块说明"}</p>
+                  {activeGroup.description ? <p>{activeGroup.description}</p> : null}
                 </div>
                 <div className="repo-group-banner-actions">
                   <Link
@@ -289,7 +302,15 @@ export function RepositoriesPage() {
             ) : null}
 
             <div className="repo-list-panel">
-              {visibleEntries.length ? (
+              {repositories.isLoading ? (
+                <div className="skeleton detail" />
+              ) : repositories.isError ? (
+                <ErrorState
+                  title="仓库列表加载失败"
+                  error={repositories.error}
+                  onRetry={() => void repositories.refetch()}
+                />
+              ) : visibleEntries.length ? (
                 <>
                   <div
                     className={
@@ -412,7 +433,7 @@ export function RepositoriesPage() {
         </div>
 
         {creating ? (
-          <RepositoryForm
+          <RepositoryFormDialog
             title="新增仓库"
             description="登记仓库别名和来源，不克隆代码，也不创建本地目录。"
             pending={create.isPending}
@@ -458,7 +479,7 @@ export function RepositoriesPage() {
           />
         ) : null}
       </section>
-    </WorkbenchFrame>
+    </AppShell>
   );
 }
 
@@ -474,20 +495,37 @@ export function RepositoryDetailPage() {
   const item = repositories.data?.items.find((row) => row.id === id);
   const [editing, setEditing] = useState(false);
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter unified-detail repository-detail repository-focused">
         <div className="workspace-breadcrumb">
           <Link to="/repositories">仓库</Link>
           <span>/</span>
           <span>{item?.alias || "详情"}</span>
         </div>
-        {!item && repositories.data ? <p>找不到仓库</p> : null}
+        {!item && repositories.isLoading ? <div className="skeleton detail" /> : null}
+        {!item && repositories.isError ? (
+          <ErrorState
+            title="仓库详情加载失败"
+            error={repositories.error}
+            onRetry={() => void repositories.refetch()}
+          />
+        ) : null}
+        {!item && !repositories.isLoading && !repositories.isError && repositories.data ? (
+          <NotFoundState
+            title="找不到该仓库"
+            detail="该仓库可能已被删除，或当前访问链接已失效。"
+            backTo="/repositories"
+            backLabel="返回仓库列表"
+          />
+        ) : null}
         {item ? (
           <>
-            <div className="detail-hero">
-              <div>
-                <div className="eyebrow">REPOSITORY</div>
-                <h1>{item.alias}</h1>
+            <header className="vd-header repo-detail-header">
+              <div className="vd-header-main">
+                <div className="vd-title-row">
+                  <GitBranch size={17} className="vd-title-icon" />
+                  <h1>{item.alias}</h1>
+                </div>
                 {registered ? <ToastMessage>仓库已登记</ToastMessage> : null}
                 <RepositoryLabels repository={item} />
                 {(item.groups ?? []).length ? (
@@ -515,10 +553,22 @@ export function RepositoryDetailPage() {
                 </div>
                 {clone.data?.path ? <p className="muted">本机目录：{clone.data.path}</p> : null}
                 {clone.error instanceof ApiClientError ? (
-                  <p role="alert">{clone.error.message}</p>
+                  <div className="error-box" role="alert">
+                    {clone.error.message}
+                  </div>
                 ) : null}
               </div>
-              <div className="workspace-actions">
+              <div className="vd-header-actions">
+                {item.remote_url ? (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={clone.isPending}
+                    onClick={() => clone.mutate(item.id)}
+                  >
+                    克隆到本机
+                  </button>
+                ) : null}
                 <button type="button" onClick={() => setEditing(true)}>
                   编辑仓库
                 </button>
@@ -531,17 +581,8 @@ export function RepositoryDetailPage() {
                     remove.mutate(item.id, { onSuccess: () => navigate("/repositories") })
                   }
                 />
-                {item.remote_url ? (
-                  <button
-                    type="button"
-                    disabled={clone.isPending}
-                    onClick={() => clone.mutate(item.id)}
-                  >
-                    克隆到本机
-                  </button>
-                ) : null}
               </div>
-            </div>
+            </header>
             <div className="unified-main repository-detail-main">
               <RepositorySummary repository={item} />
               <div className="panel repository-requirements-panel">
@@ -571,7 +612,7 @@ export function RepositoryDetailPage() {
           </>
         ) : null}
         {editing && item ? (
-          <RepositoryForm
+          <RepositoryFormDialog
             title="编辑仓库"
             description="修改仓库别名或来源；不会移动本地文件，也不影响已有 Workspace 挂载路径。"
             repository={item}
@@ -584,125 +625,7 @@ export function RepositoryDetailPage() {
           />
         ) : null}
       </section>
-    </WorkbenchFrame>
-  );
-}
-
-function RepositoryForm({
-  title,
-  description,
-  repository,
-  pending,
-  error,
-  onClose,
-  onSubmit,
-}: {
-  title: string;
-  description: string;
-  repository?: Repository;
-  pending: boolean;
-  error: string;
-  onClose: () => void;
-  onSubmit: (body: {
-    alias: string;
-    remote_url: string;
-    subpath: string;
-    commit_compare_branch: string;
-    review_enabled: boolean;
-  }) => void;
-}) {
-  const [alias, setAlias] = useState(repository?.alias || "");
-  const [remoteUrl, setRemoteUrl] = useState(repository?.remote_url || "");
-  const [subpath, setSubpath] = useState(repository?.subpath || "");
-  const [compare, setCompare] = useState(repository?.commit_compare_branch || "production");
-  const [review, setReview] = useState(repository?.review_enabled !== false);
-  return (
-    <>
-      <div className="dialog-overlay" onClick={() => !pending && onClose()} />
-      <div className="dialog-content" role="dialog" aria-label={title}>
-        <h2>{title}</h2>
-        <p>{description}</p>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSubmit({
-              alias: alias.trim(),
-              remote_url: remoteUrl.trim(),
-              subpath: subpath.trim(),
-              commit_compare_branch: compare.trim() || "production",
-              review_enabled: review,
-            });
-          }}
-        >
-          <label>
-            仓库别名
-            <input
-              aria-label="仓库别名"
-              value={alias}
-              required
-              pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,119}"
-              placeholder="ms-price"
-              onChange={(event) => setAlias(event.target.value)}
-            />
-            <small>
-              {repository
-                ? "仅支持字母、数字、点、下划线和短横线；修改别名不影响已挂载的 Workspace 目录。"
-                : "仅支持字母、数字、点、下划线和短横线。"}
-            </small>
-          </label>
-          <label>
-            远程仓库地址
-            <input
-              aria-label="远程仓库地址"
-              value={remoteUrl}
-              required={!repository}
-              placeholder="https://host/team/repo.git 或 git@host:team/repo.git"
-              onChange={(event) => setRemoteUrl(event.target.value)}
-            />
-            <small>支持 HTTPS / SSH；请勿填写密码或令牌。</small>
-          </label>
-          <label>
-            子目录
-            <input
-              aria-label="子目录"
-              value={subpath}
-              placeholder="可选，相对仓库根目录"
-              onChange={(event) => setSubpath(event.target.value)}
-            />
-          </label>
-          <label>
-            基线分支
-            <input
-              aria-label="基线分支"
-              value={compare}
-              required
-              maxLength={200}
-              placeholder="production 或 origin/main"
-              onChange={(event) => setCompare(event.target.value)}
-            />
-            <small>新建分支的默认来源，同时作为提交记录与版本审查的对比基线。</small>
-          </label>
-          <label className="repository-review-toggle">
-            <input
-              type="checkbox"
-              aria-label="参与版本审查"
-              checked={review}
-              onChange={(event) => setReview(event.target.checked)}
-            />
-            <span>参与版本审查</span>
-          </label>
-          {error ? <p role="alert">{error}</p> : null}
-          <div className="dialog-actions">
-            <button type="button" disabled={pending} onClick={onClose}>
-              取消
-            </button>
-            <button className="primary" disabled={pending}>
-              {pending ? "保存中" : repository ? "保存修改" : "确认新增"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </>
+    </AppShell>
   );
 }
 

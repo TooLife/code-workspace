@@ -14,8 +14,18 @@ import { ArrowRight, Calendar, Clock, FolderGit2, GitBranch, Layers, Sparkles } 
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams } from "react-router-dom";
+import { AppShell } from "../../components/AppShell.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
-import { ArchivedNotice, Empty, Icon, notify, Search, ToastMessage } from "../../components/Ui.tsx";
+import {
+  ArchivedNotice,
+  Empty,
+  ErrorState,
+  Icon,
+  NotFoundState,
+  notify,
+  Search,
+  ToastMessage,
+} from "../../components/Ui.tsx";
 import { ScheduleListDialog } from "../requirements/ScheduleListDialog.tsx";
 import { ArchiveReleaseDialog } from "./ArchiveReleaseDialog.tsx";
 import {
@@ -26,12 +36,10 @@ import {
 } from "./PlanActions.tsx";
 import { VersionRequirementsDialog } from "./VersionRequirements.tsx";
 import { ReviewNotify } from "./ReviewNotify.tsx";
-import { PushPlanDialog } from "./PushPlanDialog.tsx";
 import { auditLabel, batchName, daysUntilRelease, releaseDisplayName } from "./release-calendar.ts";
 import { ReleaseDateField } from "./ReleaseDateField.tsx";
-import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
 
-export function VersionsPage({ archived = false }: { archived?: boolean }) {
+export function VersionsPage() {
   const releases = useReleases(100);
   const requirements = useRequirements(100);
   const workspaces = useWorkspaces(100);
@@ -44,7 +52,7 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
   const [search, setSearch] = useState("");
   const all = releases.data?.items ?? [];
   const rows = all
-    .filter((item) => Boolean(item.archived_at) === archived)
+    .filter((item) => !item.archived_at)
     .sort((left, right) => {
       if (!left.release_date && !right.release_date) return 0;
       if (!left.release_date) return 1;
@@ -53,7 +61,7 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
     });
   const activeRequirements = (requirements.data?.items ?? []).filter((item) => !item.cancelled_at);
   const linked = new Set(all.flatMap((item) => item.requirement_ids ?? []));
-  const pending = activeRequirements.filter((item) => !linked.has(item.id) && !archived);
+  const pending = activeRequirements.filter((item) => !linked.has(item.id));
   const allWorkspaces = workspaces.data?.items ?? [];
   const allRepositories = repositories.data?.items ?? [];
   const repoAliasById = new Map(allRepositories.map((repo) => [repo.id, repo.alias]));
@@ -83,29 +91,27 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
   });
 
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter vr-page">
         <header className="agent-page-header">
           <div className="agent-page-title-group">
-            <h1 className="agent-page-title">{archived ? "已归档版本" : "版本"}</h1>
+            <h1 className="agent-page-title">版本</h1>
             <span className="agent-count-pill">{rows.length}</span>
-            {archived ? null : (
-              <div className="vr-header-chips">
-                {numberingEnabled ? (
-                  <span className="vr-meta-chip">
-                    <span>最近已发布</span>
-                    <strong>{numbering.data?.latest || "—"}</strong>
-                  </span>
-                ) : null}
-                <Link
-                  className={"vr-meta-chip is-link" + (pending.length > 0 ? " is-pending" : "")}
-                  to="/versions/unscheduled"
-                >
-                  <span>待排期需求</span>
-                  <strong>{requirements.data ? pending.length : "—"}</strong>
-                </Link>
-              </div>
-            )}
+            <div className="vr-header-chips">
+              {numberingEnabled ? (
+                <span className="vr-meta-chip">
+                  <span>最近已发布</span>
+                  <strong>{numbering.data?.latest || "—"}</strong>
+                </span>
+              ) : null}
+              <Link
+                className={"vr-meta-chip is-link" + (pending.length > 0 ? " is-pending" : "")}
+                to="/versions/unscheduled"
+              >
+                <span>待排期需求</span>
+                <strong>{requirements.data ? pending.length : "—"}</strong>
+              </Link>
+            </div>
           </div>
           <div className="agent-page-actions">
             {rows.length > 0 ? (
@@ -116,40 +122,33 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
                 onChange={setSearch}
               />
             ) : null}
-            {archived ? (
-              <Link className="button-link" to="/versions">
-                返回版本
-              </Link>
-            ) : (
-              <Link className="button-link" to="/versions/archives">
-                归档
-              </Link>
-            )}
-            {archived ? null : (
-              <button type="button" className="primary" onClick={() => setCreating(true)}>
-                新建发布版本
-              </button>
-            )}
+            <Link className="button-link" to="/versions/archives">
+              归档
+            </Link>
+            <button type="button" className="primary" onClick={() => setCreating(true)}>
+              新建发布版本
+            </button>
           </div>
         </header>
-        {releases.isError ? <div className="error-box">版本加载失败</div> : null}
         {releases.isLoading ? (
           <p className="muted">正在加载发布计划…</p>
+        ) : releases.isError ? (
+          <ErrorState
+            title="版本列表加载失败"
+            error={releases.error}
+            onRetry={() => void releases.refetch()}
+          />
         ) : !rows.length ? (
           <div className="vr-empty-state">
-            <h3>{archived ? "还没有归档版本" : "从一个发布日期开始"}</h3>
+            <h3>从一个发布日期开始</h3>
             <p>
-              {archived
-                ? "归档后的版本会出现在这里。"
-                : numberingEnabled
-                  ? "新建版本并安排需求，系统会为有日期的版本自动编号。"
-                  : "新建版本并安排需求，系统默认使用发布日期作为版本名称。"}
+              {numberingEnabled
+                ? "新建版本并安排需求，系统会为有日期的版本自动编号。"
+                : "新建版本并安排需求，系统默认使用发布日期作为版本名称。"}
             </p>
-            {archived ? null : (
-              <button type="button" className="primary" onClick={() => setCreating(true)}>
-                新建发布版本
-              </button>
-            )}
+            <button type="button" className="primary" onClick={() => setCreating(true)}>
+              新建发布版本
+            </button>
           </div>
         ) : !visibleRows.length ? (
           <Empty title="没有匹配的版本" detail="试试更换日期、需求编号、标题或仓库名搜索。" />
@@ -189,6 +188,7 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
                         {showDateTag ? (
                           <span className="vr-date-tag">{batch.release_date}</span>
                         ) : null}
+                        <ArrowRight size={13} className="vr-title-arrow" />
                       </Link>
                       <span className={"vd-status-pill is-" + statusTone}>{statusLabel}</span>
                       <span className="vr-countdown">
@@ -203,46 +203,36 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
                         <span className="vr-metric-dot" />
                         <strong>{plannedRepos.length}</strong> 仓
                       </span>
-                      {!archived ? (
-                        <div className="vr-skill-group">
-                          <Link
-                            className="vr-skill-chip"
-                            to="/chat"
-                            state={buildChatHandoffState({
-                              prefillSkillId: "staging-review",
-                              prefillMentions: [
-                                { type: "release", id: batch.id, label: displayName },
-                              ],
-                            })}
-                            title={"在对话中对 " + displayName + " 执行 /staging-review"}
-                          >
-                            <Sparkles size={11} />
-                            <code>/staging-review</code>
-                          </Link>
-                          <Link
-                            className="vr-skill-chip"
-                            to="/chat"
-                            state={buildChatHandoffState({
-                              prefillSkillId: "push-plan",
-                              prefillMentions: [
-                                { type: "release", id: batch.id, label: displayName },
-                              ],
-                            })}
-                            title={"在对话中为 " + displayName + " 生成 /push-plan"}
-                          >
-                            <Sparkles size={11} />
-                            <code>/push-plan</code>
-                          </Link>
-                        </div>
-                      ) : null}
-                      <Link
-                        className="vr-enter-link"
-                        to={"/versions/" + batch.id}
-                        aria-label={"进入 " + displayName}
-                      >
-                        <span>详情</span>
-                        <ArrowRight size={13} />
-                      </Link>
+                      <div className="vr-skill-group">
+                        <Link
+                          className="vr-skill-chip"
+                          to="/chat"
+                          state={buildChatHandoffState({
+                            prefillSkillId: "staging-review",
+                            prefillMentions: [
+                              { type: "release", id: batch.id, label: displayName },
+                            ],
+                          })}
+                          title={"在对话中对 " + displayName + " 执行 /staging-review"}
+                        >
+                          <Sparkles size={11} />
+                          <code>/staging-review</code>
+                        </Link>
+                        <Link
+                          className="vr-skill-chip"
+                          to="/chat"
+                          state={buildChatHandoffState({
+                            prefillSkillId: "conflict-check",
+                            prefillMentions: [
+                              { type: "release", id: batch.id, label: displayName },
+                            ],
+                          })}
+                          title={"在对话中对 " + displayName + " 执行 /conflict-check"}
+                        >
+                          <Sparkles size={11} />
+                          <code>/conflict-check</code>
+                        </Link>
+                      </div>
                     </div>
                   </header>
                   {batch.notes_md.trim() ? (
@@ -310,7 +300,7 @@ export function VersionsPage({ archived = false }: { archived?: boolean }) {
           />
         ) : null}
       </section>
-    </WorkbenchFrame>
+    </AppShell>
   );
 }
 
@@ -336,47 +326,39 @@ export function UnscheduledPage() {
     return `${item.key} ${item.title} ${slugs}`.toLowerCase().includes(keyword);
   });
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter vd-page">
         <div className="workspace-breadcrumb">
           <Link to="/versions">版本</Link>
           <span>/</span>
           <span>待排期</span>
         </div>
-        <header className="vd-header">
-          <div className="vd-header-main">
-            <div className="vd-title-row">
-              <Layers size={18} className="vd-title-icon" />
-              <h1>待排期</h1>
-              <span className="agent-count-pill">{pending.length}</span>
-            </div>
-            <p className="vd-notes is-empty">
-              未关联版本的需求自动汇总于此。解除版本关联后，需求会重新回到这里。
-            </p>
+        <header className="agent-page-header">
+          <div className="agent-page-title-group">
+            <h1 className="agent-page-title">待排期</h1>
+            <span className="agent-count-pill">{pending.length}</span>
           </div>
-          <div className="vd-header-actions">
-            <button type="button" className="primary" onClick={() => setCreating(true)}>
-              新建发布版本
-            </button>
-          </div>
-        </header>
-        <section className="vd-panel">
-          <div className="vd-panel-head">
-            <div className="vd-panel-title">
-              <Layers size={15} />
-              <h2>待排期需求</h2>
-              <span className="agent-count-pill">{pending.length}</span>
-            </div>
+          <div className="agent-page-actions">
             <Search
               ariaLabel="搜索待排期需求"
               value={search}
               placeholder="搜索编号、标题或 Workspace"
               onChange={setSearch}
             />
+            <button type="button" className="primary" onClick={() => setCreating(true)}>
+              新建发布版本
+            </button>
           </div>
-          {requirements.isError ? <div className="error-box">需求加载失败</div> : null}
+        </header>
+        <section className="vd-panel">
           {requirements.isLoading ? (
             <p className="vd-empty-copy">正在加载需求…</p>
+          ) : requirements.isError ? (
+            <ErrorState
+              title="待排期需求加载失败"
+              error={requirements.error}
+              onRetry={() => void requirements.refetch()}
+            />
           ) : visible.length ? (
             <div className="vd-req-list">
               {visible.map((item) => {
@@ -436,7 +418,7 @@ export function UnscheduledPage() {
           />
         ) : null}
       </section>
-    </WorkbenchFrame>
+    </AppShell>
   );
 }
 
@@ -494,7 +476,7 @@ export function VersionDetailPage() {
   const statusTone = item?.archived_at ? "archived" : item?.published_at ? "published" : "planned";
 
   return (
-    <WorkbenchFrame>
+    <AppShell>
       <section className="page enter version-detail vd-page">
         {planNotice ? <ToastMessage>{planNotice}</ToastMessage> : null}
         <ArchivedNotice archivedAt={item?.archived_at} restoreLabel="前往归档中心恢复版本" />
@@ -504,7 +486,21 @@ export function VersionDetailPage() {
           <span>{displayName}</span>
         </div>
         {!item && releases.isLoading ? <div className="skeleton detail" /> : null}
-        {!item && !releases.isLoading && releases.data ? <p>找不到版本</p> : null}
+        {!item && releases.isError ? (
+          <ErrorState
+            title="版本详情加载失败"
+            error={releases.error}
+            onRetry={() => void releases.refetch()}
+          />
+        ) : null}
+        {!item && !releases.isLoading && !releases.isError && releases.data ? (
+          <NotFoundState
+            title="找不到该版本"
+            detail="该版本可能已被删除，或当前访问链接已失效。"
+            backTo="/versions"
+            backLabel="返回版本列表"
+          />
+        ) : null}
         {item ? (
           <>
             <header className="vd-header">
@@ -515,9 +511,7 @@ export function VersionDetailPage() {
                   {showVersionChip ? <span className="vd-version-pill">{displayName}</span> : null}
                   <span className={"vd-status-pill is-" + statusTone}>{statusLabel}</span>
                 </div>
-                <p className={"vd-notes" + (item.notes_md.trim() ? "" : " is-empty")}>
-                  {item.notes_md.trim() || "未添加版本说明"}
-                </p>
+                {item.notes_md.trim() ? <p className="vd-notes">{item.notes_md.trim()}</p> : null}
               </div>
               <div className="vd-header-actions">
                 <PlanActions release={item} requirements={linked} />
@@ -575,14 +569,13 @@ export function VersionDetailPage() {
                     className="vd-skill-pill"
                     to="/chat"
                     state={buildChatHandoffState({
-                      prefillSkillId: "push-plan",
+                      prefillSkillId: "conflict-check",
                       prefillMentions: [{ type: "release", id: item.id, label: displayName }],
                     })}
                   >
                     <Sparkles size={13} />
-                    <code>/push-plan</code>
+                    <code>/conflict-check</code>
                   </Link>
-                  <PushPlanDialog releaseId={item.id} />
                   {latestReview || (releaseAudit.data?.results?.length ?? 0) > 0 ? (
                     <ReviewNotify
                       releaseId={item.id}
@@ -861,7 +854,7 @@ export function VersionDetailPage() {
           </>
         ) : null}
       </section>
-    </WorkbenchFrame>
+    </AppShell>
   );
 }
 

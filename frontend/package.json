@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:client": "tsx client/main.ts",
+    "dev:client": "tsx watch --clear-screen=false --exclude dist --exclude src --exclude tests client/main.ts",
+    "start:client": "tsx client/main.ts",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "typecheck:web": "tsc -p tsconfig.json --noEmit",
     "typecheck:client": "tsc -p tsconfig.client.json --noEmit",

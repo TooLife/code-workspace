@@ -15,14 +15,14 @@ import {
   type ScriptChanges,
 } from "../../../runtime/index.ts";
 import { getBuiltinSkillDocument } from "../../registry.ts";
-import { createReviewTools } from "../../shared-tools/review-tools.ts";
+import { createLoopStepForwarder } from "../../shared-tools/loop-helpers.ts";
+import { createReviewTools, remoteBranchNames } from "../../shared-tools/review-tools.ts";
 import { resolveTargetRelease } from "../../shared-tools/target-resolver.ts";
 import type {
   LoadedSkillDocument,
   RegisteredSkillHandler,
   SkillChatInvocation,
 } from "../../types.ts";
-import { remoteBranchNames } from "../branch-review/skill.ts";
 
 export type StagingResult = {
   summary: string;
@@ -299,7 +299,20 @@ export const stagingReviewSkillHandler: RegisteredSkillHandler = {
     };
     const t0 = Date.now();
     ctx.emitStep.start(prepStep);
-    const audit = await ctx.ensureReleaseAudit(release.id);
+    let audit: Awaited<ReturnType<NonNullable<typeof ctx.ensureReleaseAudit>>>;
+    try {
+      audit = await ctx.ensureReleaseAudit(release.id);
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : "拉取本机快照失败";
+      ctx.emitStep.done({
+        ...prepStep,
+        duration_ms: Math.max(1, Date.now() - t0),
+        status: "error",
+        summary: message,
+        detail: message,
+      });
+      throw failure;
+    }
     ctx.emitStep.done({
       ...prepStep,
       duration_ms: Math.max(1, Date.now() - t0),
@@ -310,8 +323,6 @@ export const stagingReviewSkillHandler: RegisteredSkillHandler = {
       detail: audit.summary || "",
     });
 
-    let stepSeq = 0;
-    const pendingTools = new Map<string, ChatAgentStep>();
     const result = await reviewSnapshot({
       home: ctx.home,
       releaseId: release.id,
@@ -322,40 +333,11 @@ export const stagingReviewSkillHandler: RegisteredSkillHandler = {
       parentAgentId: ctx.parentAgentId,
       reusedAudit: audit.reused,
       signal: ctx.signal,
-      onStep: (event) => {
-        if (event.kind === "tool_start") {
-          stepSeq += 1;
-          const step: ChatAgentStep = {
-            id: `skill-staging-step-${stepSeq}`,
-            kind: "tool",
-            title: TOOL_LABELS[event.name] || event.name,
-            subtitle: "Skill · staging-review",
-            tool_name: event.name,
-            duration_ms: 0,
-            status: "running",
-            summary: JSON.stringify(event.args),
-            detail: "",
-          };
-          pendingTools.set(`${event.name}:${JSON.stringify(event.args)}`, step);
-          ctx.emitStep.start(step);
-        } else if (event.kind === "tool_done") {
-          const key = `${event.name}:${JSON.stringify(event.args)}`;
-          const prev = pendingTools.get(key);
-          if (prev) {
-            ctx.emitStep.done({
-              ...prev,
-              duration_ms: event.durationMs,
-              status: event.error ? "error" : "completed",
-              summary: event.error || event.summary,
-              detail: JSON.stringify({ args: event.args, result: event.result }, null, 2).slice(
-                0,
-                3000,
-              ),
-            });
-            pendingTools.delete(key);
-          }
-        }
-      },
+      onStep: createLoopStepForwarder(ctx.emitStep, {
+        idPrefix: "skill-staging-step",
+        subtitle: "Skill · staging-review",
+        title: (name) => TOOL_LABELS[name] || name,
+      }),
     });
 
     recordStagingResult(ctx.home, release.id, audit.runId, result);

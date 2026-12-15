@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { VirtualWorkspaceDialog } from "../../src/pages/requirements/VirtualWorkspaceDialog.tsx";
 
 test("未关联快速绑定与工作台创建 Workspace 使用一致的编辑布局并支持粘贴识别", async () => {
@@ -70,7 +70,7 @@ test("未关联快速绑定与工作台创建 Workspace 使用一致的编辑布
   });
   const preview = screen.getByRole("region", { name: "已选择的仓库" });
   expect(preview.textContent).toContain("supply-goods-ms");
-  expect(preview.textContent).toContain("feature/orders");
+  expect(within(preview).getByDisplayValue("feature/orders")).toBeTruthy();
   vi.unstubAllGlobals();
 });
 

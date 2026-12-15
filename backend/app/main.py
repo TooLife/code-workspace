@@ -1,21 +1,19 @@
 from __future__ import annotations
 
-import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.router import api_router
 from app.core.config import get_settings, validate_runtime_security
 from app.core.exceptions import AppError
 from app.core.logging import configure_logging, new_request_id, request_id
 from app.infra.db.session import dispose_engine, get_db_session
-
-log = logging.getLogger(__name__)
 
 
 def import_models() -> None:
@@ -66,7 +64,6 @@ class RequestIdMiddleware:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    import_models()
     yield
     await dispose_engine()
 
@@ -103,13 +100,8 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
-        session_gen = get_db_session()
-        session = await session_gen.__anext__()
-        try:
-            await session.execute(text("SELECT 1"))
-        finally:
-            await session_gen.aclose()
+    async def health(session: AsyncSession = Depends(get_db_session)) -> dict[str, str]:
+        await session.execute(text("SELECT 1"))
         return {"status": "ok"}
 
     app.include_router(api_router, prefix="/api")

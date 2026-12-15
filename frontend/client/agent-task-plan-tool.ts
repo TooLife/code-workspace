@@ -9,6 +9,7 @@ import {
   fetchRepositoryGroups,
   findRepositoryGroup,
   findRequirement,
+  parseTaskRef,
   validateRemoteUrl,
   type RepositoryDto,
   type RequirementDto,
@@ -64,14 +65,6 @@ const ALLOWED_PLAN_INTENTS = new Set<SingleActionIntent>([
   "update_release",
   "update_repository",
 ]);
-
-function parseTaskRef(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed.startsWith("$task:")) return null;
-  const id = trimmed.slice(6).trim();
-  return id || null;
-}
 
 function incrementDraftKey(key: string, offset: number): string {
   if (offset <= 0) return key;

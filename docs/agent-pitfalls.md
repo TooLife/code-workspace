@@ -194,6 +194,46 @@
 - **正确模式**：在 `frontend/client/runtime/ai/flight-recorder.ts` 实现本机无截断 JSONL 飞行记录仪（`~/.cwm-client/agent-runs/`，POSIX `0o600`，FIFO 保留最近 500 次运行，仅由 `127.0.0.1` 本机 `/local/agent/runs/*` 暴露，绝不进 FastAPI/PostgreSQL）；按用户 0 隐藏 0 过滤要求保留完整请求头、本机路径、逐轮 `messages[]`、双版本工具输出、Sub-Agent 内部全循环、`EvidenceLedger` 全量明细与 `ActionCard`/`TaskPlan` 执行轨迹，并通过独立 `/local/agent/runs/:runId/stream` SSE 与 5 视图前端透视台（执行树 / Wire 报文 / 原始流 / 护栏与账本 / 8 层知识图谱）按需呈现（关闭时零开销）。
 - **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/flight-recorder.ts`、`frontend/client/agent-run-routes.ts`、`frontend/client/runtime/ai/{llm-client,chat-agent,agent-loop}.ts`、`frontend/client/skills/builtin/{code-search,staging-review,branch-review,repo-summary,push-plan}/`、`frontend/client/agent-action-executor.ts`、`frontend/src/lib/agent-xray-concepts.ts`、`frontend/src/pages/chat/xray/`；`[已落地][单测]` `frontend/tests/client/xray.test.ts`（主对话、Sub-Agent、护栏、TaskPlan 及 `apiKey` 永不进后端断言）、`frontend/tests/web/xray.test.tsx`（5 视图与 0 隐藏交互断言）。
 
+#### [P-18] 会话自动压缩模型故障、MCP 写操作越权直调或声明式自定义 Skill 滥用写工具
+
+- **分类**：上下文与 Token 治理 / 写操作安全与部分失败
+- **踩坑现象 / 风险**：长会话触发自动 Compaction 时若摘要模型超时或报错直接抛异常会阻断正常对话；接入外部 MCP 服务器后若不区分只读与写操作会绕过人工确认卡片；开放自定义 `mode: isolated` Skill 若不限制声明工具白名单会导致未注册的孤儿内置 Skill 脑裂复发（P-14）或越权修改数据。
+- **根因**：把扩展能力（摘要压缩、外部 MCP、声明式 Skill）当成无约束直通路径，缺少降级回退、读写分层门禁和显式白名单校验。
+- **正确模式**：Compaction 模型调用失败时降级为确定性摘录 `buildExtractiveFallbackSummary()` 并记录 `P-18_compaction_fallback` 护栏，绝不阻断主对话；本机 MCP 客户端按 `ToolAnnotations` 与 `approvalPolicy` 判定只读，所有非只读 MCP 工具统一收口为 `call_mcp_tool` 确认卡片，且敏感 Header/Env 凭证对外脱敏；声明式自定义隔离 Skill 仅在显式声明 `runner: declarative` 或非空受控只读工具白名单时才生效，空 `tools` 的孤儿隔离 Skill 仍按 P-14 保持隔离过滤。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/compaction.ts`、`frontend/client/runtime/mcp/{types,client}.ts`、`frontend/client/mcp-routes.ts`、`frontend/client/skills/declarative-runner.ts`、`frontend/client/skills/runner.ts`；`[已落地][单测]` `frontend/tests/client/agent-extensions.test.ts`、`frontend/tests/client/skills.test.ts`、`backend/tests/api/test_chats.py`。
+
+#### [P-19] 模型传参漂移绕过工具前置校验，导致脏参数直达业务处理函数或报错信息模糊
+
+- **分类**：工具设计与查询下推
+- **踩坑现象 / 风险**：LLM 在 Function Calling 中偶尔遗漏 `required` 字段、传入错误类型（如把 `integer`/`array` 写成 `string`）或超出枚举/边界，若不按工具声明的 JSON Schema 在执行前统一拦截，脏参数会穿透到业务函数或外部接口导致难排查的隐式失败。
+- **根因**：仅依赖 `JSON.parse()` 校验对象结构，缺少运行时 JSON Schema 统一前置校验层。
+- **正确模式**：在 `frontend/client/runtime/ai/schema-validator.ts` 提供轻量零依赖 JSON Schema 校验器，并在 `runChatAgentTurn` 与 `runAgentLoop` 调用 `tool.execute(args)` 前强制校验；不通过时不执行工具、直接返回包含 `validationErrors` 的结构化纠偏错误并记录 `P-19_tool_schema_validation` 透视台事件，引导模型下一轮自动修正。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/schema-validator.ts`、`frontend/client/runtime/ai/{chat-agent,agent-loop}.ts`；`[已落地][单测]` `frontend/tests/client/agent-core-pillars.test.ts`。
+
+#### [P-20] LLM 网关或幂等 MCP 遇到 429/5xx 瞬态抖动直接中断多轮长任务
+
+- **分类**：长任务与生命周期
+- **踩坑现象 / 风险**：多轮 ReAct 或波次并发 Sub-Agent 运行中遇到模型网关限流（HTTP 429）或 502/503 网关抖动时，单次失败即抛出异常导致前面十几轮已取证成果作废；反之若无差别重试 401/400 或忽略 `deadline`，又会导致无效重试与超时雪崩。
+- **根因**：HTTP 客户端缺少按状态码/网络异常分类的指数退避与随机抖动（Exponential Backoff + Jitter）重试策略。
+- **正确模式**：在 `frontend/client/runtime/ai/retry.ts` 实现受控退避重试器：仅重试 `408/429/5xx` 与瞬态断链，优先遵循 `Retry-After` 头，绝不重试 `400/401/403/404` 或已取消的 `AbortSignal`，且绝不越过调用方剩余 `deadlineMs`；每次退避通过 `onRetry` 向透视台记录 `P-20_llm_backoff_retry` 事件。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/retry.ts`、`frontend/client/runtime/ai/llm-client.ts`、`frontend/client/runtime/mcp/client.ts`；`[已落地][单测]` `frontend/tests/client/agent-core-pillars.test.ts`。
+
+#### [P-21] 跨轮重复参数/空查打转死循环消耗全部预算且缺乏状态机断点与反思闭环
+
+- **分类**：长任务与生命周期 / 输出解析与防幻觉
+- **踩坑现象 / 风险**：单轮去重（P-06）无法阻止模型跨多个轮次重复调用相同失败/空查工具，直到耗尽 30 轮上限；重型隔离 Skill 缺少显式 StateGraph 节点快照导致中途失败无法断点续跑；证据账本检出未实读引用后此前仅附页脚告警而未自动反思修订。
+- **根因**：缺少跨轮语义死循环检测器、持久化 StateGraph Checkpointer 以及 Evaluator/Critic 有界反思闭环。
+- **正确模式**：新增 `DoomLoopDetector`（`doom-loop.ts`）识别跨轮同参重复、连续报错与空查打转，首次注入纠偏提示、再次触发即熔断摘除工具收口（`P-21_doom_loop_detected` / `P-21_doom_loop_forced_close`）；新增 `StateGraph` + `FileCheckpointer`（`state-graph.ts`）为 `/code-search`、`/impact-analysis`、`/conflict-check` 提供条件边短路、HITL `interruptBefore` 与按 `threadId` 磁盘检查点恢复；新增 `runGroundedReflection`（`reflection.ts`）在证据账本检出未核验坐标时有界触发 Critic 修订并坚持无改善不覆盖。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/{doom-loop,state-graph,reflection,long-term-memory}.ts`、`frontend/client/skills/builtin/{code-search,impact-analysis,conflict-check}/skill.ts`；`[已落地][单测]` `frontend/tests/client/agent-core-pillars.test.ts`、`frontend/tests/web/xray.test.tsx`。
+
+#### [P-22] 主对话需审批 MCP 工具走终态卡片直接终结回合且丢失观测结果，割裂 Planner-Executor 多步推理
+
+- **分类**：长任务与生命周期 / 写操作安全与部分失败
+- **踩坑现象 / 风险**：用户发起依赖多步探索的任务（如通过 MySQL MCP 查库 → 查表 → 查商品基础单位）时，首个需审批工具（如 `execute_sql`）触发 `call_mcp_tool` 确认卡片并立刻结束本轮对话；用户点击确认执行完卡片后，任务停在卡片结果不再自动继续规划下一轮，且即使手工追问，`formatActionCardsForHistory()` 也丢弃了 `call_mcp_tool` 的 `result.text`。
+- **根因**：把「推理中途需要拿到真实观测再继续规划的 Tool-level HITL 审批」混同于「终态业务写操作卡片」；主对话 `runChatAgentTurn` 未接入 `StateGraph` + `FileCheckpointer` 的 `interruptBefore` / `resume` 状态机，卡片执行接口 `/local/agent/actions/:cardId/execute` 仅更新卡片状态后即终止，没有将真实输出回填回 `tool_call_id` 并恢复 Planner 循环。
+- **正确模式**：主对话 `runChatAgentTurn` 以 `StateGraph("chat-agent-loop")`（`planner → execute_tools → interruptBefore(apply_approval) → planner`）编排并配以 `LazyInterruptFileCheckpointer`（正常对话零磁盘开销，遇 HITL 工具审批中断即原子刷盘完整消息/预算/死循环快照）；通过 `ChatAgentTool.prepareApproval` 区分可恢复工具审批与终态 `propose_*` 卡片，在卡片 `preview` 绑定 `checkpoint_thread_id` 与 `checkpoint_tool_call_id`；新增 `POST /local/agent/sessions/:id/resume` 按真实卡片状态（含用户编辑参数、并行多卡齐备校验与取消/失败回填）恢复同一 `threadId` 续跑，前端在卡片确认成功后自动流式续跑并保留断连/刷新兜底恢复按钮；同时在 `formatActionCardsForHistory()` 中保留 `call_mcp_tool` 参数与输出摘要。
+- **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/{state-graph,chat-agent,doom-loop}.ts`、`frontend/client/{mcp-routes,agent-routes,agent-action-executor}.ts`、`frontend/src/api/chat.ts`、`frontend/src/pages/chat/{ChatActionCard,ChatPage}.tsx`；`[已落地][单测]` `frontend/tests/client/chat-checkpoint-resume.test.ts`（双断点连续 SQL 推理、跨进程重启持久化恢复、用户改参回填、并行双卡分步审批与取消卡片）、`frontend/tests/client/agent-extensions.test.ts`、`frontend/tests/web/chat.test.tsx`。
+
 ---
 
 ## 新增记录模板

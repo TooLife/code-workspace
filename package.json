@@ -9,12 +9,12 @@
     "frontend"
   ],
   "scripts": {
-    "dev:web": "npm --workspace @code-workspace/frontend run dev",
-    "dev:client": "npm --workspace @code-workspace/frontend run dev:client",
+    "dev:web": "npm --workspace @code-workspace/frontend run dev --",
+    "dev:client": "npm --workspace @code-workspace/frontend run dev:client --",
     "build": "npm --workspace @code-workspace/frontend run build",
     "typecheck": "npm --workspace @code-workspace/frontend run typecheck",
     "test": "npm --workspace @code-workspace/frontend run test",
-    "start": "npm --workspace @code-workspace/frontend run dev:client",
+    "start": "npm --workspace @code-workspace/frontend run start:client --",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint:tokens": "npm --workspace @code-workspace/frontend run lint:tokens",

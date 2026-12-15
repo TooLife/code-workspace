@@ -20,7 +20,7 @@ export function windowsCommandAvailable(command: string): boolean {
 export function windowsProtocolRegistered(scheme: string): boolean {
   for (const root of ["HKCU\\Software\\Classes\\", "HKLM\\Software\\Classes\\"]) {
     try {
-      execFileSync("reg", ["query", root + scheme], { stdio: "ignore" });
+      execFileSync("reg", ["query", root + scheme], { stdio: "ignore", timeout: 2000 });
       return true;
     } catch {
       // Try the next registry hive.
@@ -31,14 +31,24 @@ export function windowsProtocolRegistered(scheme: string): boolean {
 
 export function windowsIdeaExecutable(): string {
   const roots = [
-    path.join(process.env.ProgramFiles || "", "JetBrains"),
-    path.join(process.env["ProgramFiles(x86)"] || "", "JetBrains"),
-    path.join(process.env.LOCALAPPDATA || "", "JetBrains", "Toolbox", "apps"),
-  ];
+    process.env.ProgramFiles ? path.join(process.env.ProgramFiles, "JetBrains") : "",
+    process.env["ProgramFiles(x86)"]
+      ? path.join(process.env["ProgramFiles(x86)"], "JetBrains")
+      : "",
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "JetBrains", "Toolbox", "apps")
+      : "",
+  ].filter(Boolean);
   const found: string[] = [];
   const walk = (directory: string, depth: number) => {
     if (depth < 0 || !fs.existsSync(directory)) return;
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
       const target = path.join(directory, entry.name);
       if (entry.isFile() && /^idea64\.exe$/i.test(entry.name)) found.push(target);
       else if (entry.isDirectory()) walk(target, depth - 1);
@@ -51,10 +61,16 @@ export function windowsIdeaExecutable(): string {
 }
 
 export function windowsCodexExecutable(): string {
-  const root = path.join(process.env.LOCALAPPDATA || "", "OpenAI", "Codex", "bin");
+  if (!process.env.LOCALAPPDATA) return "";
+  const root = path.join(process.env.LOCALAPPDATA, "OpenAI", "Codex", "bin");
   if (!fs.existsSync(root)) return "";
-  const matches = fs
-    .readdirSync(root, { withFileTypes: true })
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return "";
+  }
+  const matches = entries
     .filter((entry) => entry.isDirectory())
     .map((entry) => path.join(root, entry.name, "codex.exe"))
     .filter((candidate) => fs.existsSync(candidate))
@@ -66,9 +82,9 @@ export function windowsAntigravityExecutable(): string {
   const local = process.env.LOCALAPPDATA || "";
   const programFiles = process.env.ProgramFiles || "";
   const candidates = [
-    path.join(local, "Programs", "Antigravity", "Antigravity.exe"),
-    path.join(programFiles, "Antigravity", "Antigravity.exe"),
-  ];
+    local ? path.join(local, "Programs", "Antigravity", "Antigravity.exe") : "",
+    programFiles ? path.join(programFiles, "Antigravity", "Antigravity.exe") : "",
+  ].filter(Boolean);
   return candidates.find((candidate) => fs.existsSync(candidate)) || "";
 }
 
@@ -76,29 +92,66 @@ export function windowsCliShim(ide: "cursor" | "vscode" | "grok-build"): string 
   const local = process.env.LOCALAPPDATA || "";
   const programFiles = process.env.ProgramFiles || "";
   const programFilesX86 = process.env["ProgramFiles(x86)"] || "";
-  const candidates =
+  const candidates = (
     ide === "cursor"
       ? [
-          path.join(local, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd"),
-          path.join(local, "Programs", "Cursor", "resources", "app", "bin", "cursor.cmd"),
+          local
+            ? path.join(local, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd")
+            : "",
+          local
+            ? path.join(local, "Programs", "Cursor", "resources", "app", "bin", "cursor.cmd")
+            : "",
         ]
       : ide === "grok-build"
         ? [
-            path.join(local, "Programs", "grok-build", "resources", "app", "bin", "grok-build.cmd"),
-            path.join(local, "Programs", "Grok Build", "resources", "app", "bin", "grok-build.cmd"),
-            path.join(programFiles, "Grok Build", "resources", "app", "bin", "grok-build.cmd"),
-            path.join(local, "Programs", "cursor", "resources", "app", "bin", "grok-build.cmd"),
-            path.join(local, "Programs", "Cursor", "resources", "app", "bin", "grok-build.cmd"),
-            path.join(local, "Programs", "grok-build", "Grok Build.exe"),
-            path.join(local, "Programs", "Grok Build", "Grok Build.exe"),
-            path.join(programFiles, "Grok Build", "Grok Build.exe"),
+            local
+              ? path.join(
+                  local,
+                  "Programs",
+                  "grok-build",
+                  "resources",
+                  "app",
+                  "bin",
+                  "grok-build.cmd",
+                )
+              : "",
+            local
+              ? path.join(
+                  local,
+                  "Programs",
+                  "Grok Build",
+                  "resources",
+                  "app",
+                  "bin",
+                  "grok-build.cmd",
+                )
+              : "",
+            programFiles
+              ? path.join(programFiles, "Grok Build", "resources", "app", "bin", "grok-build.cmd")
+              : "",
+            local
+              ? path.join(local, "Programs", "cursor", "resources", "app", "bin", "grok-build.cmd")
+              : "",
+            local
+              ? path.join(local, "Programs", "Cursor", "resources", "app", "bin", "grok-build.cmd")
+              : "",
+            local ? path.join(local, "Programs", "grok-build", "Grok Build.exe") : "",
+            local ? path.join(local, "Programs", "Grok Build", "Grok Build.exe") : "",
+            programFiles ? path.join(programFiles, "Grok Build", "Grok Build.exe") : "",
           ]
         : [
-            path.join(local, "Programs", "Microsoft VS Code", "bin", "code.cmd"),
-            path.join(programFiles, "Microsoft VS Code", "bin", "code.cmd"),
-            path.join(programFilesX86, "Microsoft VS Code", "bin", "code.cmd"),
-          ];
+            local ? path.join(local, "Programs", "Microsoft VS Code", "bin", "code.cmd") : "",
+            programFiles ? path.join(programFiles, "Microsoft VS Code", "bin", "code.cmd") : "",
+            programFilesX86
+              ? path.join(programFilesX86, "Microsoft VS Code", "bin", "code.cmd")
+              : "",
+          ]
+  ).filter(Boolean);
   return candidates.find((candidate) => fs.existsSync(candidate)) || "";
+}
+
+function quotePowerShellSingle(value: string): string {
+  return "'" + value.replace(/'/g, "''") + "'";
 }
 
 export function launchWindowsCli(
@@ -106,6 +159,7 @@ export function launchWindowsCli(
   configuredCommand: string,
   fallbackName: string,
   workingDirectory: string,
+  extraArgs: string[] = [],
 ): Promise<void> {
   const fallback = configuredCommand || fallbackName;
   const command =
@@ -123,6 +177,34 @@ export function launchWindowsCli(
       ),
     );
   const comspec = process.env.ComSpec || "cmd.exe";
+  if (extraArgs.length > 0) {
+    // Use PowerShell single-quoted literals to preserve UTF-8 / Chinese / multiline prompts safely
+    const psArgs = extraArgs.map(quotePowerShellSingle).join(" ");
+    const psCommand = `Set-Location -LiteralPath ${quotePowerShellSingle(workingDirectory)}; & ${quotePowerShellSingle(command)} ${psArgs}`;
+    const child = spawn(
+      comspec,
+      [
+        "/d",
+        "/c",
+        "start",
+        '""',
+        "powershell",
+        "-NoExit",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        psCommand,
+      ],
+      {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+      },
+    );
+    child.once("error", () => {});
+    child.unref();
+    return Promise.resolve();
+  }
   const script = "cd /d " + quoteWindows(workingDirectory) + " && " + quoteWindows(command);
   const child = spawn(comspec, ["/d", "/c", "start", '""', "cmd", "/k", script], {
     detached: true,

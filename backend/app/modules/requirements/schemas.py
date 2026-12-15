@@ -18,6 +18,9 @@ class RequirementResponse(BaseModel):
     key: str
     title: str
     content_md: str
+    predev_analysis_md: str = ""
+    predev_analysis_json: str = ""
+    predev_analysis_updated_at: datetime | None = None
     cancelled_at: datetime | None
     created_at: datetime
     updated_at: datetime
@@ -72,3 +75,28 @@ class ImportRequirementsResponse(BaseModel):
 
 class CreateAcceptanceItemRequest(BaseModel):
     content: str = Field(min_length=1, max_length=500)
+
+
+class SavePredevAnalysisRequest(BaseModel):
+    markdown: str = Field(default="", max_length=200_000)
+    analysis_json: str = Field(default="", max_length=100_000)
+
+
+class RequirementCollisionItem(BaseModel):
+    requirement_id: uuid.UUID
+    requirement_key: str
+    requirement_title: str
+    shared_repository_ids: list[uuid.UUID]
+    shared_repository_aliases: list[str]
+    workspace_slugs: list[str] = Field(default_factory=list)
+    release_id: uuid.UUID | None = None
+    release_name: str | None = None
+    release_date: str | None = None
+    has_predev_analysis: bool = False
+    overlapping_code_anchors: list[str] = Field(default_factory=list)
+
+
+class RequirementCollisionsResponse(BaseModel):
+    repository_ids: list[uuid.UUID]
+    repository_aliases: list[str]
+    items: list[RequirementCollisionItem]

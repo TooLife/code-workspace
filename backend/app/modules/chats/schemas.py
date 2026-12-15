@@ -29,6 +29,8 @@ ActionIntent = Literal[
     "archive_release",
     "send_notification",
     "manage_repository_group",
+    "call_mcp_tool",
+    "upsert_mcp_server",
 ]
 
 
@@ -92,14 +94,6 @@ class CreateChatMessageRequest(BaseModel):
     action_cards: list[CreateActionCardInput] = Field(default_factory=list)
 
 
-class UpdateChatMessageRequest(BaseModel):
-    content_md: str | None = None
-    steps: list[ChatStep] | None = None
-    status: ChatMessageStatus | None = None
-    error_message: str | None = None
-    action_cards: list[CreateActionCardInput] | None = None
-
-
 class ChatMessageResponse(BaseModel):
     id: uuid.UUID
     session_id: uuid.UUID
@@ -122,6 +116,8 @@ class CreateChatSessionRequest(BaseModel):
 class UpdateChatSessionRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     pinned: bool | None = None
+    summary_md: str | None = None
+    summary_upto_seq: int | None = Field(default=None, ge=0)
 
 
 class ChatSessionSummaryResponse(BaseModel):
@@ -129,6 +125,9 @@ class ChatSessionSummaryResponse(BaseModel):
     title: str
     pinned: bool
     last_message_at: datetime | None = None
+    summary_md: str = ""
+    summary_upto_seq: int = 0
+    compacted_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -142,3 +141,19 @@ class PaginatedChatSessionsResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class ChatMessageSearchHit(BaseModel):
+    message_id: uuid.UUID
+    session_id: uuid.UUID
+    session_title: str
+    seq: int
+    role: str
+    snippet: str
+    created_at: datetime
+
+
+class ChatMessageSearchResponse(BaseModel):
+    query: str
+    items: list[ChatMessageSearchHit]
+    total: int

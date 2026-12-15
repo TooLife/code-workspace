@@ -1,4 +1,4 @@
-/* Agent X-Ray full-fidelity inspector drawer using design-system tokens only. */
+/* Agent X-Ray monochrome inspector drawer using design-system tokens only. */
 .chat-workspace-split {
   display: flex;
   flex: 1;
@@ -22,9 +22,9 @@
   height: 30px;
   min-height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 8px;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
   color: var(--color-sidebar-muted);
   font-size: 12px;
   font-weight: 500;
@@ -36,16 +36,16 @@
 }
 
 .chat-xray-toggle:hover {
-  background: var(--color-chat-canvas);
+  background: var(--color-agent-subtle);
   color: var(--color-agent-ink);
   border-color: var(--color-agent-border-strong);
 }
 
 .chat-xray-toggle.is-open {
-  background: var(--color-linked-bg);
-  border-color: var(--color-blue-5);
-  color: var(--color-accent);
-  font-weight: 600;
+  background: var(--color-agent-ink);
+  border-color: var(--color-agent-ink);
+  color: var(--color-agent-surface);
+  font-weight: 500;
 }
 
 .chat-msg-xray-btn {
@@ -55,18 +55,22 @@
   height: 26px;
   min-height: 26px;
   padding: 0 8px;
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 6px;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
   color: var(--color-sidebar-muted);
   font-size: 12px;
   cursor: pointer;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
 }
 
 .chat-msg-xray-btn:hover {
-  background: var(--color-linked-bg);
-  border-color: var(--color-blue-5);
-  color: var(--color-accent);
+  background: var(--color-agent-subtle);
+  border-color: var(--color-agent-border-strong);
+  color: var(--color-agent-ink);
 }
 
 .xray-drawer {
@@ -75,8 +79,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-left: 1px solid var(--color-chat-border);
-  background: var(--color-chat-canvas);
+  border-left: 1px solid var(--color-agent-border);
+  background: var(--color-agent-subtle);
   flex-shrink: 0;
 }
 
@@ -89,21 +93,29 @@
   border-left: 0;
 }
 
+/* Unified monochrome top chrome */
+.xray-top {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 8px;
+  border-bottom: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
+  flex-shrink: 0;
+}
+
 .xray-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-chat-surface);
-  flex-shrink: 0;
+  gap: 8px;
+  min-height: 28px;
 }
 
 .xray-header-title {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   font-size: 13px;
   color: var(--color-agent-ink);
@@ -112,19 +124,8 @@
 .xray-header-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
-}
-
-.xray-zero-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--color-linked-bg);
-  color: var(--color-accent);
-  border: 1px solid var(--color-linked-border, var(--color-blue-5));
-  white-space: nowrap;
 }
 
 .xray-live-pill {
@@ -132,8 +133,8 @@
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
+  font-weight: 500;
+  padding: 1px 7px;
   border-radius: 999px;
   background: var(--color-local-bg);
   color: var(--color-local);
@@ -144,108 +145,318 @@
 .xray-run-selector-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-chat-surface);
-  flex-shrink: 0;
+  min-width: 0;
 }
 
-.xray-run-select-label {
+.xray-run-selector-bar select {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--color-agent-border);
+  border-radius: 7px;
+  background: var(--color-agent-subtle);
+  color: var(--color-agent-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.xray-run-selector-bar select:hover,
+.xray-run-selector-bar select:focus {
+  border-color: var(--color-agent-border-strong);
+  background: var(--color-agent-surface);
+  outline: none;
+}
+
+.xray-telemetry-strip {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
+  min-height: 22px;
+  font-size: 11.5px;
   color: var(--color-sidebar-muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.xray-run-select-label select {
-  flex: 1;
+.xray-telemetry-metrics {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--color-chat-border);
-  border-radius: 7px;
-  background: var(--color-chat-canvas);
-  color: var(--color-agent-ink);
-  font-size: 12px;
+  flex-wrap: wrap;
 }
 
-.xray-kpi-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-agent-subtle);
+.xray-telemetry-metrics .is-warn {
+  color: var(--color-warning);
+  font-weight: 600;
+}
+
+.xray-telemetry-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--color-agent-ink);
+}
+
+.xray-telemetry-status.is-failed {
+  color: var(--color-danger);
+}
+
+.xray-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-sidebar-muted);
   flex-shrink: 0;
 }
 
-.xray-drawer.is-fullscreen .xray-kpi-strip {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+.xray-status-dot.is-ok {
+  background: var(--color-success-bright);
 }
 
-.xray-kpi-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border: 1px solid var(--color-chat-border);
-  border-radius: 8px;
-  background: var(--color-chat-surface);
-  min-width: 0;
+.xray-status-dot.is-failed {
+  background: var(--color-danger);
 }
 
-.xray-kpi-item span {
+.xray-status-dot.is-running {
+  background: var(--color-agent-ink);
+}
+
+.xray-telemetry-sep {
+  color: var(--color-border-strong);
+}
+
+.xray-telemetry-model {
+  font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--color-sidebar-muted);
-}
-
-.xray-kpi-item strong {
-  font-size: 12px;
-  color: var(--color-agent-ink);
+  color: var(--color-ink-secondary);
+  background: var(--color-chip);
+  padding: 0 5px;
+  border-radius: 4px;
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.xray-arch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--color-agent-border);
+  border-radius: 999px;
+  background: var(--color-agent-surface);
+  color: var(--color-ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.xray-arch-toggle:hover,
+.xray-arch-toggle.is-open {
+  border-color: var(--color-agent-border-strong);
+  background: var(--color-agent-subtle);
+  color: var(--color-agent-ink);
+}
+
+.xray-arch-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border: 1px solid var(--color-agent-border);
+  border-radius: 7px;
+  background: var(--color-agent-subtle);
+}
+
+.xray-arch-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
+  color: var(--color-ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.xray-arch-pill:hover {
+  border-color: var(--color-agent-ink);
+  color: var(--color-agent-ink);
+}
+
+.xray-tabs-wrap {
+  display: flex;
+  min-width: 0;
+}
+
 .xray-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 14px 0;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-chat-surface);
-  flex-shrink: 0;
-  overflow-x: auto;
+  gap: 2px;
+  width: 100%;
+  padding: 2px;
+  border: 1px solid var(--color-agent-border);
+  border-radius: 8px;
+  background: var(--color-chip);
 }
 
 .xray-tabs button {
-  padding: 7px 10px;
-  border: 0;
-  border-bottom: 2px solid transparent;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--color-sidebar-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.xray-tabs button small {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.xray-tabs button small.is-warn {
+  color: var(--color-warning);
+  opacity: 1;
+  font-weight: 600;
+}
+
+.xray-tabs button:hover {
+  color: var(--color-agent-ink);
 }
 
 .xray-tabs button.active {
-  color: var(--color-accent);
-  border-bottom-color: var(--color-accent);
+  border-color: var(--color-agent-border);
+  background: var(--color-agent-surface);
+  color: var(--color-agent-ink);
   font-weight: 600;
+  box-shadow: 0 1px 2px var(--color-shadow-xs);
+}
+
+.xray-error-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--color-danger-border);
+  border-left: 3px solid var(--color-danger);
+  background: var(--color-danger-bg);
+  flex-shrink: 0;
+}
+
+.xray-error-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.xray-error-banner-head strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-danger);
+}
+
+.xray-error-jump {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-agent-surface);
+  color: var(--color-danger);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.xray-error-jump:hover {
+  border-color: var(--color-danger);
+}
+
+.xray-error-message {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-agent-ink);
+  word-break: break-word;
+}
+
+.xray-error-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.xray-error-meta code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
+  color: var(--color-agent-ink);
+  font-size: 11px;
+}
+
+.xray-error-raw {
+  font-size: 11px;
+  color: var(--color-sidebar-muted);
+}
+
+.xray-error-raw summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.xray-error-raw pre {
+  margin: 5px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
+  color: var(--color-agent-ink);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .xray-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px 20px;
+  padding: 10px 12px 18px;
 }
 
 .xray-section-stack {
@@ -255,9 +466,9 @@
 }
 
 .xray-card {
-  border: 1px solid var(--color-chat-border);
-  border-radius: 10px;
-  background: var(--color-chat-surface);
+  border: 1px solid var(--color-agent-border);
+  border-radius: 9px;
+  background: var(--color-agent-surface);
   overflow: hidden;
 }
 
@@ -267,9 +478,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
+  padding: 8px 11px;
   border: 0;
-  background: var(--color-agent-subtle);
+  background: var(--color-agent-surface);
   color: var(--color-agent-ink);
   font-size: 12px;
   text-align: left;
@@ -277,7 +488,7 @@
 }
 
 .xray-card-head-btn:hover {
-  background: var(--color-neutral-light-4);
+  background: var(--color-agent-subtle);
 }
 
 .xray-card-head-left {
@@ -289,8 +500,8 @@
 }
 
 .xray-card-body {
-  padding: 10px 12px;
-  border-top: 1px solid var(--color-chat-border);
+  padding: 10px 11px;
+  border-top: 1px solid var(--color-agent-border);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -306,20 +517,20 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--color-chat-border);
+  padding: 9px 10px;
+  border: 1px solid var(--color-agent-border);
   border-radius: 8px;
-  background: var(--color-chat-canvas);
+  background: var(--color-agent-subtle);
 }
 
 .xray-wire-pane.is-response {
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
 }
 
 .xray-wire-pane-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
   font-size: 12px;
   font-weight: 600;
@@ -328,36 +539,38 @@
 
 .xray-wire-pane-title code {
   font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--color-neutral-light-4);
-  color: var(--color-blue-7);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--color-chip);
+  color: var(--color-ink-secondary);
   word-break: break-all;
 }
 
 .xray-code-block {
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 8px;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
   overflow: hidden;
 }
 
 .xray-code-block.is-thinking {
-  border-color: var(--color-blue-5);
+  border-left: 3px solid var(--color-agent-ink);
 }
 
 .xray-code-block.is-tool {
-  border-color: var(--color-chat-skill-border);
+  border-left: 3px solid var(--color-chat-skill-ink);
 }
 
 .xray-code-block.is-warn {
-  border-color: var(--color-amber-4);
-  background: var(--color-neutral-light-20);
+  border-color: var(--color-warning-border);
+  border-left: 3px solid var(--color-warning);
+  background: var(--color-warning-bg);
 }
 
 .xray-code-block.is-error {
-  border-color: var(--color-red-2);
-  background: var(--color-neutral-light-21);
+  border-color: var(--color-danger-border);
+  border-left: 3px solid var(--color-danger);
+  background: var(--color-danger-bg);
 }
 
 .xray-code-head {
@@ -366,16 +579,16 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-neutral-light-3);
+  border-bottom: 1px solid var(--color-agent-border);
+  background: var(--color-agent-subtle);
   font-size: 11px;
   font-weight: 600;
-  color: var(--color-blue-3);
+  color: var(--color-ink-secondary);
 }
 
 .xray-code-block pre {
   margin: 0;
-  padding: 10px;
+  padding: 9px 10px;
   font-size: 11.5px;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -390,26 +603,28 @@
 .xray-history-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   padding: 8px;
 }
 
 .xray-wire-msg,
 .xray-history-item {
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 7px;
-  background: var(--color-chat-canvas);
+  background: var(--color-agent-subtle);
   overflow: hidden;
 }
 
 .xray-wire-msg.is-new {
-  border-color: var(--color-blue-5);
-  background: var(--color-linked-bg);
+  border-color: var(--color-agent-border-strong);
+  border-left: 3px solid var(--color-agent-ink);
+  background: var(--color-agent-surface);
 }
 
 .xray-history-item.is-trimmed {
-  border-color: var(--color-red-2);
-  background: var(--color-neutral-light-21);
+  border-color: var(--color-danger-border);
+  border-left: 3px solid var(--color-danger);
+  background: var(--color-danger-bg);
 }
 
 .xray-wire-msg-head,
@@ -419,8 +634,8 @@
   gap: 6px;
   flex-wrap: wrap;
   padding: 5px 8px;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-chat-surface);
+  border-bottom: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
   font-size: 11px;
 }
 
@@ -431,21 +646,21 @@
 }
 
 .xray-role-badge {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--color-neutral-light-5);
-  color: var(--color-blue-3);
+  border-radius: 4px;
+  background: var(--color-chip);
+  color: var(--color-ink-secondary);
 }
 
 .xray-role-badge.is-system {
-  color: var(--color-ctx-system);
+  color: var(--color-sidebar-muted);
 }
 
 .xray-role-badge.is-user {
-  color: var(--color-accent);
-  background: var(--color-linked-bg);
+  color: var(--color-agent-ink);
+  background: var(--color-surface-hover);
 }
 
 .xray-role-badge.is-assistant {
@@ -454,52 +669,66 @@
 }
 
 .xray-role-badge.is-tool {
-  color: var(--color-ctx-tools);
-  background: var(--color-neutral-light-158);
+  color: var(--color-chat-skill-ink);
+  background: var(--color-chat-skill-bg);
 }
 
+/* Monochrome-first event tags with restrained semantic accents */
 .xray-tag {
-  font-size: 10.5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
   font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--color-neutral-light-5);
-  color: var(--color-blue-3);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--color-agent-border);
+  background: var(--color-chip);
+  color: var(--color-ink-secondary);
   white-space: nowrap;
 }
 
 .xray-tag.is-context,
-.xray-tag.is-context_assembled {
-  background: var(--color-local-bg);
-  color: var(--color-local);
+.xray-tag.is-context_assembled,
+.xray-tag.is-memory_event {
+  background: var(--color-agent-subtle);
+  color: var(--color-ink-secondary);
 }
 
 .xray-tag.is-wire,
 .xray-tag.is-llm_request,
-.xray-tag.is-llm_response {
-  background: var(--color-linked-bg);
-  color: var(--color-accent);
+.xray-tag.is-llm_response,
+.xray-tag.is-graph_checkpoint {
+  background: var(--color-surface-muted);
+  color: var(--color-agent-ink);
 }
 
 .xray-tag.is-tool,
 .xray-tag.is-tool_execution,
 .xray-tag.is-agent_start {
-  background: var(--color-chat-skill-bg);
-  color: var(--color-chat-skill-ink);
+  background: var(--color-agent-subtle);
+  border-color: var(--color-agent-border-strong);
+  color: var(--color-ink-strong);
+}
+
+.xray-tag.is-reflection_eval {
+  background: var(--color-local-bg);
+  border-color: var(--color-local-border);
+  color: var(--color-local);
 }
 
 .xray-tag.is-guardrail_event {
-  background: var(--color-neutral-light-20);
-  color: var(--color-amber-4);
+  background: var(--color-warning-bg);
+  border-color: var(--color-warning-border);
+  color: var(--color-warning);
 }
 
 .xray-badge {
   font-size: 10.5px;
   padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--color-neutral-light-4);
-  color: var(--color-sidebar-muted);
+  border-radius: 4px;
+  background: var(--color-chip);
+  color: var(--color-ink-secondary);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .xray-badge.is-ok {
@@ -508,29 +737,30 @@
 }
 
 .xray-badge.is-accent {
-  background: var(--color-linked-bg);
-  color: var(--color-accent);
+  background: var(--color-surface-hover);
+  color: var(--color-agent-ink);
 }
 
 .xray-badge.is-warn {
-  background: var(--color-neutral-light-20);
-  color: var(--color-amber-4);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
 }
 
 .xray-badge.is-danger {
-  background: var(--color-neutral-light-21);
-  color: var(--color-red-2);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
 }
 
 .xray-meta-inline {
   font-size: 11px;
   color: var(--color-sidebar-muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .xray-inline-code {
   font-size: 11px;
-  color: var(--color-blue-3);
+  color: var(--color-ink-secondary);
 }
 
 .xray-mini-btn {
@@ -540,30 +770,49 @@
   height: 24px;
   min-height: 24px;
   padding: 0 8px;
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 6px;
-  background: var(--color-chat-surface);
-  color: var(--color-blue-3);
+  background: var(--color-agent-surface);
+  color: var(--color-ink-secondary);
   font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
 }
 
 .xray-mini-btn:hover {
-  background: var(--color-neutral-light-4);
+  background: var(--color-agent-subtle);
+  border-color: var(--color-agent-border-strong);
+  color: var(--color-agent-ink);
+}
+
+.xray-mini-btn.is-active {
+  background: var(--color-surface-muted);
+  border-color: var(--color-agent-border-strong);
+  color: var(--color-agent-ink);
 }
 
 .xray-mini-btn.is-primary {
-  background: var(--color-linked-bg);
-  border-color: var(--color-blue-5);
-  color: var(--color-accent);
-  font-weight: 600;
+  background: var(--color-agent-ink);
+  border-color: var(--color-agent-ink);
+  color: var(--color-agent-surface);
+  font-weight: 500;
+}
+
+.xray-mini-btn.is-primary:hover {
+  background: var(--color-agent-ink-hover);
+  border-color: var(--color-agent-ink-hover);
+  color: var(--color-agent-surface);
 }
 
 .xray-mini-btn.is-danger {
-  background: var(--color-neutral-light-21);
-  border-color: var(--color-red-2);
-  color: var(--color-red-2);
+  background: var(--color-danger-bg);
+  border-color: var(--color-danger-border);
+  color: var(--color-danger);
   font-weight: 600;
 }
 
@@ -573,23 +822,23 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 10px;
-  border: 1px solid var(--color-blue-5);
-  border-radius: 8px;
-  background: var(--color-linked-bg);
+  border: 1px solid var(--color-agent-border);
+  border-radius: 7px;
+  background: var(--color-agent-surface);
   font-size: 12px;
-  color: var(--color-blue-3);
+  color: var(--color-ink-secondary);
 }
 
 .xray-raw-wrap {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .xray-raw-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .xray-search-box {
@@ -600,10 +849,14 @@
   min-width: 0;
   padding: 0 8px;
   height: 30px;
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 7px;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
   color: var(--color-sidebar-muted);
+}
+
+.xray-search-box:focus-within {
+  border-color: var(--color-agent-border-strong);
 }
 
 .xray-search-box input {
@@ -627,46 +880,56 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 8px;
-  border: 1px solid var(--color-chat-border);
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--color-agent-border);
   border-radius: 999px;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
   color: var(--color-sidebar-muted);
   font-size: 11px;
   cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.xray-kind-chip:hover {
+  border-color: var(--color-agent-border-strong);
+  color: var(--color-agent-ink);
 }
 
 .xray-kind-chip.is-active {
-  background: var(--color-linked-bg);
-  border-color: var(--color-blue-5);
-  color: var(--color-accent);
-  font-weight: 600;
+  background: var(--color-agent-ink);
+  border-color: var(--color-agent-ink);
+  color: var(--color-agent-surface);
+  font-weight: 500;
 }
 
 .xray-raw-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .xray-raw-row {
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 8px;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
   overflow: hidden;
 }
 
 .xray-raw-row.is-guardrail {
-  border-color: var(--color-amber-4);
+  border-left: 3px solid var(--color-warning);
 }
 
 .xray-raw-row.is-hit {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-blue-5);
+  border-color: var(--color-agent-ink);
+  box-shadow: 0 0 0 1px var(--color-agent-border-strong);
 }
 
 .xray-raw-row.is-dimmed {
-  opacity: 0.65;
+  opacity: 0.58;
 }
 
 .xray-raw-row-head {
@@ -685,7 +948,7 @@
 }
 
 .xray-raw-row-head:hover {
-  background: var(--color-neutral-light-3);
+  background: var(--color-agent-subtle);
 }
 
 .xray-raw-row-left {
@@ -697,13 +960,16 @@
 }
 
 .xray-seq {
+  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
-  color: var(--color-blue-3);
+  color: var(--color-sidebar-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .xray-time {
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
   color: var(--color-sidebar-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -714,9 +980,9 @@
 }
 
 .xray-raw-row-body {
-  padding: 8px 10px;
-  border-top: 1px solid var(--color-chat-border);
-  background: var(--color-chat-canvas);
+  padding: 9px 10px;
+  border-top: 1px solid var(--color-agent-border);
+  background: var(--color-agent-subtle);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -754,33 +1020,37 @@
   }
 }
 
-/* Phase 2 & Phase 3 + Upgrade: Source Badges, Annotated JSON Tree, IDE Execution Tree & SVG Flowchart */
+/* Source badges & segmented controls */
 .xray-source-badge {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   max-width: 100%;
   padding: 1px 6px;
-  border: 1px solid var(--color-virtual-border);
-  border-radius: 5px;
-  background: var(--color-virtual-bg);
-  color: var(--color-virtual);
+  border: 1px solid var(--color-agent-border);
+  border-radius: 4px;
+  background: var(--color-chip);
+  color: var(--color-ink-secondary);
   font-size: 10.5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease,
+    background 0.12s ease;
 }
 
 .xray-source-badge:hover {
-  border-color: var(--color-blue-5);
-  background: var(--color-linked-bg);
-  color: var(--color-accent);
+  border-color: var(--color-agent-border-strong);
+  background: var(--color-agent-surface);
+  color: var(--color-agent-ink);
 }
 
 .xray-source-badge.is-compact {
-  max-width: 250px;
+  max-width: 220px;
 }
 
 .xray-source-file {
@@ -789,7 +1059,7 @@
 }
 
 .xray-source-sep {
-  opacity: 0.6;
+  opacity: 0.55;
 }
 
 .xray-source-fn {
@@ -799,34 +1069,39 @@
 .xray-segmented {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--color-chat-border);
-  border-radius: 6px;
-  background: var(--color-chat-canvas);
-  overflow: hidden;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-agent-border);
+  border-radius: 7px;
+  background: var(--color-chip);
 }
 
 .xray-segmented button {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 22px;
+  height: 20px;
   padding: 0 7px;
-  border: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
   background: transparent;
   color: var(--color-sidebar-muted);
   font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.xray-segmented button + button {
-  border-left: 1px solid var(--color-chat-border);
+.xray-segmented button:hover {
+  color: var(--color-agent-ink);
 }
 
 .xray-segmented button.active {
-  background: var(--color-linked-bg);
-  color: var(--color-accent);
+  border-color: var(--color-agent-border);
+  background: var(--color-agent-surface);
+  color: var(--color-agent-ink);
   font-weight: 600;
+  box-shadow: 0 1px 2px var(--color-shadow-xs);
 }
 
 /* Interactive Annotated JSON Tree */
@@ -848,10 +1123,10 @@
   padding: 8px 10px;
   max-height: 460px;
   overflow: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.55;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
   color: var(--color-agent-ink);
 }
 
@@ -866,7 +1141,7 @@
 }
 
 .xray-json-line:hover {
-  background: var(--color-neutral-light-3);
+  background: var(--color-agent-subtle);
 }
 
 .xray-json-toggle {
@@ -886,7 +1161,7 @@
 }
 
 .xray-json-toggle:hover {
-  background: var(--color-neutral-light-5);
+  background: var(--color-surface-hover);
   color: var(--color-agent-ink);
 }
 
@@ -897,7 +1172,7 @@
 }
 
 .xray-json-key {
-  color: var(--color-blue-7);
+  color: var(--color-ink-secondary);
   font-weight: 600;
 }
 
@@ -915,11 +1190,12 @@
 }
 
 .xray-json-val.is-num {
-  color: var(--color-accent);
+  color: var(--color-ink-strong);
+  font-weight: 600;
 }
 
 .xray-json-val.is-bool {
-  color: var(--color-amber-4);
+  color: var(--color-warning);
   font-weight: 600;
 }
 
@@ -936,57 +1212,62 @@
 
 .xray-json-collapsed-pill {
   padding: 0 6px;
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 4px;
-  background: var(--color-neutral-light-4);
-  color: var(--color-blue-3);
+  background: var(--color-agent-subtle);
+  color: var(--color-ink-secondary);
   font-family: inherit;
   font-size: 11px;
   cursor: pointer;
 }
 
 .xray-json-collapsed-pill:hover {
-  border-color: var(--color-blue-5);
-  background: var(--color-linked-bg);
-  color: var(--color-accent);
+  border-color: var(--color-agent-border-strong);
+  color: var(--color-agent-ink);
 }
 
 .xray-json-expand-str {
   margin-left: 5px;
   padding: 0 5px;
-  border: 1px solid var(--color-blue-5);
+  border: 1px solid var(--color-agent-border);
   border-radius: 4px;
-  background: var(--color-linked-bg);
-  color: var(--color-accent);
+  background: var(--color-agent-subtle);
+  color: var(--color-ink-secondary);
   font-family: inherit;
   font-size: 10.5px;
   cursor: pointer;
 }
 
+.xray-json-expand-str:hover {
+  border-color: var(--color-agent-border-strong);
+  color: var(--color-agent-ink);
+}
+
 .xray-json-comment {
   margin-left: 8px;
   color: var(--color-sidebar-muted);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   font-size: 11px;
 }
 
-/* True IDE Execution Tree with vertical trunk & branch connectors */
+/* IDE Execution Tree */
 .xray-ide-split {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .xray-drawer.is-fullscreen .xray-ide-split {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
+  grid-template-columns: minmax(0, 1.1fr) minmax(380px, 0.9fr);
   align-items: start;
+  gap: 12px;
 }
 
 .xray-ide-tree-pane {
-  border: 1px solid var(--color-chat-border);
-  border-radius: 10px;
-  background: var(--color-chat-surface);
+  border: 1px solid var(--color-agent-border);
+  border-radius: 9px;
+  background: var(--color-agent-surface);
   overflow: hidden;
 }
 
@@ -997,8 +1278,15 @@
   gap: 8px;
   flex-wrap: wrap;
   padding: 7px 10px;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-agent-subtle);
+  border-bottom: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
+}
+
+.xray-ide-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .xray-ide-toolbar-title {
@@ -1010,24 +1298,24 @@
 .xray-ide-toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .xray-ide-tree-scroll {
-  padding: 8px 10px 12px;
+  padding: 6px 8px 10px;
   overflow-x: auto;
-  max-height: 460px;
+  max-height: clamp(240px, 44vh, 520px);
   overflow-y: auto;
 }
 
 .xray-drawer.is-fullscreen .xray-ide-tree-scroll {
-  max-height: calc(100vh - 250px);
+  max-height: calc(100vh - 210px);
 }
 
 .xray-ide-tree {
   list-style: none;
   margin: 0;
-  padding: 0 0 0 18px;
+  padding: 0 0 0 16px;
   position: relative;
 }
 
@@ -1047,14 +1335,14 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -11px;
+  left: -10px;
   width: 1px;
-  background: var(--color-neutral-light-1);
+  background: var(--color-agent-border);
 }
 
 /* Last sibling trunk stops at row center to form └─ */
 .xray-ide-li:not(.is-root-li):last-child::before {
-  height: 15px;
+  height: 14px;
   bottom: auto;
 }
 
@@ -1063,43 +1351,42 @@
   content: "";
   position: absolute;
   top: 14px;
-  left: -11px;
-  width: 11px;
+  left: -10px;
+  width: 10px;
   height: 1px;
-  background: var(--color-neutral-light-1);
+  background: var(--color-agent-border);
 }
 
 .xray-ide-row {
   display: flex;
   align-items: center;
   gap: 5px;
-  min-height: 28px;
+  min-height: 27px;
   padding: 3px 7px;
   border-radius: 6px;
   font-size: 12px;
   color: var(--color-agent-ink);
   cursor: pointer;
   white-space: nowrap;
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
   box-sizing: border-box;
 }
 
 .xray-ide-row:hover {
-  background: var(--color-neutral-light-4);
+  background: var(--color-agent-subtle);
 }
 
 .xray-ide-row.is-selected {
-  background: var(--color-linked-bg);
-  box-shadow: inset 0 0 0 1px var(--color-blue-5);
+  background: var(--color-surface-muted);
+  box-shadow: inset 0 0 0 1px var(--color-agent-border-strong);
 }
 
 .xray-ide-li.is-guardrail-li > .xray-ide-row {
-  background: var(--color-neutral-light-20);
+  background: var(--color-warning-bg);
 }
 
 .xray-ide-li.is-guardrail-li > .xray-ide-row.is-selected {
-  box-shadow: inset 0 0 0 1px var(--color-amber-4);
+  box-shadow: inset 0 0 0 1px var(--color-warning);
 }
 
 .xray-ide-caret {
@@ -1118,17 +1405,17 @@
 }
 
 .xray-ide-caret:hover {
-  background: var(--color-neutral-light-5);
+  background: var(--color-surface-hover);
   color: var(--color-agent-ink);
 }
 
 .xray-ide-leaf-dot {
   display: inline-block;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   margin: 0 5px;
   border-radius: 999px;
-  background: var(--color-neutral-light-7);
+  background: var(--color-border-strong);
   flex-shrink: 0;
 }
 
@@ -1145,7 +1432,7 @@
 .xray-tree-icon.is-agent,
 .xray-tree-icon.is-llm,
 .xray-tree-icon.is-round {
-  color: var(--color-accent);
+  color: var(--color-agent-ink);
 }
 
 .xray-tree-icon.is-wave,
@@ -1154,30 +1441,33 @@
 }
 
 .xray-tree-icon.is-guardrail {
-  color: var(--color-amber-4);
+  color: var(--color-warning);
 }
 
 .xray-ide-label {
+  flex: 1 1 auto;
+  min-width: 0;
   font-weight: 500;
   color: var(--color-agent-ink);
-  max-width: 340px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .xray-ide-meta {
   margin-left: auto;
-  padding-left: 8px;
-  font-size: 11px;
+  padding-left: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
   color: var(--color-sidebar-muted);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .xray-ide-inspector {
-  border: 1px solid var(--color-chat-border);
-  border-radius: 10px;
-  background: var(--color-chat-surface);
-  padding: 10px 12px;
+  border: 1px solid var(--color-agent-border);
+  border-radius: 9px;
+  background: var(--color-agent-surface);
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1205,24 +1495,11 @@
   gap: 8px;
 }
 
-/* Interactive SVG Flowchart */
-.xray-raw-flow-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.xray-raw-flow-toggle-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
+/* Interactive Architectural SVG Flowchart */
 .xray-flow-card {
-  border: 1px solid var(--color-chat-border);
-  border-radius: 10px;
-  background: var(--color-chat-surface);
+  border: 1px solid var(--color-agent-border);
+  border-radius: 9px;
+  background: var(--color-agent-surface);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -1234,9 +1511,9 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-agent-subtle);
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
   font-size: 12px;
   color: var(--color-agent-ink);
 }
@@ -1244,67 +1521,74 @@
 .xray-flow-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .xray-flow-legend {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-chat-canvas);
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--color-agent-border);
+  background: var(--color-agent-subtle);
   font-size: 11px;
 }
 
 .xray-flow-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--color-chat-border);
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
+  color: var(--color-ink-secondary);
   font-weight: 500;
 }
 
-.xray-flow-legend-item.is-start,
-.xray-flow-legend-item.is-ledger {
-  background: var(--color-local-bg);
-  border-color: var(--color-local-border);
-  color: var(--color-local);
+.xray-flow-legend-item::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-sidebar-muted);
+  flex-shrink: 0;
 }
 
-.xray-flow-legend-item.is-context {
-  background: var(--color-virtual-bg);
-  border-color: var(--color-virtual-border);
-  color: var(--color-virtual);
+.xray-flow-legend-item.is-start::before,
+.xray-flow-legend-item.is-ledger::before,
+.xray-flow-legend-item.is-reflection::before {
+  background: var(--color-local);
 }
 
-.xray-flow-legend-item.is-llm {
-  background: var(--color-linked-bg);
-  border-color: var(--color-blue-5);
-  color: var(--color-accent);
+.xray-flow-legend-item.is-context::before,
+.xray-flow-legend-item.is-memory::before {
+  background: var(--color-sidebar-muted);
 }
 
-.xray-flow-legend-item.is-tool,
-.xray-flow-legend-item.is-worker {
-  background: var(--color-chat-skill-bg);
-  border-color: var(--color-chat-skill-border);
-  color: var(--color-chat-skill-ink);
+.xray-flow-legend-item.is-llm::before {
+  background: var(--color-agent-ink);
 }
 
-.xray-flow-legend-item.is-guardrail {
-  background: var(--color-neutral-light-20);
-  border-color: var(--color-amber-4);
-  color: var(--color-amber-4);
+.xray-flow-legend-item.is-checkpoint::before {
+  background: var(--color-ink-tertiary);
+}
+
+.xray-flow-legend-item.is-tool::before,
+.xray-flow-legend-item.is-worker::before {
+  background: var(--color-chat-skill-ink);
+}
+
+.xray-flow-legend-item.is-guardrail::before {
+  background: var(--color-warning);
 }
 
 .xray-flow-canvas {
   overflow: auto;
-  padding: 10px;
-  background: var(--color-chat-canvas);
-  max-height: 560px;
+  padding: 12px 10px;
+  background: var(--color-surface-raised);
+  max-height: calc(100vh - 230px);
 }
 
 .xray-flow-card.is-compact .xray-flow-canvas {
@@ -1317,51 +1601,51 @@
 }
 
 .xray-svg-wave-box rect {
-  fill: var(--color-linked-bg);
-  stroke: var(--color-blue-5);
+  fill: var(--color-agent-subtle);
+  stroke: var(--color-border-strong);
   stroke-width: 1.25;
-  stroke-dasharray: 5 4;
+  stroke-dasharray: 4 3;
 }
 
 .xray-svg-wave-label {
   font-size: 11px;
   font-weight: 600;
-  fill: var(--color-accent);
+  fill: var(--color-ink-secondary);
 }
 
 .xray-svg-edge path {
-  stroke: var(--color-neutral-ink-1);
-  stroke-width: 1.5;
+  stroke: var(--color-border-strong);
+  stroke-width: 1.35;
 }
 
 .xray-svg-edge.is-loop path {
-  stroke: var(--color-accent);
-  stroke-width: 1.5;
+  stroke: var(--color-agent-ink);
+  stroke-width: 1.35;
   stroke-dasharray: 4 3;
 }
 
 .xray-svg-edge.is-guardrail path {
-  stroke: var(--color-amber-4);
-  stroke-width: 1.5;
+  stroke: var(--color-warning);
+  stroke-width: 1.35;
   stroke-dasharray: 4 3;
 }
 
 .xray-svg-arrow {
-  fill: var(--color-neutral-ink-1);
+  fill: var(--color-border-strong);
 }
 
 .xray-svg-arrow.is-loop {
-  fill: var(--color-accent);
+  fill: var(--color-agent-ink);
 }
 
 .xray-svg-arrow.is-guardrail {
-  fill: var(--color-amber-4);
+  fill: var(--color-warning);
 }
 
 .xray-svg-edge-label {
   font-size: 10px;
-  font-weight: 600;
-  fill: var(--color-blue-3);
+  font-weight: 500;
+  fill: var(--color-ink-secondary);
 }
 
 .xray-svg-node {
@@ -1370,49 +1654,74 @@
 
 .xray-svg-node rect,
 .xray-svg-node polygon {
-  fill: var(--color-chat-surface);
-  stroke: var(--color-chat-border);
-  stroke-width: 1.4;
+  fill: var(--color-agent-surface);
+  stroke: var(--color-agent-border-strong);
+  stroke-width: 1.25;
+}
+
+.xray-svg-node .xray-svg-node-accent {
+  stroke: none;
+  fill: var(--color-sidebar-muted);
 }
 
 .xray-svg-node.is-start rect,
-.xray-svg-node.is-end rect,
-.xray-svg-node.is-ledger rect {
-  fill: var(--color-local-bg);
-  stroke: var(--color-local);
+.xray-svg-node.is-end rect {
+  fill: var(--color-agent-subtle);
+  stroke: var(--color-agent-ink);
+  stroke-width: 1.3;
 }
 
-.xray-svg-node.is-context rect {
-  fill: var(--color-virtual-bg);
-  stroke: var(--color-virtual);
+.xray-svg-node.is-llm .xray-svg-node-accent {
+  fill: var(--color-agent-ink);
 }
 
-.xray-svg-node.is-llm rect {
-  fill: var(--color-linked-bg);
-  stroke: var(--color-accent);
+.xray-svg-node.is-tool .xray-svg-node-accent,
+.xray-svg-node.is-worker .xray-svg-node-accent,
+.xray-svg-node.is-action .xray-svg-node-accent {
+  fill: var(--color-chat-skill-ink);
 }
 
-.xray-svg-node.is-decision polygon {
-  fill: var(--color-neutral-light-28);
-  stroke: var(--color-amber-4);
-}
-
-.xray-svg-node.is-tool rect,
-.xray-svg-node.is-worker rect,
-.xray-svg-node.is-action rect {
-  fill: var(--color-chat-skill-bg);
-  stroke: var(--color-chat-skill-border);
+.xray-svg-node.is-ledger .xray-svg-node-accent,
+.xray-svg-node.is-reflection .xray-svg-node-accent {
+  fill: var(--color-local);
 }
 
 .xray-svg-node.is-guardrail rect {
-  fill: var(--color-neutral-light-20);
-  stroke: var(--color-amber-4);
+  fill: var(--color-warning-bg);
+  stroke: var(--color-warning-border);
+}
+
+.xray-svg-node.is-guardrail .xray-svg-node-accent {
+  fill: var(--color-warning);
+}
+
+.xray-svg-node.is-decision polygon {
+  fill: var(--color-agent-surface);
+  stroke: var(--color-warning);
+}
+
+.xray-svg-node.is-checkpoint rect {
+  stroke-dasharray: 4 2;
+}
+
+.xray-svg-node.is-checkpoint .xray-svg-node-accent {
+  fill: var(--color-ink-tertiary);
+}
+
+.xray-svg-node.is-context .xray-svg-node-accent,
+.xray-svg-node.is-memory .xray-svg-node-accent {
+  fill: var(--color-sidebar-muted);
+}
+
+.xray-svg-node:hover rect,
+.xray-svg-node:hover polygon {
+  stroke: var(--color-agent-ink);
 }
 
 .xray-svg-node.is-selected rect,
 .xray-svg-node.is-selected polygon {
-  stroke: var(--color-accent);
-  stroke-width: 2.4;
+  stroke: var(--color-agent-ink);
+  stroke-width: 2;
 }
 
 .xray-svg-node-title {
@@ -1423,12 +1732,12 @@
 
 .xray-svg-node-sub {
   font-size: 10px;
-  fill: var(--color-blue-3);
+  fill: var(--color-ink-secondary);
 }
 
 .xray-svg-node-src {
   font-size: 9px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   fill: var(--color-sidebar-muted);
 }
 
@@ -1438,9 +1747,9 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 8px 12px;
-  border-top: 1px solid var(--color-chat-border);
-  background: var(--color-chat-surface);
+  padding: 8px 11px;
+  border-top: 1px solid var(--color-agent-border);
+  background: var(--color-agent-surface);
   font-size: 12px;
 }
 
@@ -1449,10 +1758,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
-  background: var(--color-agent-subtle);
-  border-bottom: 1px solid var(--color-chat-border);
-  font-size: 12.5px;
+  padding: 8px 11px;
+  background: var(--color-agent-surface);
+  border-bottom: 1px solid var(--color-agent-border);
+  font-size: 12px;
   color: var(--color-agent-ink);
 }
 
@@ -1460,23 +1769,35 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.xray-layer-title svg {
+  flex-shrink: 0;
+}
+
+.xray-layer-title strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .xray-layer-tagline {
   margin: 0;
-  padding: 7px 12px;
+  padding: 7px 11px;
   font-size: 11.5px;
   color: var(--color-sidebar-muted);
-  border-bottom: 1px solid var(--color-chat-border);
-  background: var(--color-chat-surface);
+  border-bottom: 1px solid var(--color-agent-border);
+  background: var(--color-agent-subtle);
 }
 
 .xray-guardrail-item {
-  border: 1px solid var(--color-amber-4);
+  border: 1px solid var(--color-agent-border);
+  border-left: 3px solid var(--color-warning);
   border-radius: 8px;
-  padding: 10px;
-  background: var(--color-chat-canvas);
+  padding: 9px 10px;
+  background: var(--color-agent-surface);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1485,36 +1806,37 @@
 .xray-table-wrap {
   width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--color-chat-border);
-  border-radius: 8px;
+  border: 1px solid var(--color-agent-border);
+  border-radius: 7px;
 }
 
 .xray-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 11.5px;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
 }
 
 .xray-table th,
 .xray-table td {
   padding: 6px 8px;
   text-align: left;
-  border-bottom: 1px solid var(--color-chat-border);
+  border-bottom: 1px solid var(--color-agent-border);
   vertical-align: top;
 }
 
 .xray-table th {
-  background: var(--color-neutral-light-3);
-  color: var(--color-blue-3);
+  background: var(--color-agent-subtle);
+  color: var(--color-ink-secondary);
   font-weight: 600;
   white-space: nowrap;
 }
 
 .xray-table tr.is-forced-row td {
-  background: var(--color-neutral-light-21);
+  background: var(--color-danger-bg);
 }
 
+/* Inline concept study badges & 8-layer knowledge graph */
 .xray-concept-inline {
   display: flex;
   flex-direction: column;
@@ -1530,19 +1852,28 @@
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border: 1px solid var(--color-chat-skill-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 999px;
-  background: var(--color-chat-skill-bg);
-  color: var(--color-chat-skill-ink);
+  background: var(--color-chip);
+  color: var(--color-ink-secondary);
   font-size: 10.5px;
   font-weight: 500;
   cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.xray-concept-chip:hover {
+  border-color: var(--color-agent-border-strong);
+  color: var(--color-agent-ink);
 }
 
 .xray-concept-chip.is-active {
-  background: var(--color-linked-bg);
-  border-color: var(--color-blue-5);
-  color: var(--color-accent);
+  background: var(--color-agent-ink);
+  border-color: var(--color-agent-ink);
+  color: var(--color-agent-surface);
 }
 
 .xray-concept-chip code {
@@ -1551,9 +1882,9 @@
 }
 
 .xray-concept-popover {
-  border: 1px solid var(--color-blue-5);
+  border: 1px solid var(--color-agent-border-strong);
   border-radius: 8px;
-  background: var(--color-chat-surface);
+  background: var(--color-agent-surface);
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -1578,7 +1909,7 @@
 .xray-concept-en {
   font-size: 11px;
   color: var(--color-sidebar-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .xray-concept-summary {
@@ -1593,7 +1924,7 @@
   flex-direction: column;
   gap: 4px;
   font-size: 11.5px;
-  color: var(--color-blue-3);
+  color: var(--color-ink-secondary);
   line-height: 1.5;
 }
 
@@ -1608,14 +1939,14 @@
   font-size: 10.5px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--color-neutral-light-4);
-  color: var(--color-blue-7);
+  background: var(--color-chip);
+  color: var(--color-ink-secondary);
 }
 
 .xray-concept-banner {
-  border: 1px solid var(--color-blue-5);
-  border-radius: 10px;
-  background: var(--color-linked-bg);
+  border: 1px solid var(--color-agent-border);
+  border-radius: 9px;
+  background: var(--color-agent-surface);
   padding: 10px 12px;
   color: var(--color-agent-ink);
 }
@@ -1629,33 +1960,35 @@
 .xray-concept-banner-left p {
   margin: 3px 0 0;
   font-size: 12px;
-  color: var(--color-blue-3);
+  color: var(--color-sidebar-muted);
+  line-height: 1.5;
 }
 
 .xray-concept-grid {
-  padding: 10px 12px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .xray-concept-card {
-  border: 1px solid var(--color-chat-border);
+  border: 1px solid var(--color-agent-border);
   border-radius: 8px;
-  padding: 10px;
-  background: var(--color-chat-canvas);
+  padding: 9px 10px;
+  background: var(--color-agent-subtle);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .xray-concept-card.is-lit {
-  border-color: var(--color-local-border);
-  background: var(--color-local-bg);
+  border-color: var(--color-agent-border-strong);
+  border-left: 3px solid var(--color-local);
+  background: var(--color-agent-surface);
 }
 
 .xray-concept-card.is-unlit {
-  opacity: 0.85;
+  opacity: 0.78;
 }
 
 .xray-concept-card-head {
@@ -1674,7 +2007,7 @@
   color: var(--color-agent-ink);
 }
 
-.xray-concept-card.is-lit .xray-concept-card-status {
+.xray-concept-card.is-lit .xray-concept-card-status svg {
   color: var(--color-local);
 }
 
@@ -1689,8 +2022,75 @@
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
-  padding-top: 4px;
-  border-top: 1px solid var(--color-chat-border);
+  padding-top: 5px;
+  border-top: 1px solid var(--color-agent-border);
   font-size: 11px;
   color: var(--color-sidebar-muted);
+}
+
+.xray-arch-grid {
+  padding: 9px 11px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 7px;
+}
+
+.xray-arch-card {
+  text-align: left;
+  border: 1px solid var(--color-agent-border);
+  border-radius: 8px;
+  padding: 8px 9px;
+  background: var(--color-agent-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  opacity: 0.74;
+  transition:
+    border-color 0.12s ease,
+    opacity 0.12s ease;
+}
+
+.xray-arch-card.is-lit {
+  opacity: 1;
+  border-color: var(--color-agent-border-strong);
+  border-left: 3px solid var(--color-local);
+  background: var(--color-agent-surface);
+}
+
+.xray-arch-card:hover {
+  border-color: var(--color-agent-ink);
+  opacity: 1;
+}
+
+.xray-arch-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.xray-arch-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--color-agent-ink);
+}
+
+.xray-arch-card.is-lit .xray-arch-card-title svg {
+  color: var(--color-local);
+}
+
+.xray-arch-card-detail {
+  font-size: 10.5px;
+  color: var(--color-sidebar-muted);
+  line-height: 1.4;
+}
+
+.xray-track-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
 }

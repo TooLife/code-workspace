@@ -1,4 +1,11 @@
-import type { SkillBudgetConfig, SkillManifest, SkillMode, SkillTargetEntity } from "./types.ts";
+import { isValidAiModelRole, type AiModelRole } from "../runtime/index.ts";
+import type {
+  SkillBudgetConfig,
+  SkillManifest,
+  SkillMode,
+  SkillRunnerKind,
+  SkillTargetEntity,
+} from "./types.ts";
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const VALID_MODES = new Set<SkillMode>(["isolated", "inline"]);
@@ -125,6 +132,24 @@ export function parseSkillMarkdown(
     throw new Error(`${fileHint} 字段 mode 必须为 isolated 或 inline`);
   }
 
+  let runner: SkillRunnerKind | undefined;
+  if (data.runner !== undefined) {
+    const runnerRaw = typeof data.runner === "string" ? data.runner.trim() : "";
+    if (runnerRaw !== "builtin" && runnerRaw !== "declarative") {
+      throw new Error(`${fileHint} 字段 runner 必须为 builtin 或 declarative`);
+    }
+    runner = runnerRaw;
+  }
+
+  let modelRole: AiModelRole | undefined;
+  if (data.modelRole !== undefined) {
+    const roleRaw = typeof data.modelRole === "string" ? data.modelRole.trim() : "";
+    if (!isValidAiModelRole(roleRaw)) {
+      throw new Error(`${fileHint} 字段 modelRole 无效：${roleRaw}`);
+    }
+    modelRole = roleRaw;
+  }
+
   const targetRaw =
     typeof data.targetEntity === "string" && data.targetEntity.trim()
       ? data.targetEntity.trim()
@@ -157,6 +182,8 @@ export function parseSkillMarkdown(
       name,
       description,
       mode: modeRaw as SkillMode,
+      ...(runner ? { runner } : {}),
+      ...(modelRole ? { modelRole } : {}),
       longRunning: Boolean(data.longRunning),
       targetEntity: targetRaw as SkillTargetEntity,
       tools,
@@ -165,4 +192,45 @@ export function parseSkillMarkdown(
     },
     prompt,
   };
+}
+
+function yamlScalar(value: string): string {
+  const clean = value.replace(/\r?\n/g, " ").trim();
+  if (/[:#[\]{}&*!|>'"%@`]/.test(clean) || clean.startsWith("-") || clean.startsWith(" ")) {
+    return JSON.stringify(clean);
+  }
+  return clean;
+}
+
+/**
+ * Serializes a SkillManifest + Markdown prompt back into a valid `SKILL.md` file.
+ */
+export function serializeSkillMarkdown(manifest: SkillManifest, prompt: string): string {
+  const lines: string[] = [
+    "---",
+    `id: ${manifest.id}`,
+    `name: ${yamlScalar(manifest.name)}`,
+    `description: ${yamlScalar(manifest.description)}`,
+    `mode: ${manifest.mode}`,
+  ];
+  if (manifest.runner) lines.push(`runner: ${manifest.runner}`);
+  if (manifest.modelRole) lines.push(`modelRole: ${manifest.modelRole}`);
+  lines.push(`longRunning: ${manifest.longRunning ? "true" : "false"}`);
+  lines.push(`targetEntity: ${manifest.targetEntity}`);
+  if (manifest.tools.length > 0) {
+    lines.push("tools:");
+    for (const tool of manifest.tools) lines.push(`  - ${tool}`);
+  }
+  if (manifest.triggers.length > 0) {
+    lines.push("triggers:");
+    for (const trigger of manifest.triggers) lines.push(`  - ${yamlScalar(trigger)}`);
+  }
+  if (manifest.budget.maxRounds || manifest.budget.maxTokens || manifest.budget.timeoutMs) {
+    lines.push("budget:");
+    if (manifest.budget.maxRounds) lines.push(`  maxRounds: ${manifest.budget.maxRounds}`);
+    if (manifest.budget.maxTokens) lines.push(`  maxTokens: ${manifest.budget.maxTokens}`);
+    if (manifest.budget.timeoutMs) lines.push(`  timeoutMs: ${manifest.budget.timeoutMs}`);
+  }
+  lines.push("---", "", prompt.trim(), "");
+  return lines.join("\n");
 }

@@ -1,4 +1,4 @@
-/* Focused repository surfaces. */
+/* Focused repository & session surfaces. */
 .associate-switch {
   display: flex;
   align-items: center;
@@ -19,115 +19,39 @@
   align-items: center;
   gap: 6px;
   margin-left: auto;
-  color: var(--color-blue-81);
+  color: var(--color-ink-secondary);
   font-size: 13px;
 }
 .workspace-editor.associate-workspace .associate-switch {
-  padding: 18px 22px 0;
+  padding: 12px 18px 10px;
   margin: 0;
-}
-.requirement-workspace-panel .panel-heading {
-  margin-bottom: 12px;
-}
-.requirement-workspace-panel .panel-heading h3 small {
-  margin-left: 8px;
-  color: var(--color-blue-82);
-  font-size: 12px;
-  font-weight: 500;
-}
-.requirement-workspace-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  align-items: stretch;
-}
-.requirement-workspace-item {
-  min-width: 0;
-  padding: 14px;
-  border: 1px solid var(--color-neutral-light-57);
-  border-radius: 12px;
-  background: var(--color-neutral-light-67);
-}
-.requirement-workspace-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-.requirement-workspace-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-.requirement-workspace-title strong {
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  border-bottom: 1px solid var(--color-agent-border);
+  flex-shrink: 0;
 }
 .workspace-kind-pill {
   font-size: 12px;
   border-radius: 5px;
   padding: 3px 7px;
-  background: var(--color-neutral-light-68);
-  color: var(--color-green-8);
+  background: var(--color-success-bg);
+  color: var(--color-success);
   white-space: nowrap;
   flex-shrink: 0;
 }
 .workspace-kind-pill.virtual {
-  color: var(--color-blue-83);
-  background: var(--color-neutral-light-69);
-}
-.requirement-workspace-row > a {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  color: var(--color-blue-84);
-  font-size: 12px;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.requirement-workspace-row > a:hover {
-  color: var(--blue);
-}
-.requirement-workspace-row > a .icon {
-  width: 13px;
-  height: 13px;
-}
-.requirement-workspace-path,
-.requirement-workspace-empty {
-  margin: 4px 0 0;
-  color: var(--color-blue-85);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.requirement-workspace-path {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
-.requirement-workspace-empty {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--color-accent-muted);
+  background: var(--color-surface-subtle);
 }
 .requirement-session-block {
   margin-top: 12px;
 }
 .requirement-session-label {
   margin-bottom: 6px;
-  color: var(--color-blue-86);
+  color: var(--color-ink-subtle);
   font-size: 12px;
 }
 .requirement-session-label span {
   margin-left: 6px;
-  color: var(--color-neutral-ink-14);
+  color: var(--color-ink-faint);
 }
 .requirement-session-block .workspace-sessions {
   gap: 4px;
@@ -142,7 +66,7 @@
   min-height: 32px;
   padding: 4px 10px;
   border-radius: 7px;
-  background: var(--color-neutral-light-70);
+  background: var(--color-surface-subtle);
 }
 .requirement-session-block .workspace-session-row > button.workspace-session > span:last-child {
   display: flex;
@@ -170,7 +94,7 @@
   border: 0;
   background: none;
   box-shadow: none;
-  color: var(--color-blue-84);
+  color: var(--color-ink-subtle);
   font-size: 12px;
   font-weight: 500;
 }
@@ -179,207 +103,7 @@
   background: none;
   color: var(--blue);
 }
-.requirement-mount-list {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 10px 0 0;
-  padding: 0;
-}
-.requirement-mount-list li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px 14px;
-  min-height: 32px;
-  padding: 4px 10px;
-  border-radius: 7px;
-  background: var(--color-neutral-light-70);
-}
-.requirement-mount-list strong {
-  max-width: 240px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-blue-87);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.requirement-mount-list code {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-blue-88);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.repo-mode-pill {
-  font:
-    12px "DM Mono",
-    monospace;
-  padding: 3px 7px;
-  border-radius: 5px;
-  background: var(--color-neutral-light-71);
-  color: var(--color-blue-89);
-}
-.expected-repositories {
-  margin-top: 14px;
-  border-top: 1px solid var(--color-line);
-}
-.expected-repositories summary {
-  padding: 14px 0 0;
-  color: var(--color-blue-77);
-  font-size: 12px;
-  cursor: pointer;
-}
-.expected-repositories summary span {
-  margin-left: 6px;
-  color: var(--color-neutral-ink-14);
-  font-size: 12px;
-}
-.version-detail .unified-layout {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 24px;
-}
-.version-overview {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  margin-top: 17px;
-}
-.version-overview > span {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  color: var(--color-blue-90);
-  font-size: 12px;
-}
-.version-overview strong {
-  color: var(--color-blue-91);
-  font-size: 12px;
-  font-weight: 500;
-}
-.version-repositories-column {
-  min-width: 0;
-}
-.version-repositories-column > .panel {
-  background: var(--color-surface);
-  border: 1px solid var(--color-neutral-light-57);
-  border-radius: 14px;
-  padding: 20px;
-  min-height: 0;
-  box-shadow: none;
-}
-.version-repositories-column .panel-heading {
-  min-height: 30px;
-  margin-bottom: 15px;
-}
-.repository-total {
-  font-size: 12px;
-  color: var(--color-blue-92);
-  font-weight: 400;
-  margin-left: 7px;
-}
-.version-repositories-column .version-repository-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.version-repositories-column .version-repository-group {
-  border: 1px solid var(--color-neutral-light-44);
-  border-radius: 10px;
-  padding: 14px;
-  margin: 0;
-  background: var(--color-neutral-light-67);
-  min-width: 0;
-}
-.version-repositories-column .version-repository-heading {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin: 0 0 12px;
-  min-width: 0;
-}
-.aggregate-repo-icon {
-  color: var(--color-blue-93);
-  display: flex;
-  flex-shrink: 0;
-}
-.aggregate-repo-icon .icon {
-  width: 16px;
-  height: 16px;
-}
-.version-repositories-column .version-repository-heading a,
-.version-repositories-column .version-repository-heading strong {
-  color: var(--color-blue-94);
-  font-size: 12px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-.version-repositories-column .version-repository-heading small {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--color-neutral-ink-15);
-  white-space: nowrap;
-}
-.version-repositories-column .version-branch-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-}
-.aggregate-branch {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 8px 10px;
-  background: var(--color-neutral-light-72);
-  border-radius: 6px;
-  min-width: 0;
-}
-.aggregate-branch > .icon {
-  width: 13px;
-  height: 13px;
-  color: var(--color-blue-95);
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-.version-repositories-column .aggregate-branch code {
-  padding: 0;
-  background: none;
-  border: 0;
-  color: var(--color-blue-96);
-  font-size: 12px;
-  line-height: 1.65;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
 @media (max-width: 760px) {
-  .version-detail .unified-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .requirement-workspace-list {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .requirement-mount-list li {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "name mode" "branch mode";
-  }
-  .requirement-mount-list strong {
-    grid-area: name;
-  }
-  .requirement-mount-list code {
-    grid-area: branch;
-  }
-  .requirement-mount-list .repo-mode-pill {
-    grid-area: mode;
-    align-self: center;
-  }
   .requirement-session-block .workspace-session-row > button.workspace-session > span:last-child {
     flex-direction: column;
     align-items: flex-start;
@@ -388,76 +112,4 @@
   .requirement-session-block .workspace-sessions small {
     white-space: normal;
   }
-}
-
-.version-overview {
-  align-items: center;
-}
-.version-repositories-column > .panel {
-  padding: 17px 18px;
-}
-.version-repositories-column .panel-heading {
-  min-height: 24px;
-  margin-bottom: 11px;
-}
-.version-repositories-column .version-repository-groups {
-  gap: 8px;
-}
-.version-repositories-column .version-repository-group {
-  padding: 10px 12px;
-  border-radius: 8px;
-}
-.version-repositories-column .version-repository-heading {
-  margin-bottom: 7px;
-}
-.version-repositories-column .version-repository-heading a,
-.version-repositories-column .version-repository-heading strong {
-  font-size: 14px;
-}
-.version-repositories-column .version-branch-list {
-  gap: 4px;
-}
-.version-repositories-column .aggregate-branch {
-  padding: 5px 8px;
-}
-
-.requirement-release-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  margin-top: 14px;
-}
-.requirement-release-badge {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  padding: 6px 9px;
-  border: 1px solid var(--color-neutral-light-73);
-  border-radius: 7px;
-  background: var(--color-neutral-light-26);
-  color: var(--color-blue-97);
-  text-decoration: none;
-  font-size: 12px;
-  line-height: 1.6;
-}
-.requirement-release-badge .icon {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-}
-.requirement-release-badge strong {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--blue);
-}
-.requirement-release-badge:hover {
-  background: var(--color-neutral-light-74);
-  border-color: var(--color-blue-98);
-}
-.requirement-updated-at,
-.requirement-release-unlinked {
-  font-size: 12px;
-  color: var(--color-blue-99);
 }

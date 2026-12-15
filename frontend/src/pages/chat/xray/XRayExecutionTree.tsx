@@ -51,17 +51,29 @@ type AgentBucket = {
   statusNote: string;
 };
 
+function readToolName(data?: Record<string, unknown>): string {
+  if (!data) return "";
+  if (typeof data.toolName === "string" && data.toolName) return data.toolName;
+  if (typeof data.name === "string" && data.name) return data.name;
+  return "";
+}
+
+function isToolFailed(data?: Record<string, unknown>): boolean {
+  if (!data) return false;
+  return data.ok === false || data.rejected === true || Boolean(data.error);
+}
+
 function makeEventNode(ev: AgentXRayEvent, children: TreeItemNode[] = []): TreeItemNode {
   const statusBadge = (() => {
     if (ev.kind === "guardrail_event") {
       const rule = typeof ev.data.rule === "string" ? ev.data.rule.split("_")[0] : "护栏";
       return { text: rule, variant: "warn" as const };
     }
+    if (ev.kind === "tool_execution" && isToolFailed(ev.data)) {
+      return { text: "失败", variant: "danger" as const };
+    }
     if (ev.kind === "tool_execution" && ev.data.truncated === true) {
       return { text: "P-01截断", variant: "warn" as const };
-    }
-    if (ev.kind === "tool_execution" && ev.data.ok === false) {
-      return { text: "失败", variant: "danger" as const };
     }
     if (ev.kind === "llm_request" && (ev.data.forced === true || ev.data.forceAnswer === true)) {
       return { text: "强制收口", variant: "danger" as const };
@@ -75,6 +87,34 @@ function makeEventNode(ev: AgentXRayEvent, children: TreeItemNode[] = []): TreeI
         text: st,
         variant: st === "complete" ? ("ok" as const) : ("warn" as const),
       };
+    }
+    if (ev.kind === "graph_checkpoint") {
+      const st = String(ev.data.status || "running");
+      return {
+        text:
+          st === "interrupted"
+            ? "HITL暂停"
+            : st === "failed"
+              ? "检查点失败"
+              : `CP#${String(ev.data.step ?? "")}`,
+        variant:
+          st === "completed"
+            ? ("ok" as const)
+            : st === "failed"
+              ? ("danger" as const)
+              : ("accent" as const),
+      };
+    }
+    if (ev.kind === "reflection_eval") {
+      const verdict = String(ev.data.verdict || "pass");
+      return {
+        text: verdict === "pass" ? "PASS" : verdict === "revise" ? "触发反思" : "WARN",
+        variant: verdict === "pass" ? ("ok" as const) : ("warn" as const),
+      };
+    }
+    if (ev.kind === "memory_event") {
+      const phase = String(ev.data.phase || "memory");
+      return { text: phase, variant: "accent" as const };
     }
     return undefined;
   })();
@@ -181,14 +221,15 @@ function buildAgentSubtree(bucket: AgentBucket, depth: number): TreeItemNode {
       const evNode = makeEventNode(ev);
 
       // Attach guardrail caused immediately by preceding tool call directly under that tool
+      const guardrailToolName = readToolName(ev.data);
+      const lastToolName = readToolName(lastToolNodeInRound?.event?.data);
       const isToolGuardrail =
         ev.kind === "guardrail_event" &&
         lastToolNodeInRound !== null &&
         typeof ev.data.rule === "string" &&
         (ev.data.rule.startsWith("P-01") ||
           ev.data.rule.startsWith("P-16") ||
-          (typeof ev.data.toolName === "string" &&
-            ev.data.toolName === lastToolNodeInRound.event?.data.toolName));
+          (Boolean(guardrailToolName) && guardrailToolName === lastToolName));
 
       if (isToolGuardrail && lastToolNodeInRound) {
         lastToolNodeInRound.children.push(evNode);
@@ -198,8 +239,8 @@ function buildAgentSubtree(bucket: AgentBucket, depth: number): TreeItemNode {
 
       if (ev.kind === "tool_execution") {
         lastToolNodeInRound = evNode;
-        const toolName = typeof ev.data.toolName === "string" ? ev.data.toolName : "";
-        if (toolName === "analyze_repos" && ev.data.ok !== false) {
+        const toolName = readToolName(ev.data);
+        if (toolName === "analyze_repos" && !isToolFailed(ev.data)) {
           const sortedWaves = [...waveBuckets.keys()].sort((a, b) => a - b);
           const nextWave = sortedWaves[analyzeReposWaveCursor];
           if (nextWave !== undefined && !attachedWaves.has(nextWave)) {
@@ -563,7 +604,6 @@ function IdeTreeBranch({
                   {node.statusBadge.text}
                 </span>
               ) : null}
-              {node.source ? <XRaySourceBadge source={node.source} compact /> : null}
               {node.meta ? <span className="xray-ide-meta">{node.meta}</span> : null}
             </div>
 
@@ -641,9 +681,12 @@ export function XRayExecutionTree({
     <div className="xray-ide-split">
       <section className="xray-ide-tree-pane" aria-label="Agent 调用执行树">
         <div className="xray-ide-toolbar">
-          <span className="xray-ide-toolbar-title">
-            调用执行树（共 {nodeMap.size} 节点 · {events.length} 事件）
-          </span>
+          <div className="xray-ide-toolbar-left">
+            <span className="xray-ide-toolbar-title">调用执行树</span>
+            <span className="xray-meta-inline">
+              {nodeMap.size} 节点 · {events.length} 事件
+            </span>
+          </div>
           <div className="xray-ide-toolbar-actions">
             <button
               type="button"
@@ -695,11 +738,11 @@ export function XRayExecutionTree({
               {selectedEvent ? (
                 <button
                   type="button"
-                  className="xray-mini-btn is-primary"
+                  className="xray-mini-btn"
                   title="在全量事件流中定位到该条完整原始事件"
                   onClick={() => onJumpToSeq(selectedEvent.seq)}
                 >
-                  <span>跳到全量事件流</span>
+                  <span>跳到事件流</span>
                   <ArrowUpRight size={11} />
                 </button>
               ) : null}
@@ -738,9 +781,7 @@ export function XRayExecutionTree({
             <XRayJsonTree
               value={selectedEvent ? selectedEvent : (selectedNode.summaryData ?? {})}
               title={
-                selectedEvent
-                  ? `事件载荷（Seq #${selectedEvent.seq} · 可切纯原始 JSON）`
-                  : `分组节点汇总（${selectedNode.label}）`
+                selectedEvent ? `载荷 · Seq #${selectedEvent.seq}` : `汇总 · ${selectedNode.label}`
               }
               defaultExpandDepth={2}
             />

@@ -13,6 +13,7 @@ export type ContextCategoryId =
   | "tools"
   | "rules"
   | "skills"
+  | "compacted"
   | "mentions"
   | "mcp"
   | "traces"
@@ -35,6 +36,7 @@ export type ContextMessageEntry = {
   seq: number;
   role: "user" | "assistant";
   inWindow: boolean;
+  compacted?: boolean;
   contentTokens: number;
   traceTokens: number;
   mentionTokens: number;
@@ -54,6 +56,9 @@ export type ContextUsageSnapshot = {
   totalMessages: number;
   inWindowMessages: number;
   trimmedMessages: number;
+  compactedUptoSeq: number;
+  compactionSummary: string;
+  routedModels: Record<string, { profile_id: string; profile_name: string; model: string }>;
   percentFull: number;
   percentLabel: string;
   categories: ContextCategoryEntry[];
@@ -148,6 +153,8 @@ export function buildContextUsageSnapshot(options: {
   meta?: AgentContextMeta | null;
   fallbackModel?: string;
   messages: ChatMessage[];
+  sessionSummaryMd?: string;
+  sessionSummaryUptoSeq?: number;
   live?: {
     userContent: string;
     userMentions: ChatMention[];
@@ -226,7 +233,21 @@ export function buildContextUsageSnapshot(options: {
     }
   }
 
-  const windowStartIndex = Math.max(0, allEntries.length - windowSize);
+  const compactionSummary = (options.sessionSummaryMd || meta?.compaction?.summary_md || "").trim();
+  const compactedUptoSeq = Math.max(
+    options.sessionSummaryUptoSeq || 0,
+    meta?.compaction?.summary_upto_seq || 0,
+  );
+  const compactedTokens = compactionSummary
+    ? meta?.compaction?.tokens || estimateTokens(compactionSummary)
+    : 0;
+
+  const uncompactedIndices = allEntries
+    .map((entry, idx) => ({ entry, idx }))
+    .filter(({ entry }) => entry.isLive || entry.seq > compactedUptoSeq);
+  const activeSlice = new Set(
+    uncompactedIndices.slice(Math.max(0, uncompactedIndices.length - windowSize)).map((x) => x.idx),
+  );
   const messageRows: ContextMessageEntry[] = [];
   let conversationTokens = 0;
   let mentionTokens = 0;
@@ -240,7 +261,8 @@ export function buildContextUsageSnapshot(options: {
 
   for (let i = 0; i < allEntries.length; i += 1) {
     const entry = allEntries[i];
-    const inWindow = i >= windowStartIndex;
+    const isCompacted = !entry.isLive && compactedUptoSeq > 0 && entry.seq <= compactedUptoSeq;
+    const inWindow = !isCompacted && activeSlice.has(i);
     const contentTokens = estimateTokens(entry.content);
     const entryMentionsTokens =
       estimateTokens(serializeMentions(entry.mentions)) + estimateTokens(entry.cardChars);
@@ -253,6 +275,7 @@ export function buildContextUsageSnapshot(options: {
       seq: entry.seq,
       role: entry.role,
       inWindow,
+      compacted: isCompacted,
       contentTokens,
       traceTokens: entryTraceTokens,
       mentionTokens: entryMentionsTokens,
@@ -327,6 +350,18 @@ export function buildContextUsageSnapshot(options: {
       itemCount: meta?.skills?.count ?? 0,
       inWindow: true,
     },
+    ...(compactedTokens > 0
+      ? [
+          {
+            id: "compacted" as const,
+            label: "Compacted memory",
+            description: `已自动/手动压缩的早期对话记忆（覆盖前 ${compactedUptoSeq} 条消息）`,
+            tokens: compactedTokens,
+            itemCount: 1,
+            inWindow: true,
+          },
+        ]
+      : []),
     {
       id: "mentions",
       label: "Mentions & cards",
@@ -396,6 +431,9 @@ export function buildContextUsageSnapshot(options: {
     totalMessages: allEntries.length,
     inWindowMessages: allEntries.length - trimmedCount,
     trimmedMessages: trimmedCount,
+    compactedUptoSeq,
+    compactionSummary,
+    routedModels: meta?.routed_models ?? {},
     percentFull,
     percentLabel: formatPercentFull(usedTokens, contextLimit),
     categories,

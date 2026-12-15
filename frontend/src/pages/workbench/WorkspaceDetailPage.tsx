@@ -10,10 +10,13 @@ import {
   effectiveWorkspaceKind,
   sessionStatusLabel,
   sessionToolLabel,
+  sortToolsByAvailability,
   useAgentSessions,
   useApplyLocalWorkspace,
+  useGenerateWorkspaceHandoff,
   useLaunchTool,
   useLocalMounts,
+  useLocalSettings,
   useMountCommits,
   useOpenAgentSession,
   useRemoveLocalWorkspace,
@@ -28,12 +31,26 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
-import { ArchivedNotice, Icon, ModalPortal, SoftPath, ToastMessage } from "../../components/Ui.tsx";
+import {
+  ArchivedNotice,
+  ErrorState,
+  Icon,
+  ModalPortal,
+  NotFoundState,
+  SoftPath,
+  ToastMessage,
+} from "../../components/Ui.tsx";
 import { BindRequirementDialog } from "../requirements/BindDialogs.tsx";
 import { ArchiveWorkspaceButton } from "./ArchiveWorkspaceButton.tsx";
 import { MaterializeDialog } from "./MaterializeDialog.tsx";
+import { WorkspaceCliDispatchPanel } from "./WorkspaceCliDispatchPanel.tsx";
 import { WorkbenchFrame } from "./WorkbenchPage.tsx";
-import { WorkspaceRepositoryPicker, WorkspaceSelectionPreview } from "./WorkspaceEditorParts.tsx";
+import {
+  WorkspaceEditorHeader,
+  WorkspaceFooterStatus,
+  WorkspaceRepositoryPicker,
+  WorkspaceSelectedReposTable,
+} from "./WorkspaceEditorParts.tsx";
 
 function formatStamp(value?: string | null) {
   if (!value) return "";
@@ -57,11 +74,16 @@ export function WorkspaceDetailPage() {
   const update = useUpdateWorkspace();
   const applyLocal = useApplyLocalWorkspace();
   const launch = useLaunchTool();
+  const generateHandoff = useGenerateWorkspaceHandoff();
+  const [handoffCopied, setHandoffCopied] = useState(false);
+  const [cliDispatchOpen, setCliDispatchOpen] = useState(false);
   const removeLocal = useRemoveLocalWorkspace();
   const deleteVirtual = useDeleteWorkspace();
   const navigate = useNavigate();
   const item = workspaces.data?.items.find((row) => row.id === id);
   const mounts = useLocalMounts();
+  const localSettings = useLocalSettings();
+  const toolAvailability = localSettings.data?.toolAvailability;
   const mountedHere = Boolean(mounts.data?.items.some((mount) => mount.workspaceId === id));
   const effectiveKind = item ? effectiveWorkspaceKind(item, mounts.data?.items) : "local";
   const sessions = useAgentSessions(id, item != null && mountedHere);
@@ -99,11 +121,24 @@ export function WorkspaceDetailPage() {
           <span>{displayTitle}</span>
         </div>
         {!item && workspaces.isLoading ? <div className="skeleton detail" /> : null}
-        {!item && workspaces.isError ? <div className="error-box">工作台加载失败</div> : null}
-        {!item && !workspaces.isLoading && workspaces.data ? <p>找不到 Workspace</p> : null}
+        {!item && workspaces.isError ? (
+          <ErrorState
+            title="工作台详情加载失败"
+            error={workspaces.error}
+            onRetry={() => void workspaces.refetch()}
+          />
+        ) : null}
+        {!item && !workspaces.isLoading && !workspaces.isError && workspaces.data ? (
+          <NotFoundState
+            title="找不到该 Workspace"
+            detail="该 Workspace 可能已被删除，或当前访问链接已失效。"
+            backTo="/workspaces"
+            backLabel="返回工作台"
+          />
+        ) : null}
         {item ? (
           <>
-            <header className="workspace-detail-header">
+            <header className="vd-header workspace-detail-header">
               <div className="workspace-detail-identity">
                 <span className="workspace-detail-symbol">
                   <Icon name="grid" />
@@ -114,9 +149,7 @@ export function WorkspaceDetailPage() {
                     <p className="workspace-detail-slug">
                       <code>{secondarySlug}</code>
                     </p>
-                  ) : (
-                    <p>未添加说明</p>
-                  )}
+                  ) : null}
                   {mountedHere && folders.data?.directory ? (
                     <div className="workspace-config-path">
                       <SoftPath text={folders.data.directory} />
@@ -129,7 +162,7 @@ export function WorkspaceDetailPage() {
                   </div>
                 </div>
               </div>
-              <div className="workspace-actions">
+              <div className="vd-header-actions workspace-detail-actions">
                 {!archivedAt ? (
                   <Link
                     className="agent-handoff-btn"
@@ -206,6 +239,7 @@ export function WorkspaceDetailPage() {
                 {mountedHere && missingFolders === 0 ? (
                   <OpenControl
                     pending={launch.isPending}
+                    toolAvailability={toolAvailability}
                     onLaunch={(ide) => launch.mutate({ workspaceId: item.id, ide })}
                   />
                 ) : null}
@@ -238,8 +272,50 @@ export function WorkspaceDetailPage() {
             </section>
             <section className="workspace-agents-panel">
               <div className="workspace-section-heading">
-                <h2>Agent 会话</h2>
+                <h2>Agent 会话与上下文交接</h2>
+                {mountedHere ? (
+                  <div className="workspace-actions">
+                    <button type="button" onClick={() => setCliDispatchOpen((value) => !value)}>
+                      {cliDispatchOpen ? "收起 CLI 派发" : "派发给 CLI Agent"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={generateHandoff.isPending}
+                      onClick={() => {
+                        setHandoffCopied(false);
+                        generateHandoff.mutate({ workspaceId: item.id });
+                      }}
+                    >
+                      {generateHandoff.isPending ? "生成中…" : "生成交接简报"}
+                    </button>
+                    {generateHandoff.data ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard
+                            ?.writeText(generateHandoff.data.launchPrompt)
+                            .then(() => setHandoffCopied(true))
+                            .catch(() => undefined);
+                        }}
+                      >
+                        {handoffCopied ? "已复制开局提示词" : "复制开局提示词"}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
+              {generateHandoff.data ? (
+                <ToastMessage>
+                  已写入交接简报 <code>{generateHandoff.data.filename}</code>（
+                  <code>{generateHandoff.data.path}</code>）
+                </ToastMessage>
+              ) : null}
+              {generateHandoff.error instanceof ApiClientError ? (
+                <p role="alert">{generateHandoff.error.message}</p>
+              ) : null}
+              {mountedHere ? (
+                <WorkspaceCliDispatchPanel workspaceId={item.id} open={cliDispatchOpen} />
+              ) : null}
               {!mountedHere ? (
                 <p className="workspace-session-empty">
                   {item.kind === "virtual"
@@ -272,10 +348,25 @@ export function WorkspaceDetailPage() {
                         }
                       >
                         <span className="session-tool">{sessionToolLabel(session.tool)}</span>
-                        <span>
-                          <strong>{session.title || session.id}</strong>
-                          {session.updatedAt ? (
-                            <small>{formatStamp(session.updatedAt)}</small>
+                        <span className="session-main">
+                          <span className="session-headline">
+                            <strong>{session.title || session.id}</strong>
+                            {session.updatedAt ? (
+                              <small>{formatStamp(session.updatedAt)}</small>
+                            ) : null}
+                          </span>
+                          {session.latestSummary ? (
+                            <span className="session-digest-summary">
+                              {session.latestSummary.slice(0, 180)}
+                            </span>
+                          ) : null}
+                          {session.touchedFiles?.length ? (
+                            <span className="session-digest-meta">
+                              涉及 {session.touchedFiles.length} 个文件
+                              {session.pendingOrBlocked ? ` · ${session.pendingOrBlocked}` : ""}
+                            </span>
+                          ) : session.pendingOrBlocked ? (
+                            <span className="session-digest-meta">{session.pendingOrBlocked}</span>
                           ) : null}
                         </span>
                       </button>
@@ -373,6 +464,7 @@ export function WorkspaceDetailPage() {
                     local={mountedHere}
                     pathExists={folderStatus ? folderStatus.exists : mountedHere}
                     pending={launch.isPending}
+                    toolAvailability={toolAvailability}
                     onLaunch={(ide) =>
                       launch.mutate({
                         workspaceId: item.id,
@@ -402,6 +494,7 @@ function MountPanel({
   local,
   pathExists,
   pending,
+  toolAvailability,
   onLaunch,
 }: {
   workspaceId: string;
@@ -414,6 +507,7 @@ function MountPanel({
   local: boolean;
   pathExists: boolean;
   pending: boolean;
+  toolAvailability?: Record<string, boolean>;
   onLaunch: (ide: string) => void;
 }) {
   const client = useQueryClient();
@@ -482,7 +576,13 @@ function MountPanel({
         </div>
         {local && pathExists ? (
           <div className="mount-actions">
-            <OpenControl compact pending={pending} label={alias} onLaunch={onLaunch} />
+            <OpenControl
+              compact
+              pending={pending}
+              label={alias}
+              toolAvailability={toolAvailability}
+              onLaunch={onLaunch}
+            />
           </div>
         ) : null}
       </div>
@@ -594,11 +694,15 @@ function EditWorkspaceDialog({
   const [drafts, setDrafts] = useState<MountDraft[]>([]);
   const [activeId, setActiveId] = useState("");
   const [repoSearch, setRepoSearch] = useState("");
-  const active = drafts.find((draft) => draft.repositoryId === activeId);
-  const repository = repositories.find((repo) => repo.id === activeId);
-  const blocked = drafts.some(
-    (draft) => !draft.branch.trim() || (draft.branchAction === "create" && !draft.fromRef.trim()),
-  );
+  const [batchBranch, setBatchBranch] = useState("");
+  const isDraftIncomplete = (draft: {
+    branch: string;
+    fromRef: string;
+    branchAction?: "existing" | "create";
+  }) =>
+    !draft.branch.trim() || (!virtual && draft.branchAction === "create" && !draft.fromRef.trim());
+  const missingCount = drafts.filter(isDraftIncomplete).length;
+  const blocked = missingCount > 0;
   function openEditor() {
     const next = (item.repositories ?? []).map((repo) => ({
       repositoryId: repo.repository_id,
@@ -613,6 +717,7 @@ function EditWorkspaceDialog({
     setDrafts(next);
     setActiveId(next[0]?.repositoryId || "");
     setRepoSearch("");
+    setBatchBranch("");
     setOpen(true);
   }
   function select(repo: Repository, checked: boolean) {
@@ -626,7 +731,7 @@ function EditWorkspaceDialog({
       ...drafts,
       {
         repositoryId: repo.id,
-        branch: "",
+        branch: batchBranch.trim(),
         fromRef: repo.commit_compare_branch || "",
         mode: "worktree",
         subpath: repo.subpath || "",
@@ -636,12 +741,13 @@ function EditWorkspaceDialog({
     setActiveId(repo.id);
   }
   function selectMany(reposToAdd: Repository[]) {
-    const existing = new Set(drafts.map((item) => item.repositoryId));
+    const existing = new Set(drafts.map((entry) => entry.repositoryId));
+    const fallbackBranch = batchBranch.trim();
     const additions: MountDraft[] = reposToAdd
       .filter((repo) => !existing.has(repo.id))
       .map((repo) => ({
         repositoryId: repo.id,
-        branch: "",
+        branch: fallbackBranch,
         fromRef: repo.commit_compare_branch || "",
         mode: "worktree",
         subpath: repo.subpath || "",
@@ -650,6 +756,17 @@ function EditWorkspaceDialog({
     if (!additions.length) return;
     setDrafts([...drafts, ...additions]);
     setActiveId(additions[0].repositoryId);
+  }
+  function deselectMany(idsToRemove: string[]) {
+    const removing = new Set(idsToRemove);
+    const next = drafts.filter((draft) => !removing.has(draft.repositoryId));
+    setDrafts(next);
+    if (removing.has(activeId)) setActiveId(next[0]?.repositoryId || "");
+  }
+  function applyBatchBranch() {
+    const branch = batchBranch.trim();
+    if (!branch) return;
+    setDrafts((items) => items.map((draft) => ({ ...draft, branch })));
   }
   return (
     <>
@@ -660,17 +777,17 @@ function EditWorkspaceDialog({
         <ModalPortal>
           <div className="dialog-overlay" onClick={() => !pending && setOpen(false)} />
           <div
-            className="dialog-content workspace-editor"
+            className="dialog-content workspace-editor workspace-creator"
             role="dialog"
             aria-label="编辑 Workspace"
           >
-            <header className="we-header">
-              <div>
-                <h2>编辑 Workspace</h2>
-                <p>选择挂载仓库，再配置创建方式与分支。</p>
-              </div>
-              <span>{item.slug}</span>
-            </header>
+            <WorkspaceEditorHeader
+              title="编辑 Workspace"
+              modeLabel={virtual ? "虚拟登记" : "本地副本"}
+              modeTone={virtual ? "virtual" : "local"}
+              onClose={() => !pending && setOpen(false)}
+              pending={pending}
+            />
             <form
               onSubmit={(event) => {
                 event.preventDefault();
@@ -693,7 +810,10 @@ function EditWorkspaceDialog({
             >
               <fieldset className="we-basics" disabled={pending}>
                 <label>
-                  Workspace 名称
+                  <span className="we-basic-label-row">
+                    <span>Workspace 名称</span>
+                    <small>{virtual ? "字母、数字、. _ -" : "不更改本地路径"}</small>
+                  </span>
                   <input
                     aria-label="Workspace 名称"
                     value={slug}
@@ -701,38 +821,19 @@ function EditWorkspaceDialog({
                     pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"
                     onChange={(event) => setSlug(event.target.value)}
                   />
-                  <small>
-                    {virtual
-                      ? "仅保存名称，不创建本地目录"
-                      : "支持字母、数字、点、下划线和短横线；不更改本地路径"}
-                  </small>
                 </label>
                 <label>
-                  描述
+                  <span className="we-basic-label-row">
+                    <span>描述</span>
+                  </span>
                   <input
                     aria-label="描述"
+                    placeholder="简述本次开发目标（选填）"
                     value={description}
                     onChange={(event) => setDescription(event.target.value)}
                   />
                 </label>
               </fieldset>
-              <WorkspaceSelectionPreview
-                drafts={drafts}
-                repositories={repositories}
-                originalModes={Object.fromEntries(
-                  (item.repositories ?? []).map((repo) => [
-                    repo.repository_id,
-                    repo.mode || "worktree",
-                  ]),
-                )}
-                activeId={activeId}
-                pending={pending}
-                onActive={setActiveId}
-                onRemove={(id) => {
-                  const repo = repositories.find((row) => row.id === id);
-                  if (repo) select(repo, false);
-                }}
-              />
               <div className="we-body">
                 <WorkspaceRepositoryPicker
                   repositories={repositories}
@@ -746,155 +847,44 @@ function EditWorkspaceDialog({
                   onActive={setActiveId}
                   onSelect={select}
                   onSelectMany={selectMany}
+                  onDeselectMany={deselectMany}
                 />
-                <section className="we-config">
-                  {active && repository ? (
-                    <>
-                      <div className="we-config-heading">
-                        <Icon name="repo" />
-                        <div>
-                          <h3>{repository.alias}</h3>
-                          <p title={repository.remote_url || undefined}>
-                            {repository.remote_url || "尚未配置远程地址"}
-                          </p>
-                        </div>
-                      </div>
-                      <fieldset className="we-fields" disabled={pending}>
-                        <label>
-                          挂载方式
-                          <div className="we-select-wrap">
-                            <select
-                              aria-label="挂载方式"
-                              value={active.mode}
-                              onChange={(event) =>
-                                setDrafts((items) =>
-                                  items.map((draft) =>
-                                    draft.repositoryId === active.repositoryId
-                                      ? {
-                                          ...draft,
-                                          mode:
-                                            event.target.value === "checkout"
-                                              ? "checkout"
-                                              : "worktree",
-                                        }
-                                      : draft,
-                                  ),
-                                )
-                              }
-                            >
-                              <option value="checkout">Checkout · 独立仓库副本</option>
-                              <option value="worktree">Worktree · 共享 Git 对象</option>
-                            </select>
-                            <ChevronDown size={14} className="we-select-chevron" />
-                          </div>
-                          <small>
-                            {active.mode === "worktree"
-                              ? "共享源仓库的 Git 数据；目标分支不能被其他 Worktree 占用。"
-                              : "独立工作目录，不改变源仓库当前分支。"}
-                          </small>
-                        </label>
-                        {virtual ? null : (
-                          <label>
-                            分支操作
-                            <div className="we-select-wrap">
-                              <select
-                                aria-label="分支操作"
-                                value={active.branchAction}
-                                onChange={(event) =>
-                                  setDrafts((items) =>
-                                    items.map((draft) =>
-                                      draft.repositoryId === active.repositoryId
-                                        ? {
-                                            ...draft,
-                                            branchAction:
-                                              event.target.value === "create"
-                                                ? "create"
-                                                : "existing",
-                                          }
-                                        : draft,
-                                    ),
-                                  )
-                                }
-                              >
-                                <option value="existing">使用已有分支</option>
-                                <option value="create">创建新分支</option>
-                              </select>
-                              <ChevronDown size={14} className="we-select-chevron" />
-                            </div>
-                          </label>
-                        )}
-                        <label>
-                          {active.branchAction === "create" ? "新分支名称" : "目标分支"}
-                          <input
-                            aria-label="目标分支"
-                            value={active.branch}
-                            required
-                            onChange={(event) =>
-                              setDrafts((items) =>
-                                items.map((draft) =>
-                                  draft.repositoryId === active.repositoryId
-                                    ? { ...draft, branch: event.target.value }
-                                    : draft,
-                                ),
-                              )
-                            }
-                          />
-                        </label>
-                        {active.branchAction === "create" || active.fromRef ? (
-                          <label>
-                            <span>
-                              From Branch{" "}
-                              {active.branchAction === "create" ? (
-                                <span className="we-required">必填</span>
-                              ) : null}
-                            </span>
-                            <input
-                              aria-label="From Branch"
-                              value={active.fromRef}
-                              placeholder="例如 origin/main"
-                              onChange={(event) =>
-                                setDrafts((items) =>
-                                  items.map((draft) =>
-                                    draft.repositoryId === active.repositoryId
-                                      ? { ...draft, fromRef: event.target.value }
-                                      : draft,
-                                  ),
-                                )
-                              }
-                            />
-                          </label>
-                        ) : null}
-                        <details className="we-advanced">
-                          <summary>高级选项</summary>
-                          <label>
-                            Subpath
-                            <input
-                              aria-label="Subpath"
-                              value={active.subpath}
-                              placeholder="可选，相对目录"
-                              onChange={(event) =>
-                                setDrafts((items) =>
-                                  items.map((draft) =>
-                                    draft.repositoryId === active.repositoryId
-                                      ? { ...draft, subpath: event.target.value }
-                                      : draft,
-                                  ),
-                                )
-                              }
-                            />
-                            <small>仅挂载仓库中的指定子目录。</small>
-                          </label>
-                        </details>
-                      </fieldset>
-                    </>
-                  ) : (
-                    <div className="we-empty">
-                      <Icon name="repo" />
-                      <h3>选择一个仓库</h3>
-                      <p>勾选左侧仓库，配置它的挂载方式与分支。</p>
-                    </div>
+                <WorkspaceSelectedReposTable
+                  drafts={drafts}
+                  repositories={repositories}
+                  originalModes={Object.fromEntries(
+                    (item.repositories ?? []).map((repo) => [
+                      repo.repository_id,
+                      repo.mode || "worktree",
+                    ]),
                   )}
-                </section>
+                  activeId={activeId}
+                  batchBranch={batchBranch}
+                  onBatchBranchChange={setBatchBranch}
+                  onApplyBatchBranch={applyBatchBranch}
+                  pending={pending}
+                  isLocal={!virtual}
+                  isEdit
+                  showBranchAction={!virtual}
+                  isDraftIncomplete={isDraftIncomplete}
+                  onActive={setActiveId}
+                  onChangeDraft={(repositoryId, changes) =>
+                    setDrafts((items) =>
+                      items.map((draft) =>
+                        draft.repositoryId === repositoryId ? { ...draft, ...changes } : draft,
+                      ),
+                    )
+                  }
+                  onRemove={(id) => {
+                    const next = drafts.filter((draft) => draft.repositoryId !== id);
+                    setDrafts(next);
+                    if (activeId === id) setActiveId(next[0]?.repositoryId || "");
+                  }}
+                  onClearAll={() => {
+                    setDrafts([]);
+                    setActiveId("");
+                  }}
+                />
               </div>
               {error ? (
                 <div className="we-feedback">
@@ -902,14 +892,14 @@ function EditWorkspaceDialog({
                 </div>
               ) : null}
               <footer className="we-footer">
-                <small>
-                  {virtual
-                    ? "仅更新虚拟 Workspace 配置，不创建本地目录。"
-                    : "保留自定义配置；有未提交改动时停止切换分支。"}
-                </small>
+                <WorkspaceFooterStatus
+                  count={drafts.length}
+                  missingCount={missingCount}
+                  allowEmpty
+                />
                 <div>
                   <button type="button" disabled={pending} onClick={() => setOpen(false)}>
-                    关闭
+                    取消
                   </button>
                   <button className="primary" disabled={pending || blocked}>
                     {pending ? "正在更新" : "保存修改"}
@@ -1023,16 +1013,21 @@ function OpenControl({
   onLaunch,
   compact = false,
   label = "",
+  toolAvailability,
 }: {
   pending: boolean;
   onLaunch: (ide: string) => void;
   compact?: boolean;
   label?: string;
+  toolAvailability?: Record<string, boolean>;
 }) {
   const [toolId, setToolId] = useState("vscode");
   const [expanded, setExpanded] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const selected = OPEN_TOOLS.find((tool) => tool.id === toolId) || OPEN_TOOLS[0];
+  const orderedTools = sortToolsByAvailability(OPEN_TOOLS, toolAvailability);
+  const firstAvailable = orderedTools.find((tool) => tool.available) || orderedTools[0];
+  const selected =
+    orderedTools.find((tool) => tool.id === toolId && tool.available) || firstAvailable;
   useEffect(() => {
     if (!expanded) return;
     function outside(event: PointerEvent) {
@@ -1048,10 +1043,11 @@ function OpenControl({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [expanded]);
-  function launch(id: string) {
-    setToolId(id);
+  function launch(tool: (typeof orderedTools)[number]) {
+    if (!tool.available) return;
+    setToolId(tool.id);
     setExpanded(false);
-    onLaunch(id);
+    onLaunch(tool.id);
   }
   return (
     <div className={"open-control" + (compact ? " compact" : "")} ref={root}>
@@ -1071,19 +1067,32 @@ function OpenControl({
       {expanded ? (
         <div className="open-popover" aria-label="打开方式">
           <div className="open-popover-heading">打开方式</div>
-          {OPEN_TOOLS.map((tool) => (
-            <button
-              type="button"
-              key={tool.id}
-              className={"open-menu-item" + (toolId === tool.id ? " chosen" : "")}
-              aria-pressed={toolId === tool.id}
-              onClick={() => launch(tool.id)}
-            >
-              <span className={"tool-mark tool-" + tool.id}>{tool.mark}</span>
-              <span className="open-menu-label">{tool.label}</span>
-              {toolId === tool.id ? <Check size={14} className="open-menu-check" /> : null}
-            </button>
-          ))}
+          {orderedTools.map((tool) => {
+            const isChosen = tool.available && selected.id === tool.id;
+            return (
+              <button
+                type="button"
+                key={tool.id}
+                disabled={!tool.available}
+                className={
+                  "open-menu-item" +
+                  (isChosen ? " chosen" : "") +
+                  (!tool.available ? " is-unavailable" : "")
+                }
+                aria-pressed={isChosen}
+                title={tool.available ? undefined : "本机未检测到该工具，可在设置页配置命令路径"}
+                onClick={() => launch(tool)}
+              >
+                <span className={"tool-mark tool-" + tool.id}>{tool.mark}</span>
+                <span className="open-menu-label">{tool.label}</span>
+                {!tool.available ? (
+                  <span className="open-menu-status">未安装</span>
+                ) : isChosen ? (
+                  <Check size={14} className="open-menu-check" />
+                ) : null}
+              </button>
+            );
+          })}
         </div>
       ) : null}
     </div>

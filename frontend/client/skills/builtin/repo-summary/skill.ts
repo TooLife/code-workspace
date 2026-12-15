@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  fetchOriginBranchCommit,
+  isPathInside,
   MAX_DURATION_MS,
+  normalizeRelPath,
   runAgentLoop,
   runGit,
+  tryGit,
   type AgentLoopStepEvent,
   type AiSettings,
   type ChatAgentStep,
@@ -12,6 +16,7 @@ import {
   type TraceDraft,
 } from "../../../runtime/index.ts";
 import { getBuiltinSkillDocument } from "../../registry.ts";
+import { createLoopStepForwarder, extractJsonObject } from "../../shared-tools/loop-helpers.ts";
 import { createRepoFsTools } from "../../shared-tools/repo-fs-tools.ts";
 import { resolveTargetRepository } from "../../shared-tools/target-resolver.ts";
 import type {
@@ -105,21 +110,6 @@ function entityTerms(entities: EntityScan) {
   return terms.slice(0, TERMS_MAX);
 }
 
-function parseJsonObject(content: string) {
-  const trimmed = content
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "");
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(trimmed.slice(start, end + 1)) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
 /** 模型 JSON 合法则采用；否则降级为扫描词 + 原文摘要，structured=false。 */
 export function parseRepoSummaryModel(
   content: string,
@@ -127,7 +117,7 @@ export function parseRepoSummaryModel(
 ): RepoMatchProfile & {
   structured: boolean;
 } {
-  const parsed = parseJsonObject(content);
+  const parsed = extractJsonObject(content);
   const role = (REPO_ROLES as readonly string[]).includes(String(parsed?.role || ""))
     ? (parsed?.role as RepoRole)
     : "unknown";
@@ -422,19 +412,44 @@ export const repoSummarySkillHandler: RegisteredSkillHandler = {
     }
 
     const state = ctx.loadState();
-    const localPath =
-      state.repositoryPaths?.[repository.id] ||
-      (state.root ? path.join(state.root, ".repos", repository.alias) : "");
-    if (!localPath || !fs.existsSync(localPath)) {
+    const localPath = [
+      state.repositoryPaths?.[repository.id],
+      state.root ? path.join(state.root, "repos", repository.alias) : "",
+      state.root ? path.join(state.root, ".repos", repository.alias) : "",
+    ].find((candidate): candidate is string => Boolean(candidate && fs.existsSync(candidate)));
+    if (!localPath) {
       return {
         markdown: `仓库 **${repository.alias}** 尚未克隆到当前电脑，无法扫描源码结构与业务边界。\n\n请先前往 [仓库详情](/repositories/${repository.id}) 完成本机克隆后再执行 \`/repo-summary\`。`,
         proposals: [],
       };
     }
 
-    const subpath = repository.subpath || "";
-    if (subpath && !fs.existsSync(path.join(localPath, subpath))) {
-      throw new Error(`仓库子目录不存在：${subpath}`);
+    const subpath = repository.subpath ? normalizeRelPath(repository.subpath) : "";
+    if (subpath) {
+      const rootReal = fs.realpathSync(localPath);
+      const subTarget = path.resolve(rootReal, subpath);
+      if (!isPathInside(rootReal, subTarget) || !fs.existsSync(subTarget)) {
+        throw new Error(`仓库子目录不存在或路径越界：${subpath}`);
+      }
+      if (!isPathInside(rootReal, fs.realpathSync(subTarget))) {
+        throw new Error(`仓库子目录经符号链接越界：${subpath}`);
+      }
+    }
+
+    // Best-effort sync of clean baseline source repo before scanning repository summary
+    const compareBranch = (repository.commit_compare_branch || "production").trim() || "production";
+    const remotesOut = await tryGit(localPath, ["remote"]).catch(() => undefined);
+    if (remotesOut?.split(/\r?\n/).includes("origin")) {
+      await fetchOriginBranchCommit(localPath, compareBranch, 15_000).catch(() => undefined);
+      const [currentBranch, porcelain] = await Promise.all([
+        tryGit(localPath, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => undefined),
+        tryGit(localPath, ["status", "--porcelain"]).catch(() => undefined),
+      ]);
+      if (currentBranch?.trim() === compareBranch && !(porcelain || "").trim()) {
+        await tryGit(localPath, ["merge", "--ff-only", `origin/${compareBranch}`]).catch(
+          () => undefined,
+        );
+      }
     }
 
     const headSha = await runGit(localPath, ["rev-parse", "HEAD"])
@@ -448,8 +463,6 @@ export const repoSummarySkillHandler: RegisteredSkillHandler = {
       prior = undefined;
     }
 
-    let stepSeq = 0;
-    const activeToolSteps = new Map<string, ChatAgentStep>();
     const budget: LoopBudget = {
       tokens: 0,
       deadline: Date.now() + (doc.manifest.budget.timeoutMs ?? MAX_DURATION_MS),
@@ -486,40 +499,11 @@ export const repoSummarySkillHandler: RegisteredSkillHandler = {
       parentAgentId: ctx.parentAgentId,
       signal: ctx.signal,
       trace: () => undefined,
-      onStep: (event) => {
-        if (event.kind === "tool_start") {
-          stepSeq += 1;
-          const step: ChatAgentStep = {
-            id: `skill-repo-step-${stepSeq}`,
-            kind: "tool",
-            title: toolStepTitle(event.name),
-            subtitle: "Skill · repo-summary",
-            tool_name: event.name,
-            duration_ms: 0,
-            status: "running",
-            summary: JSON.stringify(event.args),
-            detail: "",
-          };
-          activeToolSteps.set(`${event.name}:${JSON.stringify(event.args)}`, step);
-          ctx.emitStep.start(step);
-        } else if (event.kind === "tool_done") {
-          const key = `${event.name}:${JSON.stringify(event.args)}`;
-          const prev = activeToolSteps.get(key);
-          if (prev) {
-            ctx.emitStep.done({
-              ...prev,
-              duration_ms: event.durationMs,
-              status: event.error ? "error" : "completed",
-              summary: event.error || event.summary,
-              detail: JSON.stringify({ args: event.args, result: event.result }, null, 2).slice(
-                0,
-                3000,
-              ),
-            });
-            activeToolSteps.delete(key);
-          }
-        }
-      },
+      onStep: createLoopStepForwarder(ctx.emitStep, {
+        idPrefix: "skill-repo-step",
+        subtitle: "Skill · repo-summary",
+        title: (name) => toolStepTitle(name),
+      }),
     });
 
     const boundarySummary = summarizeBoundaryCounts(payload);

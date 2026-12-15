@@ -1,11 +1,27 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  sanitizeMcpServerForPublic,
+  type AiModelProfile,
+  type AiModelRouting,
+  type McpServerConfig,
+  type PublicMcpServerConfig,
+} from "./runtime/index.ts";
 
 export type WorkspaceMountState = {
   directory: string;
   workspaceFile: string;
   repositoryFolders?: Record<string, string>;
+};
+
+export type PublicAiModelProfile = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  apiKeySet: boolean;
+  contextLimit?: number;
 };
 
 export type ClientState = {
@@ -15,6 +31,11 @@ export type ClientState = {
   repositoryPaths: Record<string, string>;
   mounts: Record<string, WorkspaceMountState>;
   ai?: { baseUrl: string; model: string; apiKey: string };
+  aiProfiles?: AiModelProfile[];
+  aiRouting?: AiModelRouting;
+  mcpServers?: McpServerConfig[];
+  disabledTools?: string[];
+  disabledSkills?: string[];
 };
 
 export function stateDirectory(env: NodeJS.ProcessEnv = process.env): string {
@@ -32,25 +53,64 @@ function sanitizeTools(tools?: Record<string, string>): Record<string, string> {
   return cleaned;
 }
 
+function sanitizeStringList(items?: unknown): string[] | undefined {
+  if (!Array.isArray(items)) return undefined;
+  const cleaned = [
+    ...new Set(items.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean)),
+  ].sort();
+  return cleaned.length ? cleaned : undefined;
+}
+
 export function readState(directory = stateDirectory()): ClientState {
   const file = path.join(directory, "state.json");
   if (!fs.existsSync(file)) return emptyState();
   const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<ClientState>;
+  const disabledTools = sanitizeStringList(parsed.disabledTools);
+  const disabledSkills = sanitizeStringList(parsed.disabledSkills);
   return {
     ...emptyState(),
     ...parsed,
     tools: sanitizeTools(parsed.tools),
     ai: parsed.ai,
+    ...(Array.isArray(parsed.aiProfiles) ? { aiProfiles: parsed.aiProfiles } : {}),
+    ...(parsed.aiRouting && typeof parsed.aiRouting === "object"
+      ? { aiRouting: parsed.aiRouting }
+      : {}),
+    ...(Array.isArray(parsed.mcpServers) ? { mcpServers: parsed.mcpServers } : {}),
+    ...(disabledTools ? { disabledTools } : {}),
+    ...(disabledSkills ? { disabledSkills } : {}),
   };
 }
 
 export function writeState(state: ClientState, directory = stateDirectory()): void {
   fs.mkdirSync(directory, { recursive: true });
-  const normalized: ClientState = { ...state, tools: sanitizeTools(state.tools) };
+  const disabledTools = sanitizeStringList(state.disabledTools);
+  const disabledSkills = sanitizeStringList(state.disabledSkills);
+  const normalized: ClientState = {
+    ...state,
+    tools: sanitizeTools(state.tools),
+  };
+  if (disabledTools) normalized.disabledTools = disabledTools;
+  else delete normalized.disabledTools;
+  if (disabledSkills) normalized.disabledSkills = disabledSkills;
+  else delete normalized.disabledSkills;
   fs.writeFileSync(path.join(directory, "state.json"), JSON.stringify(normalized, null, 2));
 }
 
 export function publicState(state: ClientState, directory = stateDirectory()) {
+  const aiProfiles: PublicAiModelProfile[] = (state.aiProfiles ?? []).map((profile) => ({
+    id: profile.id,
+    name: profile.name,
+    baseUrl: profile.baseUrl,
+    model: profile.model,
+    apiKeySet: Boolean(profile.apiKey),
+    ...(typeof profile.contextLimit === "number" && profile.contextLimit > 0
+      ? { contextLimit: profile.contextLimit }
+      : {}),
+  }));
+  const mcpServers: PublicMcpServerConfig[] = (state.mcpServers ?? []).map(
+    sanitizeMcpServerForPublic,
+  );
   return {
     root: state.root,
     git: state.git,
@@ -58,9 +118,15 @@ export function publicState(state: ClientState, directory = stateDirectory()) {
     paths: {
       workspaces: state.root,
       reports: path.join(directory, "reviews"),
+      skills: path.join(directory, "skills"),
     },
     ai: state.ai
       ? { baseUrl: state.ai.baseUrl, model: state.ai.model, apiKeySet: Boolean(state.ai.apiKey) }
       : undefined,
+    aiProfiles,
+    aiRouting: state.aiRouting ?? {},
+    mcpServers,
+    disabledTools: state.disabledTools ?? [],
+    disabledSkills: state.disabledSkills ?? [],
   };
 }

@@ -1,8 +1,8 @@
 /**
- * 本机 Agent 会话的统一形状。四个工具的日志格式不同，读完后都收成这条记录，
+ * 本机 Agent 会话的统一形状。各工具的日志格式不同，读完后都收成这条记录，
  * 页面只依赖这些字段，不直接解析各工具的文件。
  */
-export type AgentTool = "cursor" | "claude" | "codex" | "opencode";
+export type AgentTool = "cursor" | "claude" | "codex" | "opencode" | "antigravity" | "grok";
 
 /**
  * 只描述最新一轮，不表示需求已验收。

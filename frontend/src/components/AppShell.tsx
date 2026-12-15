@@ -28,6 +28,11 @@ import {
   removeChatTab,
   useChatWorkspaceState,
 } from "../lib/chat-draft-store.ts";
+import {
+  SessionRunningBadge,
+  SessionRunningSpinner,
+  useRunningChatSessions,
+} from "./SessionRunningIndicator.tsx";
 import { ToastViewport } from "./Ui.tsx";
 
 const SIDEBAR_STORAGE_KEY = "cwm.sidebar.collapsed";
@@ -75,7 +80,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const renameSession = useRenameChatSession();
   const deleteSession = useDeleteChatSession();
   const chatWorkspace = useChatWorkspaceState();
+  const { runningIds } = useRunningChatSessions();
   const hasNewChatDraft = hasDraftContent(chatWorkspace.drafts[NEW_CHAT_DRAFT_KEY]);
+  const hasAnyRunningSession = runningIds.size > 0;
 
   const archivedRequirements = archivedRequirementIds(releases.data?.items);
   const openWorkspaceCount = (workspaces.data?.items ?? []).filter((item) =>
@@ -285,6 +292,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 {sessions.length ? (
                   sessions.map((session) => {
                     const isActive = activeChatId === session.id;
+                    const isRunning = runningIds.has(session.id);
                     if (editingId === session.id) {
                       return (
                         <form
@@ -311,15 +319,22 @@ export function AppShell({ children }: { children: ReactNode }) {
                     return (
                       <div
                         key={session.id}
-                        className={"sidebar-chat-row" + (isActive ? " active" : "")}
+                        className={
+                          "sidebar-chat-row" +
+                          (isActive ? " active" : "") +
+                          (isRunning ? " is-running" : "")
+                        }
+                        data-running={isRunning ? "true" : undefined}
                       >
                         <Link
                           className="sidebar-chat-link"
                           to={`/chat/${session.id}`}
-                          title={session.title}
+                          title={isRunning ? `${session.title}（进行中）` : session.title}
                         >
+                          {isRunning ? <SessionRunningSpinner size={13} /> : null}
                           <span>{session.title}</span>
                         </Link>
+                        {isRunning ? <SessionRunningBadge /> : null}
                         <div className="sidebar-chat-actions">
                           <button
                             type="button"
@@ -364,10 +379,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Link
               to="/chat"
               className={"sidebar-nav-item" + (onChat ? " active" : "")}
-              title="历史对话"
-              aria-label="历史对话"
+              title={hasAnyRunningSession ? "历史对话（有会话进行中）" : "历史对话"}
+              aria-label={hasAnyRunningSession ? "历史对话（有会话进行中）" : "历史对话"}
             >
               <MessageSquare size={16} />
+              {hasAnyRunningSession ? (
+                <i className="sidebar-running-dot" aria-hidden="true" />
+              ) : null}
             </Link>
           </div>
         )}

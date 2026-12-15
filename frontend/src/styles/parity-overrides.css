@@ -18,23 +18,6 @@ small {
   color: var(--color-muted);
 }
 
-.topbar {
-  gap: 24px;
-}
-
-.topbar nav small {
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-}
-
-.topbar nav small,
-.release-context-version strong,
-.release-context-pending strong,
-.timeline-date-chip,
-.timeline-day,
-.timeline-month,
-.version-overview strong,
 .archive-view-switch small,
 .commit-hash,
 .commit-time,
@@ -45,8 +28,9 @@ time {
 
 /* Inline checkbox alignment in simple modals/forms without overriding .repository-review-toggle */
 .dialog-content
-  label:not(.repository-review-toggle):not(.simple-option):has(> input[type="checkbox"]),
-.dialog-content label:not(.repository-review-toggle):not(.simple-option):has(> input[type="radio"]),
+  label:not(.repository-review-toggle, .simple-option):has(
+    > :is(input[type="checkbox"], input[type="radio"])
+  ),
 .settings-section label:not(.credential-clear):has(> input[type="checkbox"]) {
   display: flex;
   flex-direction: row;
@@ -55,8 +39,9 @@ time {
   cursor: pointer;
 }
 
-.dialog-content label:not(.repository-review-toggle):not(.simple-option) > input[type="checkbox"],
-.dialog-content label:not(.repository-review-toggle):not(.simple-option) > input[type="radio"],
+.dialog-content
+  label:not(.repository-review-toggle, .simple-option)
+  > :is(input[type="checkbox"], input[type="radio"]),
 .settings-section label:not(.credential-clear) > input[type="checkbox"] {
   width: auto;
   height: auto;
@@ -146,25 +131,6 @@ time {
 .markdown-body pre code {
   padding: 0;
   background: transparent;
-}
-
-/* Discovered workspace banner on /workspaces */
-.discovered-banner {
-  margin-bottom: 18px;
-  padding: 14px 18px;
-  border-radius: 14px;
-  border: 1px solid var(--color-virtual-border);
-  background: var(--color-virtual-bg);
-  display: grid;
-  gap: 10px;
-}
-
-.discovered-banner-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 
 /* Script change incomplete notice & pill */

@@ -1,4 +1,12 @@
-import { ArrowUpRight, FileCheck2, Gauge, ShieldAlert } from "lucide-react";
+import {
+  ArrowUpRight,
+  Brain,
+  FileCheck2,
+  Gauge,
+  GitBranch,
+  RefreshCw,
+  ShieldAlert,
+} from "lucide-react";
 import { useMemo } from "react";
 import type { AgentXRayEvent } from "../../../api/xray.ts";
 import { XRayConceptInlineBadges } from "./XRayConceptBadge.tsx";
@@ -44,6 +52,12 @@ export function XRayGuardrailsView({
   const guardrails = useMemo(() => events.filter((ev) => ev.kind === "guardrail_event"), [events]);
   const budgets = useMemo(() => events.filter((ev) => ev.kind === "budget_tick"), [events]);
   const ledgers = useMemo(() => events.filter((ev) => ev.kind === "evidence_ledger"), [events]);
+  const checkpoints = useMemo(
+    () => events.filter((ev) => ev.kind === "graph_checkpoint"),
+    [events],
+  );
+  const reflections = useMemo(() => events.filter((ev) => ev.kind === "reflection_eval"), [events]);
+  const memoryEvents = useMemo(() => events.filter((ev) => ev.kind === "memory_event"), [events]);
 
   return (
     <div className="xray-section-stack">
@@ -401,6 +415,201 @@ export function XRayGuardrailsView({
                 </div>
               );
             })
+          )}
+        </div>
+      </section>
+
+      <section className="xray-card" aria-label="StateGraph 检查点与工作流转移">
+        <header className="xray-layer-head">
+          <div className="xray-layer-title">
+            <GitBranch size={14} />
+            <strong>StateGraph 检查点与工作流转移（State / Node / Edge / Checkpointer）</strong>
+          </div>
+          <span className="xray-badge is-accent">{checkpoints.length} 个检查点</span>
+        </header>
+        <div className="xray-card-body">
+          {checkpoints.length === 0 ? (
+            <p className="xray-meta-inline">
+              本轮未触发 StateGraph 工作流检查点（主对话 <code>chat-agent-loop</code> 审批中断、
+              <code>/code-search</code>、<code>/impact-analysis</code>、<code>/conflict-check</code>{" "}
+              或多步 <code>task_plan</code> 后可查看每步 Node 转移、条件边与磁盘 Checkpointer
+              快照）。
+            </p>
+          ) : (
+            <div className="xray-table-wrap">
+              <table className="xray-table">
+                <thead>
+                  <tr>
+                    <th>Seq</th>
+                    <th>Graph / Thread</th>
+                    <th>Checkpoint</th>
+                    <th>节点 (角色)</th>
+                    <th>边类型与下一节点</th>
+                    <th>State 变更字段</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {checkpoints.map((ev) => {
+                    const d = ev.data;
+                    const changed = Array.isArray(d.stateKeysChanged)
+                      ? (d.stateKeysChanged as string[]).join(", ")
+                      : "-";
+                    const edgeText = [
+                      String(d.edgeKind || "normal"),
+                      typeof d.edgeLabel === "string" && d.edgeLabel ? `(${d.edgeLabel})` : "",
+                      `→ ${String(d.nextNode || "__end__")}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" ");
+                    const statusStr = String(d.status || "running");
+                    return (
+                      <tr
+                        key={ev.seq}
+                        className={statusStr === "failed" ? "is-forced-row" : undefined}
+                      >
+                        <td>
+                          <button
+                            type="button"
+                            className="xray-mini-btn"
+                            onClick={() => onJumpToSeq(ev.seq)}
+                          >
+                            #{ev.seq}
+                          </button>
+                        </td>
+                        <td>
+                          <code>{String(d.graphId || "-")}</code>
+                          <div className="xray-meta-inline">{String(d.threadId || "")}</div>
+                        </td>
+                        <td>
+                          <code>{String(d.checkpointId || "-")}</code>
+                          {d.resumed ? <span className="xray-badge is-warn">断点恢复</span> : null}
+                        </td>
+                        <td>
+                          <strong>{String(d.nodeLabel || d.nodeId || "-")}</strong>
+                          {d.nodeRole ? (
+                            <span className="xray-badge is-accent">{String(d.nodeRole)}</span>
+                          ) : null}
+                        </td>
+                        <td>{edgeText}</td>
+                        <td>
+                          <code>{changed || "-"}</code>
+                        </td>
+                        <td>
+                          <span
+                            className={
+                              "xray-badge " +
+                              (statusStr === "completed"
+                                ? "is-ok"
+                                : statusStr === "failed"
+                                  ? "is-danger"
+                                  : statusStr === "interrupted"
+                                    ? "is-warn"
+                                    : "")
+                            }
+                          >
+                            {statusStr}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="xray-card" aria-label="Evaluator Critic 反思修订闭环">
+        <header className="xray-layer-head">
+          <div className="xray-layer-title">
+            <RefreshCw size={14} />
+            <strong>Evaluator / Critic 反思修订闭环（Reflection Loop）</strong>
+          </div>
+          <span className="xray-badge is-ok">{reflections.length} 次评估</span>
+        </header>
+        <div className="xray-card-body">
+          {reflections.length === 0 ? (
+            <p className="xray-meta-inline">
+              本轮未进入 Critic 证据评估闭环（在 <code>/code-search</code> 与{" "}
+              <code>/impact-analysis</code> 生成初稿后自动触发证据核验与有界反思修订）。
+            </p>
+          ) : (
+            reflections.map((ev) => {
+              const verdict = String(ev.data.verdict || "pass");
+              const phase = String(ev.data.phase || "evaluate");
+              return (
+                <article className="xray-guardrail-item" key={ev.seq}>
+                  <div className="xray-tree-event-row">
+                    <div className="xray-card-head-left">
+                      <code className="xray-seq">#{String(ev.seq).padStart(3, "0")}</code>
+                      <span className={"xray-badge " + (verdict === "pass" ? "is-ok" : "is-warn")}>
+                        {phase} · {verdict.toUpperCase()}
+                      </span>
+                      <strong>{ev.title}</strong>
+                      {ev.source ? <XRaySourceBadge source={ev.source} compact /> : null}
+                    </div>
+                    <button
+                      type="button"
+                      className="xray-mini-btn"
+                      onClick={() => onJumpToSeq(ev.seq)}
+                    >
+                      <span>全量原文</span>
+                      <ArrowUpRight size={11} />
+                    </button>
+                  </div>
+                  <XRayConceptInlineBadges event={ev} />
+                  <div className="xray-code-block">
+                    <pre>{JSON.stringify(ev.data, null, 2)}</pre>
+                  </div>
+                </article>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      <section className="xray-card" aria-label="记忆系统与多模型分级路由">
+        <header className="xray-layer-head">
+          <div className="xray-layer-title">
+            <Brain size={14} />
+            <strong>记忆系统与多模型分级路由（Memory, Compaction & Routing）</strong>
+          </div>
+          <span className="xray-badge is-accent">{memoryEvents.length} 条记录</span>
+        </header>
+        <div className="xray-card-body">
+          {memoryEvents.length === 0 ? (
+            <p className="xray-meta-inline">
+              本轮未触发长期记忆召回、历史 SQL 检索、上下文压缩或自定义多模型角色路由。
+            </p>
+          ) : (
+            memoryEvents.map((ev) => (
+              <article className="xray-guardrail-item" key={ev.seq}>
+                <div className="xray-tree-event-row">
+                  <div className="xray-card-head-left">
+                    <code className="xray-seq">#{String(ev.seq).padStart(3, "0")}</code>
+                    <span className="xray-tag is-memory_event">
+                      {String(ev.data.phase || "memory")}
+                    </span>
+                    <strong>{ev.title}</strong>
+                    {ev.source ? <XRaySourceBadge source={ev.source} compact /> : null}
+                  </div>
+                  <button
+                    type="button"
+                    className="xray-mini-btn"
+                    onClick={() => onJumpToSeq(ev.seq)}
+                  >
+                    <span>全量原文</span>
+                    <ArrowUpRight size={11} />
+                  </button>
+                </div>
+                <XRayConceptInlineBadges event={ev} />
+                <div className="xray-code-block">
+                  <pre>{JSON.stringify(ev.data, null, 2)}</pre>
+                </div>
+              </article>
+            ))
           )}
         </div>
       </section>

@@ -300,14 +300,11 @@ export async function auditLocalVersion(
   const uncoveredRequirements = (initial.requirements as Array<{ id: string; key: string }>).filter(
     (requirement) => !coveredMounts.some((mount) => mount.requirement_id === requirement.id),
   );
-  const stale = false;
-  const result = stale
-    ? "STALE"
-    : results.some((repo) => ["ERROR", "CONFLICT"].includes(repo.status))
-      ? "BLOCKED"
-      : uncoveredRequirements.length || results.some((repo) => repo.status === "WARN")
-        ? "WARN"
-        : "PASS";
+  const result = results.some((repo) => ["ERROR", "CONFLICT"].includes(repo.status))
+    ? "BLOCKED"
+    : uncoveredRequirements.length || results.some((repo) => repo.status === "WARN")
+      ? "WARN"
+      : "PASS";
   const workspaceFile = path.join(
     root,
     "version-" + initial.version!.name.replace(/[^A-Za-z0-9._-]/g, "-") + ".code-workspace",
@@ -333,7 +330,7 @@ export async function auditLocalVersion(
     excludedRepositories,
     uncoveredRequirements,
     workspaceFile,
-    stale,
+    stale: false,
   };
   const report = readableReport(snapshot, result, createdAt, runId);
   fs.writeFileSync(path.join(root, "report.md"), report, { mode: 0o600 });

@@ -34,6 +34,24 @@ export function readPrefix(file: string, maxBytes = PREFIX_BYTES): string {
   }
 }
 
+export function readTail(file: string, maxBytes = TAIL_BYTES): string {
+  const fd = fs.openSync(file, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - maxBytes);
+    const buffer = Buffer.alloc(size - start);
+    const read = fs.readSync(fd, buffer, 0, buffer.length, start);
+    const text = buffer.subarray(0, read).toString("utf8");
+    if (start > 0) {
+      const nl = text.indexOf("\n");
+      return nl >= 0 ? text.slice(nl + 1) : text;
+    }
+    return text;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function readTailRecords(file: string): Record<string, any>[] {
   const fd = fs.openSync(file, "r");
   try {
@@ -128,6 +146,8 @@ export function agentStoragePaths(
       : platform === "win32"
         ? paths.join(env.APPDATA || paths.join(home, "AppData", "Roaming"), "Cursor", "User")
         : paths.join(env.XDG_CONFIG_HOME || paths.join(home, ".config"), "Cursor", "User");
+  const antigravityRoot = env.ANTIGRAVITY_HOME || paths.join(home, ".gemini", "antigravity");
+  const grokRoot = env.GROK_HOME || paths.join(home, ".grok");
   return {
     cursorUser,
     claudeProjects: paths.join(env.CLAUDE_CONFIG_DIR || paths.join(home, ".claude"), "projects"),
@@ -137,5 +157,9 @@ export function agentStoragePaths(
       "opencode",
       "opencode.db",
     ),
+    antigravityRoot,
+    antigravitySummariesDb: paths.join(antigravityRoot, "conversation_summaries.db"),
+    antigravityBrainDir: paths.join(antigravityRoot, "brain"),
+    grokSessions: paths.join(grokRoot, "sessions"),
   };
 }

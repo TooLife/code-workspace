@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AppShell } from "../../src/components/AppShell.tsx";
-import { resetChatDraftStore } from "../../src/lib/chat-draft-store.ts";
+import { ensureChatTab, resetChatDraftStore } from "../../src/lib/chat-draft-store.ts";
 import { ChatPage } from "../../src/pages/chat/ChatPage.tsx";
 
 beforeEach(() => {
@@ -1184,7 +1184,10 @@ test("Chat 页 / 菜单包含 /code-search 且无需先选 @实体 即可直接�
   const input = screen.getByLabelText("对话输入框");
   fireEvent.change(input, { target: { value: "/code", selectionStart: 5 } });
   const listbox = await screen.findByRole("listbox", { name: "选择应用内 Skill" });
-  expect(within(listbox).getByText("后台长任务")).toBeTruthy();
+  expect(within(listbox).getByText("后台")).toBeTruthy();
+  expect(within(listbox).getByRole("link", { name: "管理" }).getAttribute("href")).toBe(
+    "/settings#settings-skills",
+  );
   fireEvent.mouseDown(within(listbox).getByText("仓库代码检索与链路分析"));
 
   // targetEntity=none should not force "+ 选择 @..." button
@@ -1912,13 +1915,13 @@ test("带入 @workspace 到对话页展示实体快捷提示条，一键触发 S
         return json({
           items: [
             {
-              id: "branch-review",
-              name: "分支代码审查",
-              description: "对照需求与验收项审查分支改动",
+              id: "code-search",
+              name: "仓库代码检索与链路分析",
+              description: "跨仓库追踪全链路业务流程",
               mode: "isolated",
               targetEntity: "none",
-              longRunning: false,
-              triggers: ["分支自审"],
+              longRunning: true,
+              triggers: ["代码检索"],
               source: "builtin",
             },
           ],
@@ -1945,7 +1948,7 @@ test("带入 @workspace 到对话页展示实体快捷提示条，一键触发 S
       if (target === "/api/chats/chat-ws-quick") {
         return json({
           id: "chat-ws-quick",
-          title: "分支自审",
+          title: "代码改动检查",
           pinned: false,
           last_message_at: "2026-12-12T10:00:01Z",
           created_at: "2026-12-12T10:00:00Z",
@@ -1990,16 +1993,15 @@ test("带入 @workspace 到对话页展示实体快捷提示条，一键触发 S
 
   const bar = await screen.findByRole("region", { name: "快捷建议操作" });
   expect(within(bar).getByRole("button", { name: /检查代码改动与风险/ })).toBeTruthy();
-  expect(within(bar).getByRole("button", { name: /提测前分支自审/ })).toBeTruthy();
   expect(within(bar).getByRole("button", { name: /回顾 Agent 会话/ })).toBeTruthy();
+  expect(within(bar).getByRole("button", { name: /检索相关代码链路/ })).toBeTruthy();
   expect(within(bar).getByRole("button", { name: /打开本地开发工具/ })).toBeTruthy();
 
-  fireEvent.click(within(bar).getByRole("button", { name: /提测前分支自审/ }));
+  fireEvent.click(within(bar).getByRole("button", { name: /检查代码改动与风险/ }));
 
   await waitFor(() => {
     expect(capturedTurns.length).toBe(1);
   });
-  expect(capturedTurns[0]?.skill).toEqual({ id: "branch-review" });
   expect(capturedTurns[0]?.mentions).toEqual([
     {
       type: "workspace",
@@ -2155,5 +2157,551 @@ test("对话确认卡片支持发送通知过期/重复门禁勾选与仓库分�
     { repository_id: "repo-1", alias: "ms-price", is_primary: true },
     { repository_id: "repo-2", alias: "erpPrice_PC", is_primary: true },
   ]);
+  vi.unstubAllGlobals();
+});
+
+test("save_repo_summary 匹配词输入保留尾随逗号空格，且已取消 TaskPlan 优先呈现取消态并支持工作流子表单", async () => {
+  const executedRequests: Array<{ id: string; payload: Record<string, unknown> }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target === "/local/settings") {
+        return json({
+          root: "/tmp/work",
+          ai: { baseUrl: "https://llm.test", model: "glm-5.3-flash", apiKeySet: true },
+        });
+      }
+      if (target === "/local/skills") return json({ items: [] });
+      if (target.startsWith("/api/chats/chat-reg")) {
+        return json({
+          id: "chat-reg",
+          title: "回归验证",
+          pinned: false,
+          last_message_at: "2026-12-13T00:00:00Z",
+          created_at: "2026-12-13T00:00:00Z",
+          updated_at: "2026-12-13T00:00:00Z",
+          messages: [
+            {
+              id: "msg-reg-1",
+              session_id: "chat-reg",
+              seq: 1,
+              role: "assistant",
+              content_md: "请确认以下卡片。",
+              mentions: [],
+              steps: [],
+              status: "completed",
+              error_message: "",
+              created_at: "2026-12-13T00:00:00Z",
+              updated_at: "2026-12-13T00:00:00Z",
+              action_cards: [
+                {
+                  id: "card-repo-summary",
+                  session_id: "chat-reg",
+                  message_id: "msg-reg-1",
+                  intent: "save_repo_summary",
+                  title: "保存仓库摘要：orders-ms",
+                  status: "pending",
+                  payload: {
+                    repository_id: "repo-1",
+                    alias: "orders-ms",
+                    domain: "订单域",
+                    role: "domain-service",
+                    match_terms: ["订单", "库存"],
+                    summary: "订单核心服务",
+                  },
+                  preview: { alias: "orders-ms", head_sha: "abc1234", entity_count: 3 },
+                  result: {},
+                  error_message: "",
+                  created_at: "2026-12-13T00:00:00Z",
+                  updated_at: "2026-12-13T00:00:00Z",
+                },
+                {
+                  id: "card-plan-cancelled",
+                  session_id: "chat-reg",
+                  message_id: "msg-reg-1",
+                  intent: "task_plan",
+                  title: "已取消的任务计划",
+                  status: "cancelled",
+                  payload: {
+                    summary: "原计划已取消",
+                    tasks: [
+                      {
+                        id: "t-wait",
+                        intent: "archive_release",
+                        title: "归档版本 V1.0.0",
+                        enabled: true,
+                        requires_confirm: true,
+                        status: "waiting_confirm",
+                        payload: { release_id: "rel-1", release_name: "V1.0.0" },
+                        preview: {},
+                      },
+                    ],
+                  },
+                  preview: {},
+                  result: { paused_task_id: "t-wait" },
+                  error_message: "",
+                  created_at: "2026-12-13T00:00:00Z",
+                  updated_at: "2026-12-13T00:00:00Z",
+                },
+                {
+                  id: "card-plan-workflow",
+                  session_id: "chat-reg",
+                  message_id: "msg-reg-1",
+                  intent: "task_plan",
+                  title: "工作流联合任务计划",
+                  status: "pending",
+                  payload: {
+                    summary: "包含工作流子步骤",
+                    tasks: [
+                      {
+                        id: "t-wf-tool",
+                        intent: "open_workspace_tool",
+                        title: "打开 Workspace 工具",
+                        enabled: true,
+                        status: "pending",
+                        payload: {
+                          workspace_id: "ws-1",
+                          workspace_slug: "ws-demo",
+                          ide: "cursor",
+                        },
+                        preview: { directory: "/tmp/ws-demo" },
+                      },
+                    ],
+                  },
+                  preview: {},
+                  result: {},
+                  error_message: "",
+                  created_at: "2026-12-13T00:00:00Z",
+                  updated_at: "2026-12-13T00:00:00Z",
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (target.startsWith("/local/agent/actions/") && target.endsWith("/execute")) {
+        const id = target.split("/")[4];
+        const parsed = JSON.parse(String(init?.body || "{}")) as {
+          payload: Record<string, unknown>;
+        };
+        executedRequests.push({ id, payload: parsed.payload });
+        return json({ id, status: "succeeded", result: { label: "已完成" } });
+      }
+      if (target.startsWith("/api/chats")) {
+        return json({ items: [], total: 0, page: 1, page_size: 50 });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/chat/chat-reg"]}>
+        <Routes>
+          <Route path="/chat/:id" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  // 1. match_terms 输入尾随逗号空格时不回弹，提交时拆分为去重/清洗后的词组数组
+  const termsInput = (await screen.findByLabelText("匹配词（逗号分隔）")) as HTMLInputElement;
+  expect(termsInput.value).toBe("订单, 库存");
+  fireEvent.change(termsInput, { target: { value: "订单, 库存, " } });
+  expect(termsInput.value).toBe("订单, 库存, ");
+  fireEvent.change(termsInput, { target: { value: "订单, 库存, 限购" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认保存摘要" }));
+  await waitFor(() => {
+    expect(executedRequests.some((r) => r.id === "card-repo-summary")).toBe(true);
+  });
+  expect(executedRequests.find((r) => r.id === "card-repo-summary")!.payload.match_terms).toEqual([
+    "订单",
+    "库存",
+    "限购",
+  ]);
+
+  // 2. 已取消的 TaskPlan 即使携带 paused_task_id 与 waiting_confirm 子项，也展示「已取消」而非确认继续按钮
+  const cancelledCard = screen.getByLabelText("任务执行计划：已取消的任务计划");
+  expect(within(cancelledCard).getByText("已取消")).toBeTruthy();
+  expect(within(cancelledCard).queryByRole("button", { name: /确认并继续/ })).toBeNull();
+
+  // 3. TaskPlan 首步默认展开且可渲染 open_workspace_tool 工作流子表单
+  const workflowCard = screen.getByLabelText("任务执行计划：工作流联合任务计划");
+  expect(within(workflowCard).getByText("/tmp/ws-demo")).toBeTruthy();
+  expect(within(workflowCard).getByLabelText("打开工具")).toBeTruthy();
+  vi.unstubAllGlobals();
+});
+
+test("ChatPage 确认绑定 Checkpointer 的 MCP 卡片后自动流式断点续跑并展示最终结论，也支持中断态手动兜底续跑", async () => {
+  const resumeBodies: Array<Record<string, unknown>> = [];
+  let cardExecuted = false;
+  let checkpointCompleted = false;
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target === "/local/settings") {
+        return json({
+          root: "/tmp/work",
+          ai: { baseUrl: "https://llm.test", model: "glm-5.3-flash", apiKeySet: true },
+        });
+      }
+      if (target === "/local/skills") return json({ items: [] });
+      if (target.startsWith("/local/agent/context-meta")) {
+        return json({
+          model: "glm-5.3-flash",
+          context_limit: 200000,
+          context_limit_source: "known_model",
+          history_window_messages: 16,
+          system_prompt: { tokens: 10, chars: 20, preview: "sys" },
+          rules: { tokens: 10, chars: 20, count: 1, preview: "rules" },
+          tools: { tokens: 10, count: 1, items: [] },
+          mcp_tools: { tokens: 10, count: 1, items: [] },
+          last_turn_usage: null,
+        });
+      }
+      if (target === "/local/agent/checkpoints") {
+        return json({
+          items: [
+            {
+              threadId: "chat-turn-sql-1",
+              graphId: "chat-agent-loop",
+              status: checkpointCompleted ? "completed" : "interrupted",
+              latestCheckpointId: checkpointCompleted ? "cp-4" : "cp-2",
+              checkpointCount: checkpointCompleted ? 4 : 2,
+              lastNodeId: checkpointCompleted ? "planner" : "apply_approval",
+              nextNode: checkpointCompleted ? "__end__" : "apply_approval",
+              updatedAt: "2026-12-13T08:40:00Z",
+            },
+          ],
+          maxThreads: 200,
+        });
+      }
+      if (target === "/api/chats/chat-cp") {
+        const baseMessages = [
+          {
+            id: "m-cp-1",
+            session_id: "chat-cp",
+            seq: 1,
+            role: "user",
+            content_md: "查询100041商品的基础单位",
+            mentions: [],
+            steps: [],
+            status: "completed",
+            error_message: "",
+            action_cards: [],
+            created_at: "2026-12-13T08:40:00Z",
+            updated_at: "2026-12-13T08:40:00Z",
+          },
+          {
+            id: "m-cp-2",
+            session_id: "chat-cp",
+            seq: 2,
+            role: "assistant",
+            content_md: "执行已暂停于检查点，等待你确认调用 MCP 工具。",
+            mentions: [],
+            steps: [],
+            status: "completed",
+            error_message: "",
+            action_cards: [
+              {
+                id: "card-sql-1",
+                session_id: "chat-cp",
+                message_id: "m-cp-2",
+                intent: "call_mcp_tool",
+                title: "调用 MCP 工具 erp-mysql-test / execute_sql",
+                status: cardExecuted ? "succeeded" : "pending",
+                payload: {
+                  server_id: "erp-mysql-test",
+                  server_name: "erp-mysql-test",
+                  tool_name: "execute_sql",
+                  arguments: { query: "SHOW DATABASES" },
+                },
+                preview: {
+                  server_name: "erp-mysql-test",
+                  tool_name: "execute_sql",
+                  description: "Execute SQL",
+                  checkpoint_thread_id: "chat-turn-sql-1",
+                  checkpoint_tool_call_id: "tc-show-dbs",
+                  auto_resume_on_approve: true,
+                },
+                result: cardExecuted
+                  ? {
+                      server_name: "erp-mysql-test",
+                      tool_name: "execute_sql",
+                      text: "Database\nerp2basedata_full",
+                    }
+                  : {},
+                error_message: "",
+                created_at: "2026-12-13T08:40:00Z",
+                updated_at: cardExecuted ? "2026-12-13T08:40:05Z" : "2026-12-13T08:40:00Z",
+              },
+            ],
+            created_at: "2026-12-13T08:40:00Z",
+            updated_at: "2026-12-13T08:40:00Z",
+          },
+        ];
+        if (checkpointCompleted) {
+          baseMessages.push({
+            id: "m-cp-3",
+            session_id: "chat-cp",
+            seq: 3,
+            role: "assistant",
+            content_md: "已从检查点恢复并查得商品 100041 的基础单位为 `kg`。",
+            mentions: [],
+            steps: [],
+            status: "completed",
+            error_message: "",
+            action_cards: [],
+            created_at: "2026-12-13T08:40:06Z",
+            updated_at: "2026-12-13T08:40:06Z",
+          });
+        }
+        return json({
+          id: "chat-cp",
+          title: "查询100041商品基础单位",
+          pinned: false,
+          last_message_at: "2026-12-13T08:40:06Z",
+          created_at: "2026-12-13T08:40:00Z",
+          updated_at: "2026-12-13T08:40:06Z",
+          messages: baseMessages,
+        });
+      }
+      if (target === "/local/agent/actions/card-sql-1/execute" && init?.method === "POST") {
+        cardExecuted = true;
+        return json({
+          id: "card-sql-1",
+          session_id: "chat-cp",
+          message_id: "m-cp-2",
+          intent: "call_mcp_tool",
+          title: "调用 MCP 工具 erp-mysql-test / execute_sql",
+          status: "succeeded",
+          payload: {
+            server_id: "erp-mysql-test",
+            server_name: "erp-mysql-test",
+            tool_name: "execute_sql",
+            arguments: { query: "SHOW DATABASES" },
+          },
+          preview: {
+            server_name: "erp-mysql-test",
+            tool_name: "execute_sql",
+            checkpoint_thread_id: "chat-turn-sql-1",
+            checkpoint_tool_call_id: "tc-show-dbs",
+            auto_resume_on_approve: true,
+          },
+          result: {
+            server_name: "erp-mysql-test",
+            tool_name: "execute_sql",
+            text: "Database\nerp2basedata_full",
+          },
+          error_message: "",
+          created_at: "2026-12-13T08:40:00Z",
+          updated_at: "2026-12-13T08:40:05Z",
+        });
+      }
+      if (target === "/local/agent/sessions/chat-cp/resume" && init?.method === "POST") {
+        resumeBodies.push(JSON.parse(String(init.body || "{}")) as Record<string, unknown>);
+        checkpointCompleted = true;
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `event: text_delta\ndata: ${JSON.stringify({ delta: "已从检查点恢复并查得商品 100041 的基础单位为 `kg`。" })}\n\n` +
+                  `event: persisted\ndata: ${JSON.stringify({
+                    message: {
+                      id: "m-cp-3",
+                      session_id: "chat-cp",
+                      seq: 3,
+                      role: "assistant",
+                      content_md: "已从检查点恢复并查得商品 100041 的基础单位为 `kg`。",
+                    },
+                  })}\n\n` +
+                  `event: done\ndata: ${JSON.stringify({ status: "completed", threadId: "chat-turn-sql-1" })}\n\n`,
+              ),
+            );
+            controller.close();
+          },
+        });
+        return { ok: true, status: 200, body: stream };
+      }
+      if (target.startsWith("/api/chats")) {
+        return json({ items: [], total: 0, page: 1, page_size: 50 });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/chat/chat-cp"]}>
+        <Routes>
+          <Route path="/chat/:id" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(
+    await screen.findByText("确认执行后将自动把结果回填至 Checkpointer 检查点并继续后续推理。"),
+  ).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "确认调用 MCP" }));
+
+  await waitFor(() => {
+    expect(resumeBodies.length).toBe(1);
+  });
+  expect(resumeBodies[0]).toEqual({ threadId: "chat-turn-sql-1", cardId: "card-sql-1" });
+  expect(await screen.findByText(/基础单位为/)).toBeTruthy();
+  vi.unstubAllGlobals();
+});
+
+test("顶部会话标签栏支持溢出箭头/滚轮横向滚动，并同步展示进行中标签与后台执行提示", async () => {
+  ensureChatTab("chat-run");
+  ensureChatTab("chat-other-1");
+  ensureChatTab("chat-other-2");
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target === "/local/settings") {
+        return json({
+          root: "/tmp/work",
+          ai: { baseUrl: "https://llm.test", model: "glm-5.3-flash", apiKeySet: true },
+        });
+      }
+      if (target === "/local/agent/active-sessions") {
+        return json({
+          items: [
+            {
+              sessionId: "chat-run",
+              kind: "skill",
+              skillId: "requirement-draft",
+              startedAt: "2026-12-14T01:00:00Z",
+            },
+          ],
+        });
+      }
+      if (target === "/api/chats/chat-run") {
+        return json({
+          id: "chat-run",
+          title: "录入需求：新品准入接入企微消息",
+          pinned: false,
+          last_message_at: "2026-12-14T01:00:00Z",
+          created_at: "2026-12-14T01:00:00Z",
+          updated_at: "2026-12-14T01:00:00Z",
+          messages: [
+            {
+              id: "m-u1",
+              session_id: "chat-run",
+              seq: 1,
+              role: "user",
+              content_md: "/requirement-draft 新品准入接入企微消息",
+              mentions: [],
+              steps: [],
+              status: "completed",
+              error_message: "",
+              action_cards: [],
+              created_at: "2026-12-14T01:00:00Z",
+              updated_at: "2026-12-14T01:00:00Z",
+            },
+          ],
+        });
+      }
+      if (target.startsWith("/api/chats")) {
+        return json({
+          items: [
+            {
+              id: "chat-run",
+              title: "录入需求：新品准入接入企微消息",
+              pinned: false,
+              last_message_at: "2026-12-14T01:00:00Z",
+              created_at: "2026-12-14T01:00:00Z",
+              updated_at: "2026-12-14T01:00:00Z",
+            },
+            {
+              id: "chat-other-1",
+              title: "查询商品基础单位",
+              pinned: false,
+              last_message_at: "2026-12-14T00:50:00Z",
+              created_at: "2026-12-14T00:50:00Z",
+              updated_at: "2026-12-14T00:50:00Z",
+            },
+            {
+              id: "chat-other-2",
+              title: "使用 Grok CLI 巡检",
+              pinned: false,
+              last_message_at: "2026-12-14T00:40:00Z",
+              created_at: "2026-12-14T00:40:00Z",
+              updated_at: "2026-12-14T00:40:00Z",
+            },
+          ],
+          total: 3,
+          page: 1,
+          page_size: 50,
+        });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/chat/chat-run"]}>
+        <Routes>
+          <Route path="/chat/:id" element={<ChatPage />} />
+          <Route path="/chat" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  // 1. 活跃后台会话在顶部标签栏和消息区均呈现进行中标识
+  const tablist = await screen.findByRole("tablist", { name: "已打开的对话" });
+  await waitFor(() => {
+    const runningTab = within(tablist).getByRole("tab", {
+      name: /录入需求：新品准入接入企微消息/,
+    });
+    expect(runningTab.getAttribute("data-running")).toBe("true");
+    expect(runningTab.querySelector(".session-running-spinner")).toBeTruthy();
+  });
+  expect(await screen.findByText(/正在后台执行/)).toBeTruthy();
+
+  // 2. 模拟标签栏水平溢出，验证边缘渐隐类名、滚轮横向滚动与左右翻页按钮
+  let currentScrollLeft = 0;
+  Object.defineProperty(tablist, "clientWidth", { configurable: true, value: 300 });
+  Object.defineProperty(tablist, "scrollWidth", { configurable: true, value: 900 });
+  Object.defineProperty(tablist, "scrollLeft", {
+    configurable: true,
+    get: () => currentScrollLeft,
+    set: (v: number) => {
+      currentScrollLeft = Math.max(0, Math.min(600, v));
+    },
+  });
+
+  fireEvent.scroll(tablist);
+  await waitFor(() => {
+    expect(tablist.className).toContain("can-scroll-right");
+    expect(screen.getByRole("button", { name: "向右滚动标签" })).toBeTruthy();
+  });
+
+  fireEvent.wheel(tablist, { deltaY: 160, deltaX: 0 });
+  await waitFor(() => {
+    expect(currentScrollLeft).toBe(160);
+    expect(tablist.className).toContain("can-scroll-left");
+    expect(screen.getByRole("button", { name: "向左滚动标签" })).toBeTruthy();
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "向右滚动标签" }));
+  await waitFor(() => {
+    expect(currentScrollLeft).toBe(400);
+  });
+
   vi.unstubAllGlobals();
 });

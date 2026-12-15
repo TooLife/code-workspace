@@ -67,7 +67,11 @@ export async function readCodeSlice(
     throw new Error(`不支持读取二进制文件：${normalized}`);
   }
 
-  const ref = options.ref ? validateGitRef(options.ref) : "";
+  const ref = options.ref
+    ? validateGitRef(options.ref)
+    : repo.isGitRepo
+      ? repo.defaultRef || ""
+      : "";
   let rawText = "";
 
   if (ref) {
@@ -215,6 +219,7 @@ export async function findFilesAcrossRepos(
   if (!query && !extensions.length && !options.pathPrefix) {
     throw new Error("请至少提供 query、extensions 或 path_prefix 之一");
   }
+  const explicitRef = options.ref ? validateGitRef(options.ref) : "";
   const maxFiles = Math.min(
     HARD_MAX_FILES,
     Math.max(1, Math.floor(Number(options.maxFiles) || DEFAULT_MAX_FILES)),
@@ -224,9 +229,19 @@ export async function findFilesAcrossRepos(
 
   const perRepo = await runWithConcurrency(targets, 4, async (repo) => {
     const scopedPrefix = combinePrefix(repo.subpath, options.pathPrefix);
+    const repoRef = explicitRef || (repo.isGitRepo ? repo.defaultRef || "" : "");
     if (repo.isGitRepo) {
       try {
-        const args = ["ls-files", "-z", ...(scopedPrefix ? ["--", scopedPrefix] : [])];
+        const args = repoRef
+          ? [
+              "ls-tree",
+              "-r",
+              "--name-only",
+              "-z",
+              repoRef,
+              ...(scopedPrefix ? ["--", scopedPrefix] : []),
+            ]
+          : ["ls-files", "-z", ...(scopedPrefix ? ["--", scopedPrefix] : [])];
         const stdout = await runGit(repo.rootPath, args, { timeoutMs: 10_000 });
         const matched: string[] = [];
         let truncated = false;

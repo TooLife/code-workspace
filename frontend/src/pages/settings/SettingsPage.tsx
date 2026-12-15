@@ -4,16 +4,19 @@ import {
   useClearNotification,
   useSaveNotificationChannels,
   useTestNotification,
-  usePushPlanSettings,
-  useSavePushPlanSettings,
   useSaveVersionBaseline,
   useVersionNumbering,
 } from "../../api/hooks.ts";
 import {
+  useAgentToolsCatalog,
+  useAiModels,
   useDefaultDirectory,
   useLocalSettings,
+  useMcpServers,
+  useRefreshAiModels,
   useSaveLocalSettings,
   useSelectDirectory,
+  useSkillCatalog,
   useTestAiModel,
 } from "../../api/local.ts";
 import type {
@@ -22,10 +25,57 @@ import type {
   VersionNumberingItemPreview,
   VersionNumberingPreview,
 } from "../../api/types.ts";
-import { ArrowRight, Lock } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { SettingsSymbol, SoftPath, ToastMessage } from "../../components/Ui.tsx";
-import { WorkbenchFrame } from "../workbench/WorkbenchPage.tsx";
+import {
+  ArrowRight,
+  Bell,
+  Cpu,
+  Database,
+  FolderGit2,
+  Lock,
+  Plug,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Tag,
+  Terminal,
+  Wrench,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { AppShell } from "../../components/AppShell.tsx";
+import { ErrorState, SoftPath, ToastMessage } from "../../components/Ui.tsx";
+import { AgentToolsPanel } from "./AgentToolsPanel.tsx";
+import { AiRoutingPanel } from "./AiRoutingPanel.tsx";
+import { CustomSkillsPanel } from "./CustomSkillsPanel.tsx";
+import { McpSettingsPanel } from "./McpSettingsPanel.tsx";
+
+type SettingsSectionId =
+  | "ai"
+  | "mcp"
+  | "agent-tools"
+  | "skills"
+  | "local"
+  | "tools"
+  | "version-numbering"
+  | "notifications"
+  | "data";
+
+const SECTION_HASH_MAP: Record<string, SettingsSectionId> = {
+  "#settings-ai": "ai",
+  "#settings-mcp": "mcp",
+  "#settings-agent-tools": "agent-tools",
+  "#settings-skills": "skills",
+  "#settings-local": "local",
+  "#settings-tools": "tools",
+  "#settings-version-numbering": "version-numbering",
+  "#settings-notifications": "notifications",
+  "#settings-data": "data",
+};
+
+function resolveSectionFromHash(hash: string): SettingsSectionId {
+  return SECTION_HASH_MAP[hash] ?? "ai";
+}
 
 const VERSION_INPUT_PATTERN = /^V?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/i;
 
@@ -271,7 +321,7 @@ function VersionNumberingPanel({
 
 const TOOLS = [
   ["vscode", "VS Code", "VS Code", "code"],
-  ["cursor", "Cursor / Cursor Agent", "Cursor 命令", "cursor"],
+  ["cursor", "Cursor / Cursor Agent", "Cursor / Cursor Agent 命令", "cursor"],
   ["grokBuild", "Grok Build", "Grok Build 命令", "grok-build"],
   ["idea", "IntelliJ IDEA", "IntelliJ IDEA", "idea"],
   ["grokCli", "Grok Build CLI", "Grok Build CLI", "grok"],
@@ -428,6 +478,29 @@ function NotificationFeatureCard({
 }
 
 export function SettingsPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(() =>
+    resolveSectionFromHash(location.hash),
+  );
+
+  useEffect(() => {
+    if (location.hash && SECTION_HASH_MAP[location.hash]) {
+      setActiveSection(SECTION_HASH_MAP[location.hash]);
+    }
+  }, [location.hash]);
+
+  function selectSection(id: SettingsSectionId) {
+    setActiveSection(id);
+    const nextHash = `#settings-${id}`;
+    if (location.hash !== nextHash) {
+      navigate(
+        { pathname: location.pathname, search: location.search, hash: nextHash },
+        { replace: true },
+      );
+    }
+  }
+
   const settings = useLocalSettings();
   const save = useSaveLocalSettings();
   const testAi = useTestAiModel();
@@ -436,10 +509,10 @@ export function SettingsPage() {
   const notifications = useNotifications();
   const numbering = useVersionNumbering();
   const saveBaseline = useSaveVersionBaseline();
-  const pushPlanSettings = usePushPlanSettings();
-  const savePushPlanSettings = useSavePushPlanSettings();
-  const [projectName, setProjectName] = useState("");
-  const [versionType, setVersionType] = useState("");
+  const mcpQuery = useMcpServers();
+  const toolsCatalogQuery = useAgentToolsCatalog();
+  const skillsCatalogQuery = useSkillCatalog();
+
   const [tools, setTools] = useState<Record<string, string>>({});
   const [detectingTools, setDetectingTools] = useState(false);
   const [detectToolsError, setDetectToolsError] = useState("");
@@ -461,375 +534,753 @@ export function SettingsPage() {
 
   const numberingData =
     numbering.data && typeof numbering.data.baseline === "string" ? numbering.data : null;
-  const pushDefaults =
-    pushPlanSettings.data && typeof pushPlanSettings.data.project_name === "string"
-      ? pushPlanSettings.data
-      : null;
-  useEffect(() => {
-    if (!pushDefaults) return;
-    setProjectName(pushDefaults.project_name);
-    setVersionType(pushDefaults.version_type);
-  }, [pushDefaults]);
 
   const hasApiKey = Boolean(settings.data?.ai?.apiKeySet);
+  const aiGatewayConfigured = Boolean(settings.data?.ai?.baseUrl?.trim() && hasApiKey);
+  const aiModelsQuery = useAiModels({ enabled: aiGatewayConfigured });
+  const refreshAiModels = useRefreshAiModels();
+  const gatewayModels = Array.isArray(aiModelsQuery.data?.models) ? aiModelsQuery.data.models : [];
+  const gatewayModelsLoading = aiModelsQuery.isLoading || refreshAiModels.isPending;
+  const gatewayModelsError =
+    (refreshAiModels.error instanceof Error ? refreshAiModels.error.message : "") ||
+    aiModelsQuery.data?.error ||
+    "";
+
+  const mcpList = Array.isArray(mcpQuery.data?.items) ? mcpQuery.data.items : [];
+  const toolsTotalCount =
+    toolsCatalogQuery.data?.summary?.total ??
+    (Array.isArray(toolsCatalogQuery.data?.items) ? toolsCatalogQuery.data.items.length : 0);
+  const toolsEnabledCount = toolsCatalogQuery.data?.summary?.enabledCount ?? toolsTotalCount;
+  const skillItems = Array.isArray(skillsCatalogQuery.data?.items)
+    ? skillsCatalogQuery.data.items
+    : [];
+  const skillsTotalCount = skillsCatalogQuery.data?.summary?.total ?? skillItems.length;
+  const skillsEnabledCount =
+    skillsCatalogQuery.data?.summary?.enabledCount ??
+    skillItems.filter((item) => item.enabled !== false).length;
+
+  const aiDirty = useMemo(
+    () =>
+      Boolean(settings.data) &&
+      (baseUrl !== (settings.data?.ai?.baseUrl || "") ||
+        model !== (settings.data?.ai?.model || "") ||
+        apiKey.trim() !== ""),
+    [settings.data, baseUrl, model, apiKey],
+  );
+  const localPathDirty = useMemo(
+    () => Boolean(settings.data) && git !== (settings.data?.git || "git"),
+    [settings.data, git],
+  );
+  const toolsDirty = useMemo(
+    () =>
+      Boolean(settings.data) &&
+      TOOLS.some(([key]) => (tools[key] || "") !== (settings.data?.tools?.[key] || "")),
+    [settings.data, tools],
+  );
+  const localDirty = aiDirty || localPathDirty || toolsDirty;
+  const isLocalFormSection =
+    activeSection === "ai" || activeSection === "local" || activeSection === "tools";
+
+  function resetLocalDraft() {
+    if (!settings.data) return;
+    setGit(settings.data.git || "git");
+    setTools(settings.data.tools ?? {});
+    setBaseUrl(settings.data.ai?.baseUrl || "");
+    setModel(settings.data.ai?.model || "");
+    setApiKey("");
+    setSaved(false);
+  }
+
+  function saveLocalSettings() {
+    const nextTools = Object.fromEntries(TOOLS.map(([key]) => [key, tools[key] || ""]));
+    save.mutate(
+      {
+        git,
+        tools: nextTools,
+        ai: { baseUrl, model, ...(apiKey ? { apiKey } : {}) },
+      },
+      {
+        onSuccess: () => {
+          setApiKey("");
+          setSaved(true);
+        },
+      },
+    );
+  }
+
+  const navGroups: Array<{
+    group: string;
+    items: Array<{
+      id: SettingsSectionId;
+      label: string;
+      icon: typeof Cpu;
+      badge?: string;
+      dirty?: boolean;
+    }>;
+  }> = [
+    {
+      group: "AGENT 能力",
+      items: [
+        {
+          id: "ai",
+          label: "AI 与路由",
+          icon: Cpu,
+          ...(gatewayModels.length > 0 ? { badge: String(gatewayModels.length) } : {}),
+          dirty: aiDirty,
+        },
+        {
+          id: "mcp",
+          label: "MCP 服务器",
+          icon: Plug,
+          ...(mcpList.length > 0 ? { badge: String(mcpList.length) } : {}),
+        },
+        {
+          id: "agent-tools",
+          label: "Agent Tools",
+          icon: Wrench,
+          ...(toolsTotalCount > 0 ? { badge: `${toolsEnabledCount}/${toolsTotalCount}` } : {}),
+        },
+        {
+          id: "skills",
+          label: "Skills 管理",
+          icon: Sparkles,
+          ...(skillsTotalCount > 0 ? { badge: `${skillsEnabledCount}/${skillsTotalCount}` } : {}),
+        },
+      ],
+    },
+    {
+      group: "本机环境",
+      items: [
+        { id: "local", label: "本地路径", icon: FolderGit2, dirty: localPathDirty },
+        { id: "tools", label: "工具命令", icon: Terminal, dirty: toolsDirty },
+      ],
+    },
+    {
+      group: "协作与系统",
+      items: [
+        { id: "version-numbering", label: "版本编号", icon: Tag },
+        { id: "notifications", label: "通知配置", icon: Bell },
+        { id: "data", label: "数据落点", icon: Database },
+      ],
+    },
+  ];
 
   return (
-    <WorkbenchFrame>
-      <section className="page enter unified-detail settings-detail settings-page">
-        <header className="agent-page-header">
+    <AppShell>
+      <section className="page enter unified-detail settings-detail settings-page settings-console-page">
+        <header className="agent-page-header settings-console-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">设置</h1>
-            <span className="muted">统一管理本地目录、工具命令、AI 模型与通知配置</span>
           </div>
+          {localDirty && !isLocalFormSection ? (
+            <div className="settings-dirty-banner">
+              <span className="settings-status-dot is-warn" aria-hidden="true" />
+              <span>有未保存的本机配置</span>
+              <button type="button" onClick={resetLocalDraft}>
+                <RotateCcw size={12} />
+                <span>撤销</span>
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={save.isPending}
+                onClick={saveLocalSettings}
+              >
+                {save.isPending ? "保存中…" : "保存设置"}
+              </button>
+            </div>
+          ) : null}
         </header>
-        {settings.isError ? <div className="error-box">设置加载失败</div> : null}
+
         {settings.isLoading && !settings.data ? (
           <div className="skeleton detail" />
+        ) : settings.isError && !settings.data ? (
+          <ErrorState
+            title="本机设置加载失败"
+            error={settings.error}
+            detail="无法连接本机客户端，请确认客户端进程正常运行后重试。"
+            onRetry={() => void settings.refetch()}
+          />
         ) : (
-          <div className="settings-layout">
-            <nav className="settings-navigation" aria-label="设置分组">
-              <a href="#settings-local">本地路径</a>
-              <a href="#settings-tools">工具命令</a>
-              <a href="#settings-ai">AI</a>
-              <a href="#settings-version-numbering">版本编号</a>
-              <a href="#settings-push-plan">推送计划</a>
-              <a href="#settings-notifications">通知配置</a>
-              <a href="#settings-data">数据落点</a>
-              <p>{hasApiKey ? "AI 密钥已保存在本机" : "尚未保存 AI 密钥"}</p>
-            </nav>
-            <form
-              className="settings-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const nextTools = Object.fromEntries(TOOLS.map(([key]) => [key, tools[key] || ""]));
-                save.mutate(
-                  {
-                    git,
-                    tools: nextTools,
-                    ai: { baseUrl, model, ...(apiKey ? { apiKey } : {}) },
-                  },
-                  {
-                    onSuccess: () => {
-                      setApiKey("");
-                      setSaved(true);
-                    },
-                  },
-                );
-              }}
-            >
-              <article id="settings-local" className="settings-section">
-                <div className="settings-copy">
-                  <h2>本地路径</h2>
-                  <p>Workspace 文件保留在当前电脑。服务端数据存储独立管理。</p>
-                </div>
-                <div className="settings-fields">
-                  <label>
-                    工作台根目录
-                    <div className="path-static">
-                      {root ? (
-                        <SoftPath text={root} />
-                      ) : (
-                        <span className="path-static-empty">未选择工作目录</span>
-                      )}
-                    </div>
-                  </label>
-                  <div className="workspace-actions">
-                    <button
-                      type="button"
-                      disabled={(settings.data?.mountedWorkspaceCount ?? 0) > 0}
-                      title={
-                        (settings.data?.mountedWorkspaceCount ?? 0) > 0
-                          ? "工作目录下仍有本机副本，移除后才能更换"
-                          : undefined
-                      }
-                      onClick={() => selectDirectory.mutate()}
-                    >
-                      选择工作目录
-                    </button>
-                    {!root ? (
-                      <button type="button" onClick={() => useDefault.mutate()}>
-                        ~/Documents/code-workspace
-                      </button>
-                    ) : null}
+          <>
+            {settings.isError ? (
+              <ErrorState
+                compact
+                title="本机设置刷新失败"
+                error={settings.error}
+                onRetry={() => void settings.refetch()}
+              />
+            ) : null}
+
+            <div className="settings-console-layout">
+              <nav className="settings-console-nav" aria-label="设置分组">
+                {navGroups.map((section) => (
+                  <div className="settings-nav-group" key={section.group}>
+                    <span className="settings-nav-group-label">{section.group}</span>
+                    {section.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeSection === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={"settings-nav-item" + (active ? " is-active" : "")}
+                          aria-current={active ? "page" : undefined}
+                          onClick={() => selectSection(item.id)}
+                        >
+                          <span className="settings-nav-item-main">
+                            <Icon size={14} className="settings-nav-item-icon" />
+                            <span>{item.label}</span>
+                            {item.dirty ? (
+                              <span
+                                className="settings-status-dot is-warn"
+                                title="有未保存更改"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                          </span>
+                          {item.badge ? (
+                            <span className="settings-nav-badge">{item.badge}</span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
-                  {(settings.data?.mountedWorkspaceCount ?? 0) > 0 ? (
-                    <small>
-                      工作目录下还有 {settings.data?.mountedWorkspaceCount}{" "}
-                      个本机副本，暂不能更换。请先到 Workspace 页面移除这些本机副本。
-                    </small>
-                  ) : root ? (
-                    <small>
-                      Workspace、仓库和 Git worktree 都保存在这里，服务端数据不随此目录移动。
-                    </small>
-                  ) : (
-                    <small>还没有工作目录。可以先用默认位置或点击选择工作目录。</small>
-                  )}
-                  <label>
-                    Git 程序路径
-                    <input
-                      aria-label="Git 程序路径"
-                      value={git}
-                      spellCheck={false}
-                      placeholder="git"
-                      onChange={(event) => {
-                        setGit(event.target.value);
-                        setSaved(false);
-                      }}
-                    />
-                    <small>
-                      {settings.data?.gitVersion || "尚未检测到 Git"}
-                      {settings.data && settings.data.gitReady === false
-                        ? " · 需要 2.38 或更高版本"
-                        : ""}
-                    </small>
-                  </label>
+                ))}
+                <div className="settings-nav-security">
+                  <ShieldCheck size={13} />
+                  <span>{hasApiKey ? "AI 密钥已保存在本机" : "尚未保存 AI 密钥"}</span>
                 </div>
-              </article>
-              <article id="settings-tools" className="settings-section">
-                <div className="settings-copy">
-                  <h2>工具命令</h2>
-                  <p>可以填写命令名或绝对路径；留空时使用系统默认命令。</p>
-                  <button
-                    type="button"
-                    className="tool-refresh"
-                    disabled={detectingTools}
-                    onClick={async () => {
-                      setDetectingTools(true);
-                      setDetectToolsError("");
-                      try {
-                        const detected = await apiFetch<{ tools: Record<string, string> }>(
-                          "/local/tools/detect",
-                          { method: "POST", body: "{}" },
-                        );
-                        setTools(detected.tools);
-                        setSaved(false);
-                      } catch (reason: unknown) {
-                        setDetectToolsError(reason instanceof Error ? reason.message : "识别失败");
-                      } finally {
-                        setDetectingTools(false);
-                      }
-                    }}
-                  >
-                    {detectingTools ? "识别中…" : "重新识别"}
-                  </button>
-                  {detectToolsError ? <p role="alert">{detectToolsError}</p> : null}
-                </div>
-                <div className="settings-fields tool-fields">
-                  {TOOLS.map(([key, label, accessible, placeholder]) => (
-                    <label key={key}>
-                      {label}
-                      <input
-                        aria-label={accessible}
-                        name={key}
-                        spellCheck={false}
-                        placeholder={placeholder}
-                        value={tools[key] || ""}
-                        onChange={(event) => setTools({ ...tools, [key]: event.target.value })}
-                      />
-                    </label>
-                  ))}
-                </div>
-              </article>
-              <article id="settings-ai" className="settings-section">
-                <div className="settings-copy">
-                  <h2>AI</h2>
-                  <p>用于 Staging 内容审查、仓库画像与推送计划提取。密钥只保存在当前电脑。</p>
-                </div>
-                <div className="settings-fields">
-                  <label>
-                    模型地址
-                    <input
-                      aria-label="模型地址"
-                      spellCheck={false}
-                      value={baseUrl}
-                      placeholder="https://api.example.com/v1"
-                      onChange={(event) => setBaseUrl(event.target.value)}
-                    />
-                  </label>
-                  <label>
-                    模型
-                    <input
-                      aria-label="模型"
-                      spellCheck={false}
-                      value={model}
-                      placeholder="gpt-4.1"
-                      onChange={(event) => setModel(event.target.value)}
-                    />
-                  </label>
-                  <label>
-                    AI 密钥
-                    <input
-                      aria-label="AI 密钥"
-                      type="password"
-                      spellCheck={false}
-                      value={apiKey}
-                      placeholder={hasApiKey ? "已保存，留空则不修改" : "填写网关密钥"}
-                      onChange={(event) => setApiKey(event.target.value)}
-                    />
-                  </label>
-                  <div className="workspace-actions settings-card-actions">
-                    <button
-                      type="button"
-                      disabled={
-                        testAi.isPending ||
-                        save.isPending ||
-                        !hasApiKey ||
-                        baseUrl !== (settings.data?.ai?.baseUrl || "") ||
-                        model !== (settings.data?.ai?.model || "") ||
-                        apiKey.trim() !== ""
-                      }
-                      onClick={() => testAi.mutate()}
-                    >
-                      {testAi.isPending ? "测试中…" : "测试连接"}
-                    </button>
-                  </div>
-                  {saved && baseUrl && model ? (
-                    <ToastMessage>AI 模型配置已保存到本机</ToastMessage>
-                  ) : null}
-                  {testAi.data?.success ? <ToastMessage>AI 模型连接正常</ToastMessage> : null}
-                  {testAi.error instanceof ApiClientError ? (
-                    <p role="alert">{testAi.error.message}</p>
-                  ) : null}
-                </div>
-              </article>
-              <article id="settings-version-numbering" className="settings-section">
-                <div className="settings-copy">
-                  <h2>版本编号</h2>
-                  <p>控制是否启用自动版本号；关闭时默认使用发布日期作为版本名称。</p>
-                </div>
-                <div className="settings-fields">
-                  {numberingData ? (
-                    <VersionNumberingPanel
-                      data={numberingData}
-                      pending={saveBaseline.isPending}
-                      saved={saveBaseline.isSuccess}
-                      error={
-                        saveBaseline.error instanceof ApiClientError
-                          ? saveBaseline.error.message
-                          : ""
-                      }
-                      onSave={(body) => saveBaseline.mutate(body)}
-                    />
-                  ) : (
-                    <p className="muted">{numbering.isError ? "版本编号加载失败" : "加载中…"}</p>
-                  )}
-                </div>
-              </article>
-              <article id="settings-push-plan" className="settings-section">
-                <div className="settings-copy">
-                  <h2>推送计划</h2>
-                  <p>版本推送计划的默认项目名称与版本类型，生成时自动带出。</p>
-                </div>
-                <div className="settings-fields">
-                  {pushDefaults ? (
-                    <>
-                      <label>
-                        项目名称
-                        <input
-                          aria-label="推送计划项目名称"
-                          value={projectName}
-                          placeholder="中台 - 供端商品域"
-                          onChange={(event) => setProjectName(event.target.value)}
-                        />
-                      </label>
-                      <label>
-                        版本类型
-                        <input
-                          aria-label="推送计划版本类型"
-                          value={versionType}
-                          placeholder="小版本"
-                          onChange={(event) => setVersionType(event.target.value)}
-                        />
-                      </label>
-                      <div className="workspace-actions settings-card-actions">
+              </nav>
+
+              <div className="settings-console-main">
+                {save.error instanceof ApiClientError ? (
+                  <div className="error-box">{save.error.message}</div>
+                ) : null}
+                {saved ? (
+                  <ToastMessage>
+                    {baseUrl && model ? "设置已保存（含 AI 模型配置）" : "设置已保存"}
+                  </ToastMessage>
+                ) : null}
+
+                {activeSection === "ai" ? (
+                  <article id="settings-ai" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Cpu size={15} />
+                        </span>
+                        <div>
+                          <h2>AI 与路由</h2>
+                          <p>配置本机主模型网关，并按任务角色分派可用模型。</p>
+                        </div>
+                      </div>
+                      <div className="workspace-actions">
+                        <button
+                          type="button"
+                          disabled={
+                            testAi.isPending ||
+                            save.isPending ||
+                            !hasApiKey ||
+                            baseUrl !== (settings.data?.ai?.baseUrl || "") ||
+                            model !== (settings.data?.ai?.model || "") ||
+                            apiKey.trim() !== ""
+                          }
+                          onClick={() => testAi.mutate(undefined)}
+                        >
+                          {testAi.isPending ? "测试中…" : "测试连接"}
+                        </button>
+                        {localDirty ? (
+                          <button type="button" onClick={resetLocalDraft}>
+                            撤销
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="primary"
-                          disabled={savePushPlanSettings.isPending}
-                          onClick={() =>
-                            savePushPlanSettings.mutate({
-                              project_name: projectName,
-                              version_type: versionType,
-                            })
-                          }
+                          disabled={save.isPending}
+                          onClick={saveLocalSettings}
                         >
-                          {savePushPlanSettings.isPending ? "保存中…" : "保存推送计划默认值"}
+                          {save.isPending ? "保存中…" : "保存设置"}
                         </button>
                       </div>
-                      {savePushPlanSettings.isSuccess ? (
-                        <ToastMessage>推送计划默认值已保存</ToastMessage>
-                      ) : null}
-                      {savePushPlanSettings.error instanceof ApiClientError ? (
-                        <p role="alert">{savePushPlanSettings.error.message}</p>
-                      ) : null}
-                      <small className="settings-footnote">
-                        提示词与模型调用只在当前电脑执行，密钥不进入服务端数据库。
-                      </small>
-                    </>
-                  ) : (
-                    <p className="muted">
-                      {pushPlanSettings.isError ? "推送计划加载失败" : "加载中…"}
-                    </p>
-                  )}
-                </div>
-              </article>
-              <article id="settings-notifications" className="settings-section">
-                <div className="settings-copy settings-card-heading">
-                  <SettingsSymbol name="bell" />
-                  <div>
-                    <h2>通知配置</h2>
-                    <p>按功能设置群机器人，Webhook 保存于服务端数据库，密钥加密存储。</p>
-                  </div>
-                </div>
-                <div className="settings-fields">
-                  <NotificationFeatureCard
-                    purpose="review"
-                    title="版本审查"
-                    channels={channels}
-                    loaded={notifications.isSuccess}
-                  />
-                  <NotificationFeatureCard
-                    purpose="plan"
-                    title="版本计划"
-                    channels={channels}
-                    loaded={notifications.isSuccess}
-                  />
-                </div>
-              </article>
-              <article id="settings-data" className="settings-section derived">
-                <div className="settings-copy">
-                  <h2>数据落点</h2>
-                  <p>Workspace 位于当前电脑。业务数据库由服务端独立保存。</p>
-                </div>
-                <dl className="path-list">
-                  <dt>Workspace</dt>
-                  <dd>
-                    <SoftPath text={settings.data?.paths?.workspaces || root || "未设置"} />
-                  </dd>
-                  <dt>版本报告</dt>
-                  <dd>
-                    <SoftPath text={settings.data?.paths?.reports || "未设置"} />
-                  </dd>
-                  <dt>数据库</dt>
-                  <dd>
-                    <code>由服务端保存</code>
-                  </dd>
-                </dl>
-              </article>
-              {save.error instanceof ApiClientError ? (
-                <div className="error-box">{save.error.message}</div>
-              ) : null}
-              {saved ? <ToastMessage>设置已保存</ToastMessage> : null}
-              <div className="settings-save">
-                <span>路径、工具和 AI 密钥保存在当前电脑的客户端中</span>
-                <button className="primary" disabled={save.isPending}>
-                  {save.isPending ? "保存中" : "保存设置"}
-                </button>
+                    </header>
+
+                    <div className="settings-panel-body">
+                      <form
+                        className="settings-fields"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          saveLocalSettings();
+                        }}
+                      >
+                        <div className="settings-gateway-grid">
+                          <label>
+                            模型地址
+                            <input
+                              aria-label="模型地址"
+                              spellCheck={false}
+                              value={baseUrl}
+                              placeholder="https://api.example.com/v1"
+                              onChange={(event) => {
+                                setBaseUrl(event.target.value);
+                                setSaved(false);
+                              }}
+                            />
+                          </label>
+                          <label>
+                            模型
+                            <input
+                              aria-label="模型"
+                              list={gatewayModels.length > 0 ? "primary-ai-models" : undefined}
+                              spellCheck={false}
+                              value={model}
+                              placeholder="gpt-4.1"
+                              onChange={(event) => {
+                                setModel(event.target.value);
+                                setSaved(false);
+                              }}
+                            />
+                          </label>
+                          <label>
+                            AI 密钥
+                            <input
+                              aria-label="AI 密钥"
+                              type="password"
+                              spellCheck={false}
+                              value={apiKey}
+                              placeholder={hasApiKey ? "已保存，留空则不修改" : "填写网关密钥"}
+                              onChange={(event) => {
+                                setApiKey(event.target.value);
+                                setSaved(false);
+                              }}
+                            />
+                          </label>
+                        </div>
+                        {gatewayModels.length > 0 ? (
+                          <datalist id="primary-ai-models">
+                            {gatewayModels.map((item) => (
+                              <option key={item.id} value={item.id} />
+                            ))}
+                          </datalist>
+                        ) : null}
+                        {testAi.data?.success ? <ToastMessage>AI 模型连接正常</ToastMessage> : null}
+                        {testAi.error instanceof ApiClientError ? (
+                          <p role="alert">{testAi.error.message}</p>
+                        ) : null}
+                      </form>
+
+                      <AiRoutingPanel
+                        profiles={settings.data?.aiProfiles ?? []}
+                        routing={settings.data?.aiRouting ?? {}}
+                        primaryModel={settings.data?.ai?.model || model}
+                        aiConfigured={aiGatewayConfigured}
+                        gatewayModels={gatewayModels}
+                        modelsLoading={gatewayModelsLoading}
+                        modelsError={gatewayModelsError}
+                        onRefreshModels={() => refreshAiModels.mutate()}
+                      />
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "mcp" ? (
+                  <article id="settings-mcp" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Plug size={15} />
+                        </span>
+                        <div>
+                          <h2>MCP 服务器</h2>
+                          <p>
+                            在本机客户端挂载 stdio 或 Streamable HTTP MCP
+                            服务器，打通数据库、文档与外部研发工具。
+                          </p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <McpSettingsPanel />
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "agent-tools" ? (
+                  <article id="settings-agent-tools" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Wrench size={15} />
+                        </span>
+                        <div>
+                          <h2>Agent Tools</h2>
+                          <p>
+                            查看并控制系统内置对话工具与隔离代码分析工具，停用主对话工具后即时生效并节省上下文
+                            Token。
+                          </p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <AgentToolsPanel />
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "skills" ? (
+                  <article id="settings-skills" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Sparkles size={15} />
+                        </span>
+                        <div>
+                          <h2>Skills 管理</h2>
+                          <p>
+                            统一管理系统内置 Skills 与本机自定义
+                            Skills，支持按需启停、覆写提示词与零代码声明式新建。
+                          </p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <CustomSkillsPanel />
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "local" ? (
+                  <article id="settings-local" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <FolderGit2 size={15} />
+                        </span>
+                        <div>
+                          <h2>本地路径</h2>
+                          <p>
+                            Workspace、克隆仓库与 Git worktree 保存在当前电脑，与服务端数据库解耦。
+                          </p>
+                        </div>
+                      </div>
+                      <div className="workspace-actions">
+                        {localDirty ? (
+                          <button type="button" onClick={resetLocalDraft}>
+                            撤销
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={save.isPending}
+                          onClick={saveLocalSettings}
+                        >
+                          {save.isPending ? "保存中…" : "保存设置"}
+                        </button>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <div className="settings-kv-stack">
+                        <div className="settings-kv-block">
+                          <div className="settings-kv-head">
+                            <div>
+                              <strong>工作台根目录</strong>
+                              <small>
+                                {(settings.data?.mountedWorkspaceCount ?? 0) > 0
+                                  ? `工作目录下还有 ${settings.data?.mountedWorkspaceCount} 个本机副本，暂不能更换。请先到 Workspace 页面移除这些本机副本。`
+                                  : root
+                                    ? "Workspace、仓库和 Git worktree 都保存在这里，服务端数据不随此目录移动。"
+                                    : "还没有工作目录。可以先用默认位置或点击选择工作目录。"}
+                              </small>
+                            </div>
+                            <div className="workspace-actions">
+                              <button
+                                type="button"
+                                disabled={(settings.data?.mountedWorkspaceCount ?? 0) > 0}
+                                title={
+                                  (settings.data?.mountedWorkspaceCount ?? 0) > 0
+                                    ? "工作目录下仍有本机副本，移除后才能更换"
+                                    : undefined
+                                }
+                                onClick={() => selectDirectory.mutate()}
+                              >
+                                选择工作目录
+                              </button>
+                              {!root ? (
+                                <button type="button" onClick={() => useDefault.mutate()}>
+                                  ~/Documents/code-workspace
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div className="path-static">
+                            {root ? (
+                              <SoftPath text={root} />
+                            ) : (
+                              <span className="path-static-empty">未选择工作目录</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="settings-kv-block">
+                          <div className="settings-kv-head">
+                            <div>
+                              <strong>Git 程序路径</strong>
+                              <small>
+                                用于克隆仓库、创建 worktree、代码检索与冲突预合并检测（需 Git
+                                2.38+）。
+                              </small>
+                            </div>
+                            <span
+                              className={
+                                "settings-chip" +
+                                (settings.data?.gitReady === false ? " is-confirm" : "")
+                              }
+                            >
+                              <span
+                                className={
+                                  "settings-status-dot" +
+                                  (settings.data?.gitReady === false
+                                    ? " is-warn"
+                                    : settings.data?.gitVersion
+                                      ? " is-ok"
+                                      : "")
+                                }
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {settings.data?.gitVersion || "尚未检测到 Git"}
+                                {settings.data && settings.data.gitReady === false
+                                  ? " · 需要 2.38 或更高版本"
+                                  : ""}
+                              </span>
+                            </span>
+                          </div>
+                          <input
+                            aria-label="Git 程序路径"
+                            value={git}
+                            spellCheck={false}
+                            placeholder="git"
+                            onChange={(event) => {
+                              setGit(event.target.value);
+                              setSaved(false);
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "tools" ? (
+                  <article id="settings-tools" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Terminal size={15} />
+                        </span>
+                        <div>
+                          <h2>工具命令</h2>
+                          <p>
+                            配置本机 IDE 与外部 Coding Agent 启动命令，留空时自动使用系统默认命令。
+                          </p>
+                        </div>
+                      </div>
+                      <div className="workspace-actions">
+                        <button
+                          type="button"
+                          className="tool-refresh"
+                          disabled={detectingTools}
+                          onClick={async () => {
+                            setDetectingTools(true);
+                            setDetectToolsError("");
+                            try {
+                              const detected = await apiFetch<{ tools: Record<string, string> }>(
+                                "/local/tools/detect",
+                                { method: "POST", body: "{}" },
+                              );
+                              setTools(detected.tools);
+                              setSaved(false);
+                            } catch (reason: unknown) {
+                              setDetectToolsError(
+                                reason instanceof Error ? reason.message : "识别失败",
+                              );
+                            } finally {
+                              setDetectingTools(false);
+                            }
+                          }}
+                        >
+                          <RefreshCw size={12} />
+                          <span>{detectingTools ? "识别中…" : "重新识别"}</span>
+                        </button>
+                        {localDirty ? (
+                          <button type="button" onClick={resetLocalDraft}>
+                            撤销
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={save.isPending}
+                          onClick={saveLocalSettings}
+                        >
+                          {save.isPending ? "保存中…" : "保存设置"}
+                        </button>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      {detectToolsError ? <p role="alert">{detectToolsError}</p> : null}
+                      <div className="settings-fields settings-tools-grid">
+                        {TOOLS.map(([key, label, accessible, placeholder]) => (
+                          <label key={key} className="settings-tool-input-card">
+                            <span className="settings-tool-input-label">
+                              <span>{label}</span>
+                              <code>{placeholder}</code>
+                            </span>
+                            <input
+                              aria-label={accessible}
+                              name={key}
+                              spellCheck={false}
+                              placeholder={placeholder}
+                              value={tools[key] || ""}
+                              onChange={(event) => {
+                                setTools({ ...tools, [key]: event.target.value });
+                                setSaved(false);
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "version-numbering" ? (
+                  <article id="settings-version-numbering" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Tag size={15} />
+                        </span>
+                        <div>
+                          <h2>版本编号</h2>
+                          <p>控制是否启用自动版本号顺延；关闭时默认使用发布日期作为版本名称。</p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <div className="settings-fields">
+                        {numberingData ? (
+                          <VersionNumberingPanel
+                            data={numberingData}
+                            pending={saveBaseline.isPending}
+                            saved={saveBaseline.isSuccess}
+                            error={
+                              saveBaseline.error instanceof ApiClientError
+                                ? saveBaseline.error.message
+                                : ""
+                            }
+                            onSave={(body) => saveBaseline.mutate(body)}
+                          />
+                        ) : numbering.isError ? (
+                          <ErrorState
+                            compact
+                            title="版本编号配置加载失败"
+                            error={numbering.error}
+                            onRetry={() => void numbering.refetch()}
+                          />
+                        ) : (
+                          <p className="muted">加载中…</p>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "notifications" ? (
+                  <article id="settings-notifications" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Bell size={15} />
+                        </span>
+                        <div>
+                          <h2>通知配置</h2>
+                          <p>按场景设置群机器人渠道，Webhook 保存于服务端数据库，密钥加密存储。</p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <div className="settings-fields settings-notify-grid">
+                        <NotificationFeatureCard
+                          purpose="review"
+                          title="版本审查"
+                          channels={channels}
+                          loaded={notifications.isSuccess}
+                        />
+                        <NotificationFeatureCard
+                          purpose="plan"
+                          title="版本计划"
+                          channels={channels}
+                          loaded={notifications.isSuccess}
+                        />
+                      </div>
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "data" ? (
+                  <article id="settings-data" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Database size={15} />
+                        </span>
+                        <div>
+                          <h2>数据落点</h2>
+                          <p>明确区分本机客户端落盘路径与服务端持久化数据库边界。</p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <div className="settings-kv-stack">
+                        <div className="settings-data-row">
+                          <div className="settings-data-label">
+                            <strong>Workspace 目录</strong>
+                            <span className="settings-chip">本机客户端</span>
+                          </div>
+                          <div className="settings-data-value">
+                            <SoftPath text={settings.data?.paths?.workspaces || root || "未设置"} />
+                          </div>
+                        </div>
+                        <div className="settings-data-row">
+                          <div className="settings-data-label">
+                            <strong>版本审查报告与轨迹</strong>
+                            <span className="settings-chip">本机客户端</span>
+                          </div>
+                          <div className="settings-data-value">
+                            <SoftPath text={settings.data?.paths?.reports || "未设置"} />
+                          </div>
+                        </div>
+                        <div className="settings-data-row">
+                          <div className="settings-data-label">
+                            <strong>业务元数据与会话历史</strong>
+                            <span className="settings-chip">服务端 PostgreSQL</span>
+                          </div>
+                          <div className="settings-data-value">
+                            <code>由服务端保存（AI 密钥与 MCP 凭证不入库）</code>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                ) : null}
               </div>
-            </form>
-          </div>
+            </div>
+          </>
         )}
       </section>
-    </WorkbenchFrame>
+    </AppShell>
   );
 }

@@ -303,13 +303,16 @@ test("透视台默认关闭零额外请求，打开后展示 0 隐藏 Wire 原�
     expect(within(drawer).getByLabelText("选中节点详情检查器")).toBeTruthy();
   });
 
-  // Switch to Flowchart tab and verify interactive SVG + Mermaid export button
+  // Switch to Flowchart tab and verify interactive SVG + Mermaid export button + collapsible legend
   fireEvent.click(within(drawer).getByRole("tab", { name: /流程图/ }));
   expect(within(drawer).getByRole("img", { name: "Agent 事件流交互式 SVG 流程图" })).toBeTruthy();
   expect(within(drawer).getByRole("button", { name: /复制 Mermaid 源码/ })).toBeTruthy();
+  expect(within(drawer).queryByText("StateGraph 检查点")).toBeNull();
+  fireEvent.click(within(drawer).getByRole("button", { name: /图例/ }));
+  expect(within(drawer).getByText("StateGraph 检查点")).toBeTruthy();
 
   // Switch to Wire view: displays raw unredacted Authorization header, trimmed history marker, and thinking
-  fireEvent.click(within(drawer).getByRole("tab", { name: /逐轮 LLM 原始报文/ }));
+  fireEvent.click(within(drawer).getByRole("tab", { name: /原始报文/ }));
   await waitFor(() => {
     expect(within(drawer).getByText(/sk-visible-local-key/)).toBeTruthy();
   });
@@ -317,21 +320,21 @@ test("透视台默认关闭零额外请求，打开后展示 0 隐藏 Wire 原�
   expect(within(drawer).getByText(/先调用 search_requirements 检索建品需求/)).toBeTruthy();
 
   // Switch to Guardrails & Ledger view
-  fireEvent.click(within(drawer).getByRole("tab", { name: /护栏与账本/ }));
+  fireEvent.click(within(drawer).getByRole("tab", { name: /护栏·账本/ }));
   expect(within(drawer).getByText(/护栏触发明细/)).toBeTruthy();
   expect(
     within(drawer).getAllByText(/P-01_tool_output_json_truncation/).length,
   ).toBeGreaterThanOrEqual(1);
 
   // Switch to Knowledge Concept Map (8 layers) and jump directly from lit hit seq to Raw Stream
-  fireEvent.click(within(drawer).getByRole("tab", { name: /知识图谱/ }));
+  fireEvent.click(within(drawer).getByRole("tab", { name: /图谱/ }));
   expect(within(drawer).getByText(/AI Agent 全链路 8 层专业知识图谱/)).toBeTruthy();
   expect(within(drawer).getByText("模型协议与流式通信层")).toBeTruthy();
   expect(within(drawer).getByText("确定性护栏与防幻觉层")).toBeTruthy();
   fireEvent.click(within(drawer).getAllByRole("button", { name: "#004" })[0]!);
 
-  // Jumped automatically to Raw Stream with 0 hiding (all 5 events remain visible) and auto-rendered flowchart for completed run
-  expect(within(drawer).getByRole("img", { name: "Agent 事件流交互式 SVG 流程图" })).toBeTruthy();
+  // Jumped automatically to Raw Stream with 0 hiding (all 5 events remain visible) without duplicate flowchart
+  expect(within(drawer).queryByRole("img", { name: "Agent 事件流交互式 SVG 流程图" })).toBeNull();
   const items = within(drawer).getAllByRole("listitem");
   expect(items).toHaveLength(5);
 
@@ -550,8 +553,432 @@ test("执行树展示 Multi-Agent Wave 并发 Sub-Agent 内部步骤，护栏专
   expect(within(inspector).getByText(/Orchestrator-Worker Wave Dispatch/)).toBeTruthy();
 
   // Guardrails & Evidence Ledger tab displays 4D budget table and full observed/unverified files
-  fireEvent.click(within(drawer).getByRole("tab", { name: /护栏与账本/ }));
+  fireEvent.click(within(drawer).getByRole("tab", { name: /护栏·账本/ }));
   expect(within(drawer).getByText(/1500 \/ 120000/)).toBeTruthy();
   expect(within(drawer).getByText("src/Order.java")).toBeTruthy();
   expect(within(drawer).getByText(/本机仓库中不存在该文件/)).toBeTruthy();
+});
+
+test("透视台完整展示 StateGraph 检查点、Critic 反思闭环、长期记忆与架构技术栈学习全景", async () => {
+  if (typeof window.localStorage?.removeItem === "function") {
+    window.localStorage.removeItem("cwm.chat.xray.open");
+  }
+  const richRun = {
+    runId: "run-rich-1",
+    source: "recorder",
+    kind: "skill",
+    sessionId: "s-r",
+    skillId: "code-search",
+    userPrompt: "全链路分析订单状态机",
+    model: "glm-5.3-flash",
+    status: "succeeded",
+    startedAt: "2026-12-13T01:00:00.000Z",
+    eventCount: 5,
+    totalBytes: 3072,
+    stats: {
+      llmCalls: 2,
+      toolCalls: 1,
+      guardrails: 1,
+      subAgents: 1,
+      promptTokens: 1000,
+      completionTokens: 250,
+      checkpoints: 1,
+      reflections: 1,
+      memoryOps: 1,
+    },
+    filePath: "/tmp/run-rich-1.jsonl",
+  };
+  const richEvents = [
+    {
+      seq: 1,
+      ts: "2026-12-13T01:00:00.000Z",
+      runId: "run-rich-1",
+      agentId: "main",
+      kind: "memory_event",
+      title: "跨会话长期记忆自动召回（命中 1/3 条）",
+      source: {
+        file: "frontend/client/runtime/ai/long-term-memory.ts",
+        fn: "recallLongTermMemories",
+      },
+      data: { phase: "recall", recalledCount: 1, totalStored: 3 },
+    },
+    {
+      seq: 2,
+      ts: "2026-12-13T01:00:01.000Z",
+      runId: "run-rich-1",
+      agentId: "main",
+      round: 1,
+      kind: "guardrail_event",
+      title: "工具 search_requirements 参数未通过 JSON Schema 前置校验",
+      source: {
+        file: "frontend/client/runtime/ai/schema-validator.ts",
+        fn: "validateToolArgsAgainstSchema",
+      },
+      data: {
+        rule: "P-19_tool_schema_validation",
+        toolName: "search_requirements",
+        validationErrors: [{ path: "limit", message: "字段 limit 类型应为 integer" }],
+      },
+    },
+    {
+      seq: 3,
+      ts: "2026-12-13T01:00:02.000Z",
+      runId: "run-rich-1",
+      agentId: "coordinator",
+      kind: "graph_checkpoint",
+      title: "StateGraph Checkpoint #1 · Supervisor 规划 → critic_reflect",
+      source: {
+        file: "frontend/client/runtime/ai/state-graph.ts",
+        fn: "StateGraph.invoke",
+      },
+      data: {
+        graphId: "code-search-workflow",
+        threadId: "code-search-abc123",
+        checkpointId: "cp-1-abc",
+        step: 1,
+        nodeId: "supervisor_research",
+        nodeLabel: "Supervisor 规划与波次并发取证",
+        nodeRole: "supervisor",
+        nextNode: "critic_reflect",
+        edgeKind: "conditional",
+        edgeLabel: "进入 Critic 核验",
+        status: "running",
+        stateKeysChanged: ["body"],
+      },
+    },
+    {
+      seq: 4,
+      ts: "2026-12-13T01:00:03.000Z",
+      runId: "run-rich-1",
+      agentId: "critic:code-search",
+      parentAgentId: "coordinator",
+      kind: "reflection_eval",
+      title: "Critic 反思修订通过（未核验 1→0）",
+      source: {
+        file: "frontend/client/runtime/ai/reflection.ts",
+        fn: "runGroundedReflection",
+      },
+      data: {
+        role: "critic",
+        phase: "post_revision",
+        verdict: "pass",
+        adopted: true,
+        improved: true,
+        beforeUnverifiedCount: 1,
+        afterUnverifiedCount: 0,
+      },
+    },
+  ];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target === "/local/settings") {
+        return json({
+          root: "/tmp/work",
+          ai: { baseUrl: "https://llm.test", model: "glm-5.3-flash", apiKeySet: true },
+        });
+      }
+      if (target === "/local/skills") return json({ items: [] });
+      if (target.startsWith("/local/agent/context-meta")) {
+        return json({
+          model: "glm-5.3-flash",
+          context_limit: 128000,
+          context_limit_source: "known_model",
+          history_window_messages: 16,
+          system_prompt: { tokens: 100, chars: 200, preview: "" },
+          rules: { tokens: 100, chars: 200, count: 6, preview: "" },
+          skills: { tokens: 0, index_tokens: 0, active_tokens: 0, count: 0, items: [] },
+          tools: { tokens: 100, count: 1, items: [] },
+          mcp_tools: { tokens: 0, count: 0, items: [] },
+          last_turn_usage: null,
+        });
+      }
+      if (target.startsWith("/api/chats?page_size=")) {
+        return json({ items: [], total: 0, page: 1, page_size: 50 });
+      }
+      if (target.startsWith("/local/agent/runs?")) {
+        return json({ items: [richRun], maxRuns: 500 });
+      }
+      if (target.startsWith("/local/agent/runs/run-rich-1")) {
+        return json({ run: richRun, events: richEvents });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/chat"]}>
+        <Routes>
+          <Route path="/chat" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "打开或关闭 Agent 全量透视台" }));
+  const drawer = await screen.findByLabelText("Agent 全量透视台");
+
+  // Active tech-stack disclosure starts collapsed on telemetry strip and expands on click
+  const archToggle = await within(drawer).findByRole("button", {
+    name: "展开或收起本轮用到的 Agent 架构与技术标签",
+  });
+  expect(within(drawer).queryByLabelText("本轮用到的 Agent 架构与技术标签")).toBeNull();
+  fireEvent.click(archToggle);
+  expect(within(drawer).getByLabelText("本轮用到的 Agent 架构与技术标签")).toBeTruthy();
+  expect(within(drawer).getByRole("button", { name: "StateGraph + Checkpointer" })).toBeTruthy();
+  expect(within(drawer).getByRole("button", { name: "Evaluator / Critic 反思闭环" })).toBeTruthy();
+
+  // Guardrails tab shows StateGraph Checkpoints table, Critic reflection card & Memory card
+  fireEvent.click(within(drawer).getByRole("tab", { name: /护栏·账本/ }));
+  expect(within(drawer).getByLabelText("StateGraph 检查点与工作流转移")).toBeTruthy();
+  expect(within(drawer).getByText("code-search-workflow")).toBeTruthy();
+  expect(within(drawer).getByText("cp-1-abc")).toBeTruthy();
+  expect(within(drawer).getByLabelText("Evaluator Critic 反思修订闭环")).toBeTruthy();
+  expect(within(drawer).getByLabelText("记忆系统与多模型分级路由")).toBeTruthy();
+
+  // Knowledge Graph tab renders Architecture Panorama + 5 study-track filters + lit concepts
+  fireEvent.click(within(drawer).getByRole("tab", { name: /图谱/ }));
+  expect(within(drawer).getByLabelText("本轮架构与技术栈全景")).toBeTruthy();
+  const trackBar = within(drawer).getByRole("toolbar", { name: "按学习轨道筛选知识点" });
+  fireEvent.click(within(trackBar).getByRole("button", { name: /工作流状态机/ }));
+  expect(within(drawer).getByText("StateGraph 工作流与磁盘 Checkpointer 断点恢复")).toBeTruthy();
+});
+
+test("X-Ray 执行树与流程图兼容 data.name 工具名，并对 ok=false / error 工具调用展示失败徽章", async () => {
+  if (typeof window.localStorage?.removeItem === "function") {
+    window.localStorage.removeItem("cwm.chat.xray.open");
+  }
+  const failRun = {
+    runId: "run-tool-fail",
+    source: "recorder",
+    kind: "skill",
+    sessionId: "s-fail",
+    skillId: "branch-review",
+    userPrompt: "审查失败工具展示",
+    model: "glm-5.3-flash",
+    status: "succeeded",
+    startedAt: "2026-12-13T01:00:00.000Z",
+    eventCount: 2,
+    totalBytes: 512,
+    stats: {
+      llmCalls: 1,
+      toolCalls: 1,
+      guardrails: 0,
+      subAgents: 0,
+      promptTokens: 100,
+      completionTokens: 20,
+    },
+    filePath: "/tmp/run-tool-fail.jsonl",
+  };
+  const failEvents = [
+    {
+      seq: 1,
+      ts: "2026-12-13T01:00:00.000Z",
+      runId: "run-tool-fail",
+      agentId: "skill:branch-review",
+      round: 1,
+      durationMs: 18,
+      kind: "tool_execution",
+      title: "调用工具 diff_range",
+      data: {
+        name: "diff_range",
+        ok: false,
+        error: "branch 不在本次审查的远端引用中",
+      },
+    },
+    {
+      seq: 2,
+      ts: "2026-12-13T01:00:01.000Z",
+      runId: "run-tool-fail",
+      agentId: "skill:branch-review",
+      kind: "run_end",
+      title: "运行结束",
+      data: { status: "succeeded" },
+    },
+  ];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target === "/local/settings") {
+        return json({
+          root: "/tmp/work",
+          ai: { baseUrl: "https://llm.test", model: "glm-5.3-flash", apiKeySet: true },
+        });
+      }
+      if (target === "/local/skills") return json({ items: [] });
+      if (target.startsWith("/local/agent/context-meta")) {
+        return json({
+          model: "glm-5.3-flash",
+          context_limit: 128000,
+          context_limit_source: "known_model",
+          history_window_messages: 16,
+          system_prompt: { tokens: 100, chars: 200, preview: "" },
+          rules: { tokens: 100, chars: 200, count: 6, preview: "" },
+          skills: { tokens: 0, index_tokens: 0, active_tokens: 0, count: 0, items: [] },
+          tools: { tokens: 100, count: 1, items: [] },
+          mcp_tools: { tokens: 0, count: 0, items: [] },
+          last_turn_usage: null,
+        });
+      }
+      if (target.startsWith("/api/chats?page_size=")) {
+        return json({ items: [], total: 0, page: 1, page_size: 50 });
+      }
+      if (target.startsWith("/local/agent/runs?")) {
+        return json({ items: [failRun], maxRuns: 500 });
+      }
+      if (target.startsWith("/local/agent/runs/run-tool-fail")) {
+        return json({ run: failRun, events: failEvents });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/chat"]}>
+        <Routes>
+          <Route path="/chat" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "打开或关闭 Agent 全量透视台" }));
+  const drawer = await screen.findByLabelText("Agent 全量透视台");
+
+  // 1. 执行树展开后可见 diff_range 工具调用的「失败」徽章
+  const treePane = await within(drawer).findByLabelText("Agent 调用执行树");
+  await waitFor(() => expect(within(treePane).getByRole("tree")).toBeTruthy());
+  fireEvent.click(within(treePane).getByText("全部展开"));
+  expect(within(treePane).getByText("失败")).toBeTruthy();
+
+  // 2. 切换到流程图，确认从 data.name 读取到 diff_range 且呈现失败徽章
+  fireEvent.click(within(drawer).getByRole("tab", { name: /流程图/ }));
+  const svg = within(drawer).getByRole("img", { name: "Agent 事件流交互式 SVG 流程图" });
+  expect(svg.textContent).toContain("diff_range");
+  expect(svg.textContent).toContain("失败");
+});
+
+test("失败运行在透视台顶部直接展示失败诊断横幅、接口状态码、校验明细并支持跳转定位", async () => {
+  if (typeof window.localStorage?.removeItem === "function") {
+    window.localStorage.removeItem("cwm.chat.xray.open");
+  }
+  const failedRun = {
+    runId: "run-persist-422",
+    source: "recorder",
+    kind: "chat",
+    sessionId: "s-422",
+    userPrompt: "添加 MCP",
+    model: "glm-5.3-flash",
+    status: "failed",
+    error:
+      "请求参数无效（body.action_cards.0.intent: Input should be ... [收到: upsert_mcp_server]）",
+    startedAt: "2026-12-13T00:11:40.000Z",
+    eventCount: 2,
+    totalBytes: 1024,
+    stats: {
+      llmCalls: 1,
+      toolCalls: 1,
+      guardrails: 0,
+      subAgents: 0,
+      promptTokens: 500,
+      completionTokens: 80,
+    },
+    filePath: "/tmp/run-persist-422.jsonl",
+  };
+  const failedEvents = [
+    {
+      seq: 1,
+      ts: "2026-12-13T00:11:40.000Z",
+      runId: "run-persist-422",
+      agentId: "system",
+      kind: "run_start",
+      title: "启动 Agent 对话回合",
+      data: {},
+    },
+    {
+      seq: 2,
+      ts: "2026-12-13T00:11:45.000Z",
+      runId: "run-persist-422",
+      agentId: "system",
+      kind: "run_end",
+      title: "Agent 运行失败：请求参数无效",
+      data: {
+        status: "failed",
+        error: failedRun.error,
+        errorDetail: {
+          stage: "persist_assistant_message",
+          method: "POST",
+          endpoint: "/api/chats/s-422/messages",
+          httpStatus: 422,
+          actionCardIntents: ["upsert_mcp_server"],
+          responseBody: {
+            code: "VALIDATION_ERROR",
+            message: "请求参数无效",
+          },
+        },
+      },
+    },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.startsWith("/local/agent/context-meta")) {
+        return json({
+          model: "glm-5.3-flash",
+          context_limit: 200000,
+          history_window_messages: 16,
+          system_prompt: { tokens: 100 },
+          rules: { tokens: 100, count: 6 },
+          skills: { index_tokens: 100, count: 7, active_skills: [] },
+          tools: { tokens: 500, count: 29, items: [] },
+          mcp_tools: { tokens: 0, count: 0, items: [] },
+          last_turn_usage: null,
+        });
+      }
+      if (target.startsWith("/api/chats?page_size=")) {
+        return json({ items: [], total: 0, page: 1, page_size: 50 });
+      }
+      if (target.startsWith("/local/agent/runs?")) {
+        return json({ items: [failedRun], maxRuns: 500 });
+      }
+      if (target.startsWith("/local/agent/runs/run-persist-422")) {
+        return json({ run: failedRun, events: failedEvents });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/chat"]}>
+        <Routes>
+          <Route path="/chat" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "打开或关闭 Agent 全量透视台" }));
+  const drawer = await screen.findByLabelText("Agent 全量透视台");
+  const banner = await within(drawer).findByRole("alert", { name: "失败诊断" });
+  expect(banner.textContent).toContain("body.action_cards.0.intent");
+  expect(banner.textContent).toContain("persist_assistant_message");
+  expect(banner.textContent).toContain("HTTP 422");
+  expect(banner.textContent).toContain("upsert_mcp_server");
+  fireEvent.click(within(banner).getByRole("button", { name: "定位失败事件 (#2)" }));
+  expect(
+    within(drawer)
+      .getByRole("tab", { name: /事件流/ })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
 });

@@ -95,10 +95,14 @@ export function ChatContextUsageCard({
   snapshot,
   onCollapse,
   onOpenReport,
+  onCompact,
+  compacting,
 }: {
   snapshot: ContextUsageSnapshot;
   onCollapse: () => void;
   onOpenReport: () => void;
+  onCompact?: () => void;
+  compacting?: boolean;
 }) {
   const [hoveredId, setHoveredId] = useState<ContextCategoryId | null>(null);
 
@@ -110,6 +114,16 @@ export function ChatContextUsageCard({
           <button type="button" className="chat-ctx-report-link" onClick={onOpenReport}>
             View Report
           </button>
+          {onCompact ? (
+            <button
+              type="button"
+              className="chat-ctx-report-link"
+              disabled={compacting || snapshot.totalMessages < 3}
+              onClick={onCompact}
+            >
+              {compacting ? "压缩中…" : "压缩上下文"}
+            </button>
+          ) : null}
         </div>
         <button
           type="button"
@@ -152,6 +166,11 @@ export function ChatContextUsageCard({
         })}
       </ul>
 
+      {snapshot.compactedUptoSeq > 0 ? (
+        <div className="chat-ctx-calibrated">
+          已压缩前 {snapshot.compactedUptoSeq} 条早期消息为滚动记忆（支持 `/compact` 随时刷新）
+        </div>
+      ) : null}
       {snapshot.lastTurnUsage?.last_prompt_tokens ? (
         <div className="chat-ctx-calibrated">
           最近一轮网关实测输入 {formatTokenCount(snapshot.lastTurnUsage.last_prompt_tokens)} Tokens
@@ -169,10 +188,14 @@ export function ContextUsageReportModal({
   open,
   snapshot,
   onClose,
+  onCompact,
+  compacting,
 }: {
   open: boolean;
   snapshot: ContextUsageSnapshot;
   onClose: () => void;
+  onCompact?: () => void;
+  compacting?: boolean;
 }) {
   const [tab, setTab] = useState<ReportTab>("categories");
   const [hoveredId, setHoveredId] = useState<ContextCategoryId | null>(null);
@@ -226,6 +249,16 @@ export function ContextUsageReportModal({
               <span className="chat-ctx-model-pill">{snapshot.model}</span>
             </div>
             <div className="chat-ctx-modal-actions">
+              {onCompact ? (
+                <button
+                  type="button"
+                  className="chat-ctx-copy-btn"
+                  disabled={compacting || snapshot.totalMessages < 3}
+                  onClick={onCompact}
+                >
+                  <span>{compacting ? "压缩中…" : "立即压缩上下文"}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="chat-ctx-copy-btn"
@@ -422,7 +455,13 @@ export function ContextUsageReportModal({
                                   "chat-ctx-window-tag " + (msg.inWindow ? "is-in" : "is-trimmed")
                                 }
                               >
-                                {msg.isLive ? "进行中" : msg.inWindow ? "窗口内" : "已滑出"}
+                                {msg.isLive
+                                  ? "进行中"
+                                  : msg.compacted
+                                    ? "已压缩"
+                                    : msg.inWindow
+                                      ? "窗口内"
+                                      : "已滑出"}
                               </span>
                             </td>
                             <td className="chat-ctx-desc-cell">{msg.snippet}</td>
@@ -459,6 +498,18 @@ export function ContextUsageReportModal({
                   </div>
                   <pre>{snapshot.systemPreview || "加载系统提示中…"}</pre>
                 </div>
+
+                {snapshot.compactionSummary ? (
+                  <div className="chat-ctx-prompt-block">
+                    <div className="chat-ctx-prompt-head">
+                      <span className="chat-ctx-row-left">
+                        <span className="chat-ctx-swatch is-compacted" aria-hidden="true" />
+                        <strong>Compacted memory（覆盖前 {snapshot.compactedUptoSeq} 条）</strong>
+                      </span>
+                    </div>
+                    <pre>{snapshot.compactionSummary}</pre>
+                  </div>
+                ) : null}
 
                 <div className="chat-ctx-prompt-block">
                   <div className="chat-ctx-prompt-head">

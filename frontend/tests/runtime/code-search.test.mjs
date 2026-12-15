@@ -540,3 +540,125 @@ test("agent-loop marks reserveMs synthesis as graceful and streams onContentDelt
   assert.equal(deltas.join(""), "## 1. 全链路总览\n流式正文内容");
   assert.equal(deltas.join("").includes("发起第一波"), false);
 });
+
+test("locateSearchableRepos 自动刷新源仓 origin/<compareBranch> 并默认直读最新远端基线，Workspace 挂载仍读本地工作树", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-origin-baseline-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // 1. 建一个本地 bare 远端 origin，先推初始提交
+  const remoteBare = path.join(tmp, "remote.git");
+  fs.mkdirSync(remoteBare, { recursive: true });
+  git(remoteBare, ["init", "--bare", "-b", "production"]);
+
+  const seedDir = createGitRepo(tmp, "seed", {
+    "src/LegacyService.java": "public class LegacyService {}\n",
+  });
+  git(seedDir, ["remote", "add", "origin", remoteBare]);
+  git(seedDir, ["push", "-u", "origin", "production"]);
+
+  // 2. 克隆出源仓目录（模拟 CWM .cwm 缓存源仓停在旧 HEAD）
+  const sourceClone = path.join(tmp, "source-clone");
+  git(tmp, ["clone", remoteBare, sourceClone]);
+  const oldHead = git(sourceClone, ["rev-parse", "--short=7", "HEAD"]);
+
+  // 3. 远端 production 新增新功能文件（源仓工作树未 pull，仍停在 oldHead）
+  fs.mkdirSync(path.join(seedDir, "src/audit"), { recursive: true });
+  fs.writeFileSync(
+    path.join(seedDir, "src/audit/SaleGoodsRequestAuditService.java"),
+    [
+      "package com.erp.audit;",
+      "@RestController",
+      '@RequestMapping("/api/sale-request")',
+      "public class SaleGoodsRequestAuditService {",
+      '  @PostMapping("/approve")',
+      "  public void approve() {}",
+      "}",
+    ].join("\n"),
+    "utf8",
+  );
+  git(seedDir, ["add", "."]);
+  git(seedDir, ["commit", "-m", "feat: 新增销售品新品准入审核"]);
+  git(seedDir, ["push", "origin", "production"]);
+  const newOriginSha = git(seedDir, ["rev-parse", "--short=7", "HEAD"]);
+  assert.notEqual(oldHead, newOriginSha);
+
+  // 4. 源仓模式：自动 fetch 并以 origin/production 为 defaultRef，无需改动源仓工作树
+  const locatedSource = await locateSearchableRepos({
+    repositories: [{ id: "repo-sg", alias: "supply-goods-ms", commitCompareBranch: "production" }],
+    repositoryPaths: { "repo-sg": sourceClone },
+    localRoot: tmp,
+    refreshOrigin: true,
+  });
+  assert.equal(locatedSource.readyRepos.length, 1);
+  const repo = locatedSource.readyRepos[0];
+  assert.equal(repo.source, "repository");
+  assert.equal(repo.defaultRef, "origin/production");
+  assert.equal(repo.branch, "origin/production");
+  assert.equal(repo.headSha, newOriginSha);
+  assert.equal(
+    git(sourceClone, ["rev-parse", "--short=7", "HEAD"]),
+    oldHead,
+    "只读检索不得修改源仓本地工作树 HEAD",
+  );
+
+  // findFiles / searchCode / findContracts / readCodeSlice 全都能读到仅存在于 origin/production 的新文件
+  const files = await findFilesAcrossRepos(locatedSource.readyRepos, {
+    query: "SaleGoodsRequest",
+  });
+  assert.deepEqual(files.files, [
+    { repo: "supply-goods-ms", path: "src/audit/SaleGoodsRequestAuditService.java" },
+  ]);
+
+  const grepRes = await searchCodeAcrossRepos(locatedSource.readyRepos, {
+    query: "/api/sale-request",
+  });
+  assert.equal(grepRes.matches.length, 1);
+  assert.equal(grepRes.matches[0].path, "src/audit/SaleGoodsRequestAuditService.java");
+
+  const contractRes = await findContractsAcrossRepos(locatedSource.readyRepos, {
+    query: "/api/sale-request",
+    kind: "http",
+  });
+  assert.ok(contractRes.items.some((item) => item.target.includes("/api/sale-request")));
+
+  const sliceRes = await readCodeSlice(repo, {
+    path: "src/audit/SaleGoodsRequestAuditService.java",
+    startLine: 1,
+    endLine: 6,
+  });
+  assert.equal(sliceRes.ref, "origin/production");
+  assert.match(sliceRes.content, /SaleGoodsRequestAuditService/);
+
+  // EvidenceLedger 对仅存在于 origin/production 的未读文件应提示「未实际读取」而非「不存在」
+  const emptyLedger = new EvidenceLedger();
+  const verify = emptyLedger.verifyMarkdownCitations(
+    "`supply-goods-ms:src/audit/SaleGoodsRequestAuditService.java:L1-L4`",
+    locatedSource.readyRepos,
+  );
+  assert.equal(verify.unverifiedRefs.length, 1);
+  assert.match(verify.unverifiedRefs[0].reason, /本次检索未实际读取/);
+
+  // 5. Workspace 挂载模式：仍读取本地分支工作树，不切回 origin/production
+  const wsDir = path.join(tmp, "ws-mount");
+  git(tmp, ["clone", remoteBare, wsDir]);
+  fs.writeFileSync(
+    path.join(wsDir, "src/LegacyService.java"),
+    "public class LegacyService { /* WORKTREE_LOCAL_EDIT */ }\n",
+    "utf8",
+  );
+  const locatedWs = await locateSearchableRepos({
+    repositories: [{ id: "repo-sg", alias: "supply-goods-ms", commitCompareBranch: "production" }],
+    repositoryPaths: { "repo-sg": sourceClone },
+    localRoot: tmp,
+    workspaceMounts: [
+      { repositoryId: "repo-sg", alias: "supply-goods-ms", directory: wsDir, branch: "feat/local" },
+    ],
+    refreshOrigin: true,
+  });
+  assert.equal(locatedWs.readyRepos[0].source, "workspace");
+  assert.equal(locatedWs.readyRepos[0].defaultRef, undefined);
+  const wsGrep = await searchCodeAcrossRepos(locatedWs.readyRepos, {
+    query: "WORKTREE_LOCAL_EDIT",
+  });
+  assert.equal(wsGrep.matches.length, 1);
+});

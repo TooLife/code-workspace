@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeRelPath } from "./repo-locator.ts";
@@ -133,6 +134,8 @@ export class EvidenceLedger {
     let totalRefsChecked = 0;
     let verifiedCount = 0;
 
+    const plannedNewSuffix = /^\s*[（(]\s*(?:预计新增|拟新增|新增文件|新建|planned|new)\s*[)）]/i;
+
     for (const match of markdown.matchAll(pattern)) {
       const raw = match[0];
       const repoName = (match[1] || "").trim();
@@ -141,6 +144,12 @@ export class EvidenceLedger {
       // Ignore URL schemes like http:// or https:// or non-repo prefixes
       if (lowerRepo === "http" || lowerRepo === "https" || lowerRepo === "file") continue;
       if (!repoByLower.has(lowerRepo)) continue;
+      // Planned new files explicitly tagged as (预计新增) are not existing source citations
+      const after = markdown.slice(
+        (match.index ?? 0) + raw.length,
+        (match.index ?? 0) + raw.length + 24,
+      );
+      if (!match[3] && plannedNewSuffix.test(after)) continue;
 
       const dedupeKey = `${lowerRepo}:${rawPath}`;
       if (seen.has(dedupeKey)) continue;
@@ -181,7 +190,18 @@ export class EvidenceLedger {
         continue;
       }
       const abs = path.resolve(repo.rootPath, normalized);
-      const exists = fs.existsSync(abs) && fs.statSync(abs).isFile();
+      let exists = fs.existsSync(abs) && fs.statSync(abs).isFile();
+      if (!exists && repo.isGitRepo && repo.defaultRef) {
+        const probe = spawnSync(
+          "git",
+          ["-C", repo.rootPath, "cat-file", "-e", `${repo.defaultRef}:${normalized}`],
+          {
+            stdio: "ignore",
+            timeout: 3_000,
+          },
+        );
+        exists = probe.status === 0;
+      }
       unverifiedRefs.push({
         raw,
         repo: repo.alias,

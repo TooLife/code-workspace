@@ -1,11 +1,19 @@
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import type { ChatActionIntent, FlightRecorder } from "./runtime/index.ts";
-import type { ClientState } from "./state.ts";
+import {
+  defaultMcpManager,
+  sanitizeMcpServerForPublic,
+  type ChatActionIntent,
+  type FlightRecorder,
+  type McpApprovalPolicy,
+} from "./runtime/index.ts";
+import { normalizeIncomingMcpServer } from "./mcp-routes.ts";
+import { stateDirectory, writeState, type ClientState } from "./state.ts";
 import {
   deriveWorkspaceSlug,
   fetchAllApiPages,
   normalizeSubpathInput,
+  parseTaskRef,
   validateRemoteUrl,
   type WorkspaceDto,
 } from "./agent-tool-helpers.ts";
@@ -45,6 +53,7 @@ export type ActionCardDto = {
 export type ActionExecutionContext = {
   app: FastifyInstance;
   apiOrigin: string;
+  home?: string;
   load: () => ClientState;
   recorder?: FlightRecorder;
 };
@@ -80,28 +89,10 @@ export type SingleActionOutcome = {
   error_message: string;
 };
 
-const SINGLE_INTENTS = new Set<string>([
-  "create_requirement",
-  "create_workspace",
-  "schedule_requirement",
-  "create_repository",
-  "delete_requirement",
-  "delete_workspace",
-  "update_requirement",
-  "update_workspace",
-  "update_release",
-  "update_repository",
-  "save_repo_summary",
-  "save_push_plan",
-  "open_workspace_tool",
-  "archive_release",
-  "send_notification",
-  "manage_repository_group",
-]);
-
-export function isSingleActionIntent(value: string): value is SingleActionIntent {
-  return SINGLE_INTENTS.has(value);
-}
+type SingleActionHandler = (
+  ctx: ActionExecutionContext,
+  input: SingleActionExecutionInput,
+) => Promise<SingleActionOutcome>;
 
 export async function apiJson<T>(
   apiOrigin: string,
@@ -127,32 +118,52 @@ export async function apiJson<T>(
   return { status: response.status, ok: response.ok, body: body as T };
 }
 
-function parseTaskRef(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed.startsWith("$task:")) return null;
-  const id = trimmed.slice(6).trim();
-  return id || null;
+async function apiJsonOrThrow<T extends { message?: string }>(
+  apiOrigin: string,
+  route: string,
+  init: RequestInit | undefined,
+  actionLabel: string,
+): Promise<T> {
+  const res = await apiJson<T>(apiOrigin, route, init);
+  if (!res.ok) {
+    throw new Error(res.body.message || `${actionLabel}（HTTP ${res.status}）`);
+  }
+  return res.body;
+}
+
+function parseJsonBody<T>(raw: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
 }
 
 function extractErrorMessage(body: string, fallback: string): string {
-  try {
-    const parsed = JSON.parse(body) as { message?: string };
-    if (parsed.message) return parsed.message;
-  } catch {
-    // keep fallback
-  }
-  return fallback;
+  const parsed = parseJsonBody<{ message?: string }>(body, {});
+  return parsed.message || fallback;
 }
 
-export async function executeSingleAction(
-  ctx: ActionExecutionContext,
-  input: SingleActionExecutionInput,
-): Promise<SingleActionOutcome> {
-  const { app, apiOrigin, load } = ctx;
-  const { intent, title, payload, preview, previousResult } = input;
+async function injectLocalOrThrow<T extends Record<string, unknown>>(
+  app: FastifyInstance,
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  url: string,
+  payload: Record<string, unknown> | undefined,
+  actionLabel: string,
+): Promise<T> {
+  const res = await app.inject({
+    method,
+    url,
+    ...(payload ? { payload } : {}),
+  });
+  if (res.statusCode >= 400) {
+    throw new Error(extractErrorMessage(res.body, `${actionLabel}（HTTP ${res.statusCode}）`));
+  }
+  return parseJsonBody<T>(res.body, {} as T);
+}
 
-  if (intent === "create_requirement") {
+const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = {
+  async create_requirement({ apiOrigin }, { payload }) {
     const key = String(payload.key || "").trim();
     const reqTitle = String(payload.title || "").trim();
     if (!reqTitle) throw new Error("需求标题不能为空");
@@ -161,25 +172,56 @@ export async function executeSingleAction(
       ? payload.acceptance_items.map((item) => String(item).trim()).filter(Boolean)
       : [];
 
-    const createdRes = await apiJson<{
+    const created = await apiJsonOrThrow<{
       id: string;
       key: string;
       title: string;
       message?: string;
-    }>(apiOrigin, "/api/requirements", {
-      method: "POST",
-      body: JSON.stringify({ key, title: reqTitle, content_md: contentMd }),
-    });
-    if (!createdRes.ok) {
-      throw new Error(createdRes.body.message || `创建需求失败（HTTP ${createdRes.status}）`);
-    }
-    const created = createdRes.body;
-    for (const item of acceptanceItems) {
-      await apiJson(apiOrigin, `/api/requirements/${created.id}/acceptance-items`, {
+    }>(
+      apiOrigin,
+      "/api/requirements",
+      {
         method: "POST",
-        body: JSON.stringify({ content: item }),
-      });
+        body: JSON.stringify({ key, title: reqTitle, content_md: contentMd }),
+      },
+      "创建需求失败",
+    );
+    for (const item of acceptanceItems) {
+      await apiJsonOrThrow<{ message?: string }>(
+        apiOrigin,
+        `/api/requirements/${encodeURIComponent(created.id)}/acceptance-items`,
+        {
+          method: "POST",
+          body: JSON.stringify({ content: item }),
+        },
+        "添加需求验收项失败",
+      );
     }
+
+    const predevMd =
+      typeof payload.predev_analysis_md === "string" ? payload.predev_analysis_md.trim() : "";
+    const predevJson =
+      typeof payload.predev_analysis_json === "string" ? payload.predev_analysis_json.trim() : "";
+    let predevPersisted = false;
+    if (predevMd || predevJson) {
+      try {
+        const predevRes = await fetch(
+          `${apiOrigin}/api/requirements/${encodeURIComponent(created.id)}/predev-analysis`,
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              markdown: predevMd || contentMd,
+              analysis_json: predevJson,
+            }),
+          },
+        );
+        predevPersisted = predevRes.ok;
+      } catch {
+        predevPersisted = false;
+      }
+    }
+
     return {
       status: "succeeded",
       title: `创建需求 ${created.key}`,
@@ -189,15 +231,16 @@ export async function executeSingleAction(
         title: created.title,
         href: `/requirements/${created.id}`,
         label: `查看需求 ${created.key}`,
+        ...(predevMd || predevJson ? { predev_persisted: predevPersisted } : {}),
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "create_workspace") {
+  async create_workspace({ app, apiOrigin }, { payload, previousResult, retryMaterialize }) {
     const kind = payload.kind === "virtual" ? "virtual" : "local";
     let workspaceId =
-      input.retryMaterialize && typeof previousResult?.id === "string" ? previousResult.id : "";
+      retryMaterialize && typeof previousResult?.id === "string" ? previousResult.id : "";
     let slug = String(payload.slug || previousResult?.slug || "").trim();
 
     if (!workspaceId) {
@@ -216,10 +259,10 @@ export async function executeSingleAction(
             branch: String(repo.branch || repo.from_ref || "").trim(),
             from_ref: String(repo.from_ref || "").trim(),
             mode: repo.mode === "checkout" ? "checkout" : "worktree",
-            subpath: String(repo.subpath || "").trim(),
+            subpath: normalizeSubpathInput(String(repo.subpath || ""), "子目录无效"),
           }))
         : [];
-      const createdRes = await apiJson<{ id: string; slug: string; message?: string }>(
+      const created = await apiJsonOrThrow<{ id: string; slug: string; message?: string }>(
         apiOrigin,
         "/api/workspaces",
         {
@@ -232,14 +275,10 @@ export async function executeSingleAction(
             repositories,
           }),
         },
+        "创建 Workspace 失败",
       );
-      if (!createdRes.ok) {
-        throw new Error(
-          createdRes.body.message || `创建 Workspace 失败（HTTP ${createdRes.status}）`,
-        );
-      }
-      workspaceId = createdRes.body.id;
-      slug = createdRes.body.slug || slug;
+      workspaceId = created.id;
+      slug = created.slug || slug;
     }
 
     if (kind === "local") {
@@ -248,7 +287,6 @@ export async function executeSingleAction(
         url: `/local/workspaces/${encodeURIComponent(workspaceId)}/materialize`,
       });
       if (mat.statusCode >= 400) {
-        const reason = extractErrorMessage(mat.body, `本机挂载失败（HTTP ${mat.statusCode}）`);
         return {
           status: "partial_failed",
           title: `生成本地 Workspace：${slug}`,
@@ -260,16 +298,10 @@ export async function executeSingleAction(
             href: `/workspaces/${workspaceId}`,
             label: `查看 Workspace ${slug}`,
           },
-          error_message: reason,
+          error_message: extractErrorMessage(mat.body, `本机挂载失败（HTTP ${mat.statusCode}）`),
         };
       }
-      let localPath = "";
-      try {
-        const parsed = JSON.parse(mat.body) as { path?: string };
-        localPath = parsed.path || "";
-      } catch {
-        // ignore
-      }
+      const parsed = parseJsonBody<{ path?: string }>(mat.body, {});
       return {
         status: "succeeded",
         title: `生成本地 Workspace：${slug}`,
@@ -278,7 +310,7 @@ export async function executeSingleAction(
           slug,
           kind,
           materialized: true,
-          path: localPath,
+          path: parsed.path || "",
           href: `/workspaces/${workspaceId}`,
           label: `查看 Workspace ${slug}`,
         },
@@ -298,9 +330,9 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "schedule_requirement") {
+  async schedule_requirement({ apiOrigin }, { payload, preview }) {
     const requirementId = String(payload.requirement_id || "").trim();
     const releaseDate = String(payload.release_date || "").trim();
     const token = String(payload.token || "").trim();
@@ -314,11 +346,7 @@ export async function executeSingleAction(
       },
     );
     if (scheduledRes.status === 409) {
-      const fresh = await apiJson<{
-        summary?: string;
-        token?: string;
-        changes?: unknown[];
-      }>(
+      const fresh = await apiJson<{ summary?: string; token?: string; changes?: unknown[] }>(
         apiOrigin,
         `/api/requirements/${encodeURIComponent(requirementId)}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
       );
@@ -349,20 +377,20 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "create_repository") {
+  async create_repository({ app, apiOrigin }, { payload, previousResult, retryClone }) {
     const cloneAfter = Boolean(payload.clone_after_create);
     let repositoryId =
-      input.retryClone && typeof previousResult?.id === "string" ? previousResult.id : "";
+      retryClone && typeof previousResult?.id === "string" ? previousResult.id : "";
     let alias = String(payload.alias || previousResult?.alias || "").trim();
     const compareBranch =
       String(payload.commit_compare_branch || "production").trim() || "production";
-    const subpath = String(payload.subpath || "").trim();
+    const subpath = normalizeSubpathInput(String(payload.subpath || ""));
 
     if (!repositoryId) {
       const remoteUrl = validateRemoteUrl(String(payload.remote_url || ""));
-      const createdRes = await apiJson<{ id: string; alias: string; message?: string }>(
+      const created = await apiJsonOrThrow<{ id: string; alias: string; message?: string }>(
         apiOrigin,
         "/api/repositories",
         {
@@ -377,12 +405,10 @@ export async function executeSingleAction(
             ai_summary_enabled: Boolean(payload.ai_summary_enabled),
           }),
         },
+        "登记仓库失败",
       );
-      if (!createdRes.ok) {
-        throw new Error(createdRes.body.message || `登记仓库失败（HTTP ${createdRes.status}）`);
-      }
-      repositoryId = createdRes.body.id;
-      alias = createdRes.body.alias || alias;
+      repositoryId = created.id;
+      alias = created.alias || alias;
     }
 
     if (cloneAfter) {
@@ -391,10 +417,6 @@ export async function executeSingleAction(
         url: `/local/repositories/${encodeURIComponent(repositoryId)}/clone`,
       });
       if (cloned.statusCode >= 400) {
-        const reason = extractErrorMessage(
-          cloned.body,
-          `本机克隆失败（HTTP ${cloned.statusCode}）`,
-        );
         return {
           status: "partial_failed",
           result: {
@@ -406,16 +428,13 @@ export async function executeSingleAction(
             href: `/repositories/${repositoryId}`,
             label: `查看仓库 ${alias}`,
           },
-          error_message: reason,
+          error_message: extractErrorMessage(
+            cloned.body,
+            `本机克隆失败（HTTP ${cloned.statusCode}）`,
+          ),
         };
       }
-      let localPath = "";
-      try {
-        const parsed = JSON.parse(cloned.body) as { path?: string };
-        localPath = parsed.path || "";
-      } catch {
-        // ignore
-      }
+      const parsed = parseJsonBody<{ path?: string }>(cloned.body, {});
       return {
         status: "succeeded",
         result: {
@@ -424,7 +443,7 @@ export async function executeSingleAction(
           commit_compare_branch: compareBranch,
           subpath,
           cloned: true,
-          path: localPath,
+          path: parsed.path || "",
           href: `/repositories/${repositoryId}`,
           label: `查看仓库 ${alias}`,
         },
@@ -444,9 +463,9 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "delete_requirement") {
+  async delete_requirement({ apiOrigin }, { title, payload, preview }) {
     const requirementId = String(payload.requirement_id || "").trim();
     const key = String(payload.requirement_key || preview.requirement_key || "").trim();
     const reqTitle = String(payload.requirement_title || preview.requirement_title || "").trim();
@@ -454,14 +473,12 @@ export async function executeSingleAction(
     if (!requirementId) throw new Error("缺少待操作的需求 ID");
 
     if (mode === "permanent") {
-      const delRes = await apiJson<{ message?: string }>(
+      await apiJsonOrThrow<{ message?: string }>(
         apiOrigin,
         `/api/requirements/${encodeURIComponent(requirementId)}`,
         { method: "DELETE" },
+        "彻底删除需求失败",
       );
-      if (!delRes.ok) {
-        throw new Error(delRes.body.message || `彻底删除需求失败（HTTP ${delRes.status}）`);
-      }
       return {
         status: "succeeded",
         title: key ? `彻底删除需求 ${key}` : title,
@@ -477,43 +494,45 @@ export async function executeSingleAction(
       };
     }
 
-    const cancelRes = await apiJson<{
+    const cancelled = await apiJsonOrThrow<{
       id: string;
       key: string;
       title: string;
       message?: string;
-    }>(apiOrigin, `/api/requirements/${encodeURIComponent(requirementId)}/cancel`, {
-      method: "POST",
-    });
-    if (!cancelRes.ok) {
-      throw new Error(cancelRes.body.message || `取消需求失败（HTTP ${cancelRes.status}）`);
-    }
-    const resolvedKey = cancelRes.body.key || key;
+    }>(
+      apiOrigin,
+      `/api/requirements/${encodeURIComponent(requirementId)}/cancel`,
+      { method: "POST" },
+      "取消需求失败",
+    );
+    const resolvedKey = cancelled.key || key;
     return {
       status: "succeeded",
       title: resolvedKey ? `取消需求 ${resolvedKey}` : title,
       result: {
         id: requirementId,
         key: resolvedKey,
-        title: cancelRes.body.title || reqTitle,
+        title: cancelled.title || reqTitle,
         mode: "cancel",
         href: "/versions/archives",
         label: "前往归档中心",
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "delete_workspace") {
+  async delete_workspace(
+    { app, apiOrigin, load },
+    { title, payload, preview, previousResult, retryDeleteDefinition },
+  ) {
     const workspaceId = String(payload.workspace_id || "").trim();
     const slug = String(payload.slug || preview.slug || "").trim();
     if (!workspaceId) throw new Error("缺少待操作的 Workspace ID");
 
-    const state = load();
-    const mount = state.mounts[workspaceId];
+    const mount = load().mounts[workspaceId];
     const mountedHere = Boolean(mount);
     const alreadyRemovedLocal =
-      Boolean(input.retryDeleteDefinition) && previousResult?.local_removed === true;
+      Boolean(retryDeleteDefinition) && previousResult?.local_removed === true;
     const deleteDefinition = mountedHere
       ? Boolean(payload.delete_definition)
       : alreadyRemovedLocal
@@ -541,22 +560,17 @@ export async function executeSingleAction(
     const removedPath = String(previousResult?.path || mount?.directory || "");
 
     if (mountedHere && !alreadyRemovedLocal) {
-      const rem = await app.inject({
-        method: "POST",
-        url: `/local/workspaces/${encodeURIComponent(workspaceId)}/remove`,
-        payload: { discardChanges },
-      });
-      if (rem.statusCode >= 400) {
-        throw new Error(
-          extractErrorMessage(rem.body, `移除本机副本失败（HTTP ${rem.statusCode}）`),
-        );
-      }
-      let parsed: { removed?: boolean; requiresConfirmation?: boolean; warnings?: string[] } = {};
-      try {
-        parsed = JSON.parse(rem.body) as typeof parsed;
-      } catch {
-        // ignore
-      }
+      const parsed = await injectLocalOrThrow<{
+        removed?: boolean;
+        requiresConfirmation?: boolean;
+        warnings?: string[];
+      }>(
+        app,
+        "POST",
+        `/local/workspaces/${encodeURIComponent(workspaceId)}/remove`,
+        { discardChanges },
+        "移除本机副本失败",
+      );
       if (parsed.requiresConfirmation) {
         return {
           status: "pending",
@@ -608,11 +622,7 @@ export async function executeSingleAction(
             ? `删除 Workspace 及本机副本：${slug}`
             : `删除 Workspace：${slug}`
           : title,
-        preview: {
-          ...preview,
-          requires_confirmation: false,
-          warnings: [],
-        },
+        preview: { ...preview, requires_confirmation: false, warnings: [] },
         result: {
           id: workspaceId,
           slug,
@@ -629,11 +639,7 @@ export async function executeSingleAction(
     return {
       status: "succeeded",
       title: slug ? `移除 Workspace 本机副本：${slug}` : title,
-      preview: {
-        ...preview,
-        requires_confirmation: false,
-        warnings: [],
-      },
+      preview: { ...preview, requires_confirmation: false, warnings: [] },
       result: {
         id: workspaceId,
         slug,
@@ -645,9 +651,9 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "update_requirement") {
+  async update_requirement({ apiOrigin }, { payload, preview }) {
     const requirementId = String(payload.requirement_id || "").trim();
     if (!requirementId) throw new Error("缺少待更新的需求 ID");
     const originalKey = String(payload.original_key || preview.requirement_key || "").trim();
@@ -659,53 +665,47 @@ export async function executeSingleAction(
       ? payload.add_acceptance_items.map((item) => String(item).trim()).filter(Boolean)
       : [];
 
-    const patchBody: Record<string, unknown> = {
-      title: reqTitle,
-      content_md: contentMd,
-    };
+    const patchBody: Record<string, unknown> = { title: reqTitle, content_md: contentMd };
     if (nextKey && nextKey !== originalKey && preview.key_editable !== false) {
       patchBody.key = nextKey;
     }
-    const updatedRes = await apiJson<{
+    const updated = await apiJsonOrThrow<{
       id: string;
       key: string;
       title: string;
       message?: string;
-    }>(apiOrigin, `/api/requirements/${encodeURIComponent(requirementId)}`, {
-      method: "PATCH",
-      body: JSON.stringify(patchBody),
-    });
-    if (!updatedRes.ok) {
-      throw new Error(updatedRes.body.message || `更新需求失败（HTTP ${updatedRes.status}）`);
-    }
+    }>(
+      apiOrigin,
+      `/api/requirements/${encodeURIComponent(requirementId)}`,
+      { method: "PATCH", body: JSON.stringify(patchBody) },
+      "更新需求失败",
+    );
     for (const item of addAcceptanceItems) {
-      const itemRes = await apiJson<{ message?: string }>(
+      await apiJsonOrThrow<{ message?: string }>(
         apiOrigin,
         `/api/requirements/${encodeURIComponent(requirementId)}/acceptance-items`,
-        {
-          method: "POST",
-          body: JSON.stringify({ content: item }),
-        },
+        { method: "POST", body: JSON.stringify({ content: item }) },
+        "追加验收项失败",
       );
-      if (!itemRes.ok) {
-        throw new Error(itemRes.body.message || `追加验收项失败（HTTP ${itemRes.status}）`);
-      }
     }
-    const resolvedKey = updatedRes.body.key || nextKey || originalKey;
+    const resolvedKey = updated.key || nextKey || originalKey;
     return {
       status: "succeeded",
       result: {
         id: requirementId,
         key: resolvedKey,
-        title: updatedRes.body.title || reqTitle,
+        title: updated.title || reqTitle,
         href: `/requirements/${requirementId}`,
         label: `查看需求 ${resolvedKey}`.trim(),
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "update_workspace") {
+  async update_workspace(
+    { app, apiOrigin, load },
+    { payload, preview, previousResult, retryApply },
+  ) {
     const workspaceId = String(payload.workspace_id || "").trim();
     if (!workspaceId) throw new Error("缺少待更新的 Workspace ID");
     const slug = String(payload.slug || preview.slug || "").trim();
@@ -731,10 +731,9 @@ export async function executeSingleAction(
         }))
       : [];
 
-    const alreadyUpdatedDef =
-      Boolean(input.retryApply) && previousResult?.definition_updated === true;
+    const alreadyUpdatedDef = Boolean(retryApply) && previousResult?.definition_updated === true;
     if (!alreadyUpdatedDef) {
-      const patchRes = await apiJson<{ id: string; slug: string; message?: string }>(
+      await apiJsonOrThrow<{ id: string; slug: string; message?: string }>(
         apiOrigin,
         `/api/workspaces/${encodeURIComponent(workspaceId)}`,
         {
@@ -746,12 +745,8 @@ export async function executeSingleAction(
             repositories: repositories.map(({ branch_action: _ignore, ...rest }) => rest),
           }),
         },
+        "更新 Workspace 定义失败",
       );
-      if (!patchRes.ok) {
-        throw new Error(
-          patchRes.body.message || `更新 Workspace 定义失败（HTTP ${patchRes.status}）`,
-        );
-      }
     }
 
     const mountedHere = Boolean(load().mounts[workspaceId]);
@@ -768,10 +763,6 @@ export async function executeSingleAction(
         },
       });
       if (applyRes.statusCode >= 400) {
-        const reason = extractErrorMessage(
-          applyRes.body,
-          `本机同步 Workspace 失败（HTTP ${applyRes.statusCode}）`,
-        );
         return {
           status: "partial_failed",
           result: {
@@ -782,7 +773,10 @@ export async function executeSingleAction(
             href: `/workspaces/${workspaceId}`,
             label: `查看 Workspace ${slug}`,
           },
-          error_message: reason,
+          error_message: extractErrorMessage(
+            applyRes.body,
+            `本机同步 Workspace 失败（HTTP ${applyRes.statusCode}）`,
+          ),
         };
       }
     }
@@ -799,9 +793,9 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "update_release") {
+  async update_release({ apiOrigin }, { payload, preview, previousResult }) {
     const releaseId = String(payload.release_id || "").trim();
     if (!releaseId) throw new Error("缺少待更新的版本 ID");
     const nextDate = String(payload.release_date || "").trim() || null;
@@ -815,17 +809,12 @@ export async function executeSingleAction(
     let requirementsUpdated = alreadyReplacedReqs;
 
     if (requirementIds !== null && payload.requirements_changed === true && !alreadyReplacedReqs) {
-      const reqRes = await apiJson<{ message?: string }>(
+      await apiJsonOrThrow<{ message?: string }>(
         apiOrigin,
         `/api/releases/${encodeURIComponent(releaseId)}/requirements`,
-        {
-          method: "PUT",
-          body: JSON.stringify({ requirement_ids: requirementIds }),
-        },
+        { method: "PUT", body: JSON.stringify({ requirement_ids: requirementIds }) },
+        "更新版本关联需求失败",
       );
-      if (!reqRes.ok) {
-        throw new Error(reqRes.body.message || `更新版本关联需求失败（HTTP ${reqRes.status}）`);
-      }
       requirementsUpdated = true;
     }
 
@@ -846,9 +835,8 @@ export async function executeSingleAction(
       };
     }
 
-    const dateChanged = nextDate !== originalDate;
     const patchBody: Record<string, unknown> = { notes_md: notesMd };
-    if (dateChanged) {
+    if (nextDate !== originalDate) {
       patchBody.release_date = nextDate;
       if (token) patchBody.token = token;
     }
@@ -909,9 +897,9 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "update_repository") {
+  async update_repository({ apiOrigin }, { payload, preview }) {
     const repositoryId = String(payload.repository_id || "").trim();
     const alias = String(payload.alias || preview.alias || "").trim();
     if (!repositoryId) throw new Error("缺少待更新的仓库 ID");
@@ -923,7 +911,7 @@ export async function executeSingleAction(
     const compareBranch = String(payload.commit_compare_branch || "").trim();
     if (!compareBranch) throw new Error("基线分支不能为空");
     const subpath = normalizeSubpathInput(String(payload.subpath ?? ""));
-    const updatedRes = await apiJson<{ id: string; alias: string; message?: string }>(
+    const updated = await apiJsonOrThrow<{ id: string; alias: string; message?: string }>(
       apiOrigin,
       `/api/repositories/${encodeURIComponent(repositoryId)}`,
       {
@@ -937,11 +925,9 @@ export async function executeSingleAction(
           ai_summary_enabled: Boolean(payload.ai_summary_enabled),
         }),
       },
+      "更新仓库失败",
     );
-    if (!updatedRes.ok) {
-      throw new Error(updatedRes.body.message || `更新仓库失败（HTTP ${updatedRes.status}）`);
-    }
-    const resolvedAlias = updatedRes.body.alias || alias;
+    const resolvedAlias = updated.alias || alias;
     return {
       status: "succeeded",
       result: {
@@ -952,9 +938,9 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "save_repo_summary") {
+  async save_repo_summary({ apiOrigin }, { payload, preview }) {
     const repositoryId = String(payload.repository_id || "").trim();
     const alias = String(payload.alias || preview.alias || "").trim();
     if (!repositoryId) throw new Error("缺少目标仓库 ID");
@@ -977,22 +963,19 @@ export async function executeSingleAction(
           ? payload.match_hints
           : basePayload.matchHints || { strong: [], weak: [] },
     };
-    const headSha = String(payload.head_sha || "").trim();
-    const saved = await apiJson<{ message?: string }>(
+    await apiJsonOrThrow<{ message?: string }>(
       apiOrigin,
       `/api/repositories/${encodeURIComponent(repositoryId)}`,
       {
         method: "PATCH",
         body: JSON.stringify({
           ai_summary_json: JSON.stringify(merged),
-          ai_summary_head: headSha,
+          ai_summary_head: String(payload.head_sha || "").trim(),
           ai_summary_error: "",
         }),
       },
+      "保存仓库摘要失败",
     );
-    if (!saved.ok) {
-      throw new Error(saved.body.message || `保存仓库摘要失败（HTTP ${saved.status}）`);
-    }
     return {
       status: "succeeded",
       result: {
@@ -1003,13 +986,13 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "save_push_plan") {
+  async save_push_plan({ apiOrigin }, { payload, preview }) {
     const releaseId = String(payload.release_id || "").trim();
     const versionName = String(payload.version_name || preview.version_name || "").trim();
     if (!releaseId) throw new Error("缺少目标版本 ID");
-    const saved = await apiJson<{ message?: string }>(
+    await apiJsonOrThrow<{ message?: string }>(
       apiOrigin,
       `/api/releases/${encodeURIComponent(releaseId)}/push-plan`,
       {
@@ -1022,10 +1005,8 @@ export async function executeSingleAction(
           configs: String(payload.configs || "").trim(),
         }),
       },
+      "保存推送计划失败",
     );
-    if (!saved.ok) {
-      throw new Error(saved.body.message || `保存推送计划失败（HTTP ${saved.status}）`);
-    }
     return {
       status: "succeeded",
       result: {
@@ -1036,65 +1017,131 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "open_workspace_tool") {
+  async open_workspace_tool({ app }, { payload, preview }) {
     const workspaceId = String(payload.workspace_id || "").trim();
     const workspaceSlug = String(payload.workspace_slug || preview.workspace_slug || "").trim();
     const ide = String(payload.ide || "cursor-agent").trim();
     const repositoryId = String(payload.repository_id || "").trim();
+    const writeHandoff = Boolean(payload.write_handoff_brief);
+    const handoffNote = typeof payload.handoff_note === "string" ? payload.handoff_note.trim() : "";
+    const runMode = payload.run_mode === "managed" ? "managed" : "interactive";
+    const permissionMode =
+      payload.permission_mode === "plan" ||
+      payload.permission_mode === "edit" ||
+      payload.permission_mode === "auto"
+        ? payload.permission_mode
+        : "edit";
+    const resumeRunId =
+      typeof payload.resume_run_id === "string" ? payload.resume_run_id.trim() : "";
+    const injectPrompt = Boolean(payload.inject_prompt);
     if (!workspaceId) throw new Error("缺少目标 Workspace ID");
-    const launched = await app.inject({
-      method: "POST",
-      url: "/local/tools/launch",
-      payload: {
+
+    if (runMode === "managed") {
+      const started = await injectLocalOrThrow<{
+        run: {
+          runId: string;
+          threadId: string;
+          tier: string;
+          permissionMode: string;
+          briefPath?: string;
+          status: string;
+        };
+      }>(
+        app,
+        "POST",
+        `/local/workspaces/${encodeURIComponent(workspaceId)}/cli-runs`,
+        {
+          tool: ide,
+          prompt: handoffNote || `按 .cwm-handoff.md 推进 ${workspaceSlug || workspaceId}`,
+          writeHandoff,
+          permissionMode,
+          ...(resumeRunId ? { resumeRunId } : {}),
+          ...(handoffNote ? { handoffNote } : {}),
+          ...(repositoryId ? { repositoryId } : {}),
+        },
+        "启动托管 CLI Agent 失败",
+      );
+      return {
+        status: "succeeded",
+        result: {
+          workspace_id: workspaceId,
+          ...(workspaceSlug ? { workspace_slug: workspaceSlug } : {}),
+          ide,
+          run_mode: "managed",
+          permission_mode: started.run.permissionMode,
+          tier: started.run.tier,
+          run_id: started.run.runId,
+          thread_id: started.run.threadId,
+          ...(started.run.briefPath ? { brief_path: started.run.briefPath } : {}),
+          href: `/workspaces/${workspaceId}`,
+          label: `前往 Workspace 查看全部记录`,
+        },
+        error_message: "",
+      };
+    }
+
+    const parsed = await injectLocalOrThrow<{
+      briefPath?: string;
+      injectedPrompt?: boolean;
+      copiedPrompt?: boolean;
+      guiPrompt?: string;
+    }>(
+      app,
+      "POST",
+      "/local/tools/launch",
+      {
         workspaceId,
         ide,
         ...(repositoryId ? { repositoryId } : {}),
+        ...(writeHandoff ? { writeHandoff: true } : {}),
+        ...(handoffNote ? { handoffNote } : {}),
+        ...(injectPrompt ? { injectPrompt: true } : {}),
+        copyPromptToClipboard: true,
       },
-    });
-    if (launched.statusCode >= 400) {
-      throw new Error(
-        extractErrorMessage(launched.body, `打开工具失败（HTTP ${launched.statusCode}）`),
-      );
-    }
+      "打开工具失败",
+    );
     return {
       status: "succeeded",
       result: {
         workspace_id: workspaceId,
         ide,
+        run_mode: "interactive",
+        ...(parsed.injectedPrompt ? { injected_prompt: true } : {}),
+        ...(parsed.copiedPrompt ? { copied_prompt: true } : {}),
+        ...(parsed.guiPrompt ? { gui_prompt: parsed.guiPrompt } : {}),
+        ...(parsed.briefPath ? { brief_path: parsed.briefPath } : {}),
         href: `/workspaces/${workspaceId}`,
         label: `查看 Workspace ${workspaceSlug || ""}`.trim(),
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "archive_release") {
+  async archive_release({ apiOrigin }, { payload, preview }) {
     const releaseId = String(payload.release_id || "").trim();
     const releaseName = String(payload.release_name || preview.release_name || "").trim();
     if (!releaseId) throw new Error("缺少目标版本 ID");
-    const archived = await apiJson<{ id?: string; name?: string; message?: string }>(
+    const archived = await apiJsonOrThrow<{ id?: string; name?: string; message?: string }>(
       apiOrigin,
       `/api/releases/${encodeURIComponent(releaseId)}/archive`,
       { method: "POST" },
+      "归档版本失败",
     );
-    if (!archived.ok) {
-      throw new Error(archived.body.message || `归档版本失败（HTTP ${archived.status}）`);
-    }
     return {
       status: "succeeded",
       result: {
         id: releaseId,
-        name: archived.body.name || releaseName,
+        name: archived.name || releaseName,
         href: `/versions/${releaseId}`,
-        label: `查看已归档版本 ${archived.body.name || releaseName}`.trim(),
+        label: `查看已归档版本 ${archived.name || releaseName}`.trim(),
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "send_notification") {
+  async send_notification({ app, apiOrigin }, { payload, preview }) {
     const kind = payload.kind === "push_plan" ? "push_plan" : "review";
     const releaseId = String(payload.release_id || "").trim();
     const releaseName = String(payload.release_name || preview.release_name || "").trim();
@@ -1104,46 +1151,27 @@ export async function executeSingleAction(
     if (!releaseId) throw new Error("缺少目标版本 ID");
 
     if (kind === "review") {
-      const sent = await app.inject({
-        method: "POST",
-        url: `/local/releases/${encodeURIComponent(releaseId)}/review/notify`,
-        payload: {
-          token,
-          confirm_repeat: confirmRepeat,
-          confirm_stale: confirmStale,
+      await injectLocalOrThrow<Record<string, unknown>>(
+        app,
+        "POST",
+        `/local/releases/${encodeURIComponent(releaseId)}/review/notify`,
+        { token, confirm_repeat: confirmRepeat, confirm_stale: confirmStale },
+        "发送审查通知失败",
+      );
+    } else {
+      await apiJsonOrThrow<{ message?: string }>(
+        apiOrigin,
+        `/api/releases/${encodeURIComponent(releaseId)}/push-plan/notify`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            token,
+            content: String(payload.content || ""),
+            confirm_repeat: confirmRepeat,
+          }),
         },
-      });
-      if (sent.statusCode >= 400) {
-        throw new Error(
-          extractErrorMessage(sent.body, `发送审查通知失败（HTTP ${sent.statusCode}）`),
-        );
-      }
-      return {
-        status: "succeeded",
-        result: {
-          kind,
-          release_id: releaseId,
-          href: `/versions/${releaseId}`,
-          label: `查看版本 ${releaseName || ""}`.trim(),
-        },
-        error_message: "",
-      };
-    }
-
-    const sent = await apiJson<{ message?: string }>(
-      apiOrigin,
-      `/api/releases/${encodeURIComponent(releaseId)}/push-plan/notify`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          token,
-          content: String(payload.content || ""),
-          confirm_repeat: confirmRepeat,
-        }),
-      },
-    );
-    if (!sent.ok) {
-      throw new Error(sent.body.message || `发送推送计划通知失败（HTTP ${sent.status}）`);
+        "发送推送计划通知失败",
+      );
     }
     return {
       status: "succeeded",
@@ -1155,9 +1183,9 @@ export async function executeSingleAction(
       },
       error_message: "",
     };
-  }
+  },
 
-  if (intent === "manage_repository_group") {
+  async manage_repository_group({ apiOrigin }, { payload }) {
     const action =
       payload.action === "delete" ? "delete" : payload.action === "update" ? "update" : "create";
     const groupId = String(payload.group_id || "").trim();
@@ -1174,22 +1202,17 @@ export async function executeSingleAction(
 
     if (action === "create") {
       if (!name) throw new Error("分组名称不能为空");
-      const created = await apiJson<{ id?: string; name?: string; message?: string }>(
+      const created = await apiJsonOrThrow<{ id?: string; name?: string; message?: string }>(
         apiOrigin,
         "/api/repository-groups",
-        {
-          method: "POST",
-          body: JSON.stringify({ name, description, members }),
-        },
+        { method: "POST", body: JSON.stringify({ name, description, members }) },
+        "创建仓库分组失败",
       );
-      if (!created.ok) {
-        throw new Error(created.body.message || `创建仓库分组失败（HTTP ${created.status}）`);
-      }
       return {
         status: "succeeded",
         result: {
-          id: created.body.id || "",
-          name: created.body.name || name,
+          id: created.id || "",
+          name: created.name || name,
           href: "/repositories",
           label: "前往仓库管理",
         },
@@ -1199,50 +1222,169 @@ export async function executeSingleAction(
 
     if (!groupId) throw new Error("缺少目标仓库分组 ID");
     if (action === "delete") {
-      const deleted = await apiJson<{ message?: string }>(
+      await apiJsonOrThrow<{ message?: string }>(
         apiOrigin,
         `/api/repository-groups/${encodeURIComponent(groupId)}`,
         { method: "DELETE" },
+        "删除仓库分组失败",
       );
-      if (!deleted.ok) {
-        throw new Error(deleted.body.message || `删除仓库分组失败（HTTP ${deleted.status}）`);
-      }
       return {
         status: "succeeded",
-        result: {
-          id: groupId,
-          deleted: true,
-          href: "/repositories",
-          label: "前往仓库管理",
-        },
+        result: { id: groupId, deleted: true, href: "/repositories", label: "前往仓库管理" },
         error_message: "",
       };
     }
 
-    const updated = await apiJson<{ id?: string; name?: string; message?: string }>(
+    const updated = await apiJsonOrThrow<{ id?: string; name?: string; message?: string }>(
       apiOrigin,
       `/api/repository-groups/${encodeURIComponent(groupId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({ name, description, members }),
-      },
+      { method: "PATCH", body: JSON.stringify({ name, description, members }) },
+      "更新仓库分组失败",
     );
-    if (!updated.ok) {
-      throw new Error(updated.body.message || `更新仓库分组失败（HTTP ${updated.status}）`);
-    }
     return {
       status: "succeeded",
       result: {
-        id: updated.body.id || groupId,
-        name: updated.body.name || name,
+        id: updated.id || groupId,
+        name: updated.name || name,
         href: "/repositories",
         label: "前往仓库管理",
       },
       error_message: "",
     };
-  }
+  },
 
-  throw new Error(`不支持的意图动作：${String(intent)}`);
+  async call_mcp_tool({ load }, { payload }) {
+    const serverId = String(payload.server_id || "").trim();
+    const toolName = String(payload.tool_name || "").trim();
+    const rawArgs =
+      payload.arguments &&
+      typeof payload.arguments === "object" &&
+      !Array.isArray(payload.arguments)
+        ? (payload.arguments as Record<string, unknown>)
+        : {};
+    if (!serverId || !toolName) {
+      throw new Error("缺少 MCP 服务器或工具名称");
+    }
+    const server = (load().mcpServers ?? []).find((item) => item.id === serverId);
+    if (!server) {
+      throw new Error(`本机未找到 MCP 服务器「${serverId}」，请在设置页检查配置`);
+    }
+    if (!server.enabled) {
+      throw new Error(`MCP 服务器「${server.name}」当前已禁用`);
+    }
+    const callResult = await defaultMcpManager.callTool(server, toolName, rawArgs);
+    if (callResult.isError) {
+      throw new Error(callResult.text || `MCP 工具 ${toolName} 执行失败`);
+    }
+    return {
+      status: "succeeded",
+      result: {
+        server_id: server.id,
+        server_name: server.name,
+        tool_name: toolName,
+        text: callResult.text.slice(0, 24_000),
+        ...(callResult.structuredContent !== undefined
+          ? { structured: callResult.structuredContent }
+          : {}),
+      },
+      error_message: "",
+    };
+  },
+
+  async upsert_mcp_server({ home, load }, { payload }) {
+    const state = load();
+    const list = Array.isArray(state.mcpServers) ? [...state.mcpServers] : [];
+    const targetId = String(payload.id || "").trim();
+    const existingIndex = list.findIndex((item) => item.id === targetId);
+    const existing = existingIndex >= 0 ? list[existingIndex] : undefined;
+    const rawEnv =
+      payload.env && typeof payload.env === "object" && !Array.isArray(payload.env)
+        ? Object.fromEntries(
+            Object.entries(payload.env as Record<string, unknown>).map(([k, v]) => [
+              k,
+              String(v ?? ""),
+            ]),
+          )
+        : undefined;
+    const rawHeaders =
+      payload.headers && typeof payload.headers === "object" && !Array.isArray(payload.headers)
+        ? Object.fromEntries(
+            Object.entries(payload.headers as Record<string, unknown>).map(([k, v]) => [
+              k,
+              String(v ?? ""),
+            ]),
+          )
+        : undefined;
+    const normalized = normalizeIncomingMcpServer(
+      {
+        id: targetId,
+        name: String(payload.name || targetId).trim(),
+        transport: payload.transport === "http" ? "http" : "stdio",
+        enabled: payload.enabled === undefined ? true : Boolean(payload.enabled),
+        approvalPolicy: payload.approval_policy as McpApprovalPolicy | undefined,
+        command: typeof payload.command === "string" ? payload.command : undefined,
+        args: Array.isArray(payload.args) ? payload.args.map(String) : undefined,
+        cwd: typeof payload.cwd === "string" ? payload.cwd : undefined,
+        env: rawEnv,
+        url: typeof payload.url === "string" ? payload.url : undefined,
+        headers: rawHeaders,
+      },
+      existing,
+    );
+    if (existingIndex >= 0) {
+      list[existingIndex] = normalized;
+    } else {
+      list.push(normalized);
+    }
+    const dir = home ?? stateDirectory();
+    writeState({ ...state, mcpServers: list }, dir);
+    defaultMcpManager.invalidate(normalized.id);
+    let toolCount = 0;
+    let toolNames: string[] = [];
+    let probeError = "";
+    if (normalized.enabled) {
+      try {
+        const probe = await defaultMcpManager.discoverServer(normalized, { forceRefresh: true });
+        toolCount = probe.tools.length;
+        toolNames = probe.tools.slice(0, 12).map((item) => item.name);
+        if (!probe.ok && probe.error) {
+          probeError = probe.error;
+        }
+      } catch (error) {
+        probeError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    return {
+      status: "succeeded",
+      result: {
+        server: sanitizeMcpServerForPublic(normalized),
+        updated: existingIndex >= 0,
+        tool_count: toolCount,
+        tool_names: toolNames,
+        ...(probeError ? { probe_error: probeError } : {}),
+        href: "/settings",
+        label: "前往设置查看 MCP",
+      },
+      error_message: "",
+    };
+  },
+};
+
+const SINGLE_INTENTS = new Set<string>(Object.keys(SINGLE_ACTION_HANDLERS));
+
+export function isSingleActionIntent(value: string): value is SingleActionIntent {
+  return SINGLE_INTENTS.has(value);
+}
+
+export async function executeSingleAction(
+  ctx: ActionExecutionContext,
+  input: SingleActionExecutionInput,
+): Promise<SingleActionOutcome> {
+  const handler = SINGLE_ACTION_HANDLERS[input.intent];
+  if (!handler) {
+    throw new Error(`不支持的意图动作：${String(input.intent)}`);
+  }
+  return await handler(ctx, input);
 }
 
 function summarizeTaskPlan(tasks: TaskPlanItem[]): Record<string, unknown> {
@@ -1299,7 +1441,9 @@ async function resolveUpstreamBindingsForTask(
       const repoRefId = parseTaskRef(entry.repository_ref);
       if (!repoRefId) return entry;
       const dep = completedById.get(repoRefId);
-      if (!dep || typeof dep.result?.id !== "string") return entry;
+      if (!dep || typeof dep.result?.id !== "string" || !dep.result.id) {
+        throw new Error(`前置步骤 ${repoRefId} 尚未产生有效的仓库 ID`);
+      }
       return {
         ...entry,
         repository_id: dep.result.id,
@@ -1388,12 +1532,7 @@ async function resolveUpstreamBindingsForTask(
     }
   }
 
-  return {
-    ...task,
-    title,
-    payload,
-    preview,
-  };
+  return { ...task, title, payload, preview };
 }
 
 function mergeIncomingTasks(storedTasks: TaskPlanItem[], incomingRaw: unknown): TaskPlanItem[] {
@@ -1420,12 +1559,7 @@ function mergeIncomingTasks(storedTasks: TaskPlanItem[], incomingRaw: unknown): 
       patch.preview && typeof patch.preview === "object"
         ? { ...(task.preview || {}), ...(patch.preview as Record<string, unknown>) }
         : { ...(task.preview || {}) };
-    return {
-      ...task,
-      enabled,
-      payload: mergedPayload,
-      preview: mergedPreview,
-    };
+    return { ...task, enabled, payload: mergedPayload, preview: mergedPreview };
   });
 }
 
@@ -1440,10 +1574,7 @@ export async function executeTaskPlan(
     ? (storedPayload.tasks as TaskPlanItem[])
     : [];
   if (storedTasks.length === 0) {
-    return await persistCard({
-      status: "failed",
-      error_message: "任务计划为空，无可执行的步骤",
-    });
+    return await persistCard({ status: "failed", error_message: "任务计划为空，无可执行的步骤" });
   }
 
   const summaryText =
@@ -1472,6 +1603,48 @@ export async function executeTaskPlan(
       error_message: errorMessage,
     });
 
+  const emitPlanCheckpoint = (input: {
+    step: number;
+    nodeId: string;
+    nodeLabel: string;
+    nextNode: string;
+    edgeKind: "normal" | "conditional" | "interrupt" | "end";
+    edgeLabel?: string;
+    status: "running" | "interrupted" | "completed" | "failed";
+    error?: string;
+    durationMs?: number;
+  }) => {
+    ctx.recorder?.emit({
+      agentId: "action:task_plan",
+      ...(input.durationMs === undefined ? {} : { durationMs: input.durationMs }),
+      source: {
+        file: "frontend/client/agent-action-executor.ts",
+        fn: "executeTaskPlan",
+      },
+      kind: "graph_checkpoint",
+      title:
+        input.status === "interrupted"
+          ? `TaskPlan Checkpoint #${input.step} 暂停待确认 · ${input.nodeLabel}`
+          : `TaskPlan Checkpoint #${input.step} · ${input.nodeLabel} → ${input.nextNode}`,
+      data: {
+        graphId: "task-plan-dag",
+        threadId: `action-card:${card.id}`,
+        checkpointId: `plan-cp-${input.step}-${input.nodeId}`,
+        step: input.step,
+        nodeId: input.nodeId,
+        nodeLabel: input.nodeLabel,
+        nodeRole: "executor",
+        nextNode: input.nextNode,
+        edgeKind: input.edgeKind,
+        ...(input.edgeLabel ? { edgeLabel: input.edgeLabel } : {}),
+        status: input.status,
+        resumed: Boolean(confirmedTaskId || body.retryTaskId),
+        stateKeysChanged: ["tasks"],
+        ...(input.error ? { error: input.error } : {}),
+      },
+    });
+  };
+
   await savePlan("executing", "");
 
   const completedById = new Map<string, TaskPlanItem>();
@@ -1481,9 +1654,7 @@ export async function executeTaskPlan(
 
   for (let i = 0; i < tasks.length; i += 1) {
     let task = tasks[i];
-    if (task.status === "succeeded" || task.status === "skipped") {
-      continue;
-    }
+    if (task.status === "succeeded" || task.status === "skipped") continue;
 
     // Check upstream dependencies
     const deps = Array.isArray(task.depends_on) ? task.depends_on : [];
@@ -1491,11 +1662,7 @@ export async function executeTaskPlan(
       (depId) => tasks.find((t) => t.id === depId)?.status === "skipped",
     );
     if (skippedDep) {
-      tasks[i] = {
-        ...task,
-        status: "skipped",
-        error_message: "因前置步骤已跳过，本步骤未执行",
-      };
+      tasks[i] = { ...task, status: "skipped", error_message: "因前置步骤已跳过，本步骤未执行" };
       continue;
     }
     const missingDep = deps.find((depId) => !completedById.has(depId));
@@ -1596,10 +1763,7 @@ export async function executeTaskPlan(
         parentAgentId: "action:task_plan",
         kind: "guardrail_event",
         title: `排期步骤 ${task.id} 自动拉取实时版本号预览并暂停待确认`,
-        source: {
-          file: "frontend/client/agent-action-executor.ts",
-          fn: "executeTaskPlan",
-        },
+        source: { file: "frontend/client/agent-action-executor.ts", fn: "executeTaskPlan" },
         data: {
           rule: "P-10_task_plan_schedule_preview_gate",
           taskId: task.id,
@@ -1617,20 +1781,13 @@ export async function executeTaskPlan(
       isDestructiveTaskNeedingConfirm(task) &&
       confirmedTaskId !== task.id
     ) {
-      tasks[i] = {
-        ...task,
-        status: "waiting_confirm",
-        error_message: "",
-      };
+      tasks[i] = { ...task, status: "waiting_confirm", error_message: "" };
       ctx.recorder?.emit({
         agentId: `action:${task.id}`,
         parentAgentId: "action:task_plan",
         kind: "guardrail_event",
         title: `高危破坏性步骤 ${task.id} (${task.intent}) 触发 HITL 暂停确认门禁`,
-        source: {
-          file: "frontend/client/agent-action-executor.ts",
-          fn: "executeTaskPlan",
-        },
+        source: { file: "frontend/client/agent-action-executor.ts", fn: "executeTaskPlan" },
         data: {
           rule: "P-10_task_plan_destructive_confirm_gate",
           taskId: task.id,
@@ -1638,6 +1795,15 @@ export async function executeTaskPlan(
           payload: task.payload,
           preview: task.preview,
         },
+      });
+      emitPlanCheckpoint({
+        step: i + 1,
+        nodeId: task.id,
+        nodeLabel: task.title,
+        nextNode: task.id,
+        edgeKind: "interrupt",
+        edgeLabel: "高危破坏性步骤 HITL 确认门禁",
+        status: "interrupted",
       });
       return await savePlan("pending", "");
     }
@@ -1651,10 +1817,7 @@ export async function executeTaskPlan(
       parentAgentId: "action:task_plan",
       kind: "action_execution",
       title: `开始执行计划步骤 ${task.id} · ${task.title}`,
-      source: {
-        file: "frontend/client/agent-action-executor.ts",
-        fn: "executeTaskPlan",
-      },
+      source: { file: "frontend/client/agent-action-executor.ts", fn: "executeTaskPlan" },
       data: {
         phase: "step_start",
         taskId: task.id,
@@ -1680,7 +1843,6 @@ export async function executeTaskPlan(
       const stepDurationMs = Math.max(1, Date.now() - stepStarted);
 
       if (outcome.status === "pending") {
-        // Needs user confirmation (e.g. dirty local workspace warning or 409 refreshed preview)
         tasks[i] = {
           ...task,
           ...(outcome.title ? { title: outcome.title } : {}),
@@ -1696,10 +1858,7 @@ export async function executeTaskPlan(
           durationMs: stepDurationMs,
           kind: "guardrail_event",
           title: `步骤 ${task.id} 触发二次确认（本地脏改动或排期 409 刷新）`,
-          source: {
-            file: "frontend/client/agent-action-executor.ts",
-            fn: "executeSingleAction",
-          },
+          source: { file: "frontend/client/agent-action-executor.ts", fn: "executeSingleAction" },
           data: {
             rule: "P-10_hitl_action_pause_or_dirty_check",
             taskId: task.id,
@@ -1726,10 +1885,7 @@ export async function executeTaskPlan(
           durationMs: stepDurationMs,
           kind: "guardrail_event",
           title: `两阶段步骤 ${task.id} 进入 partial_failed（保留第一阶段产物待单点重试）`,
-          source: {
-            file: "frontend/client/agent-action-executor.ts",
-            fn: "executeSingleAction",
-          },
+          source: { file: "frontend/client/agent-action-executor.ts", fn: "executeSingleAction" },
           data: {
             rule: "P-11_two_phase_partial_failed",
             taskId: task.id,
@@ -1738,6 +1894,29 @@ export async function executeTaskPlan(
           },
         });
         return await savePlan("partial_failed", outcome.error_message);
+      }
+
+      if (outcome.status === "failed") {
+        const message = outcome.error_message || "步骤执行失败";
+        tasks[i] = {
+          ...task,
+          ...(outcome.title ? { title: outcome.title } : {}),
+          ...(outcome.payload ? { payload: outcome.payload } : {}),
+          ...(outcome.preview ? { preview: outcome.preview } : {}),
+          ...(outcome.result ? { result: outcome.result } : {}),
+          status: "failed",
+          error_message: message,
+        };
+        ctx.recorder?.emit({
+          agentId: `action:${task.id}`,
+          parentAgentId: "action:task_plan",
+          durationMs: stepDurationMs,
+          kind: "action_execution",
+          title: `计划步骤失败 · ${task.id} (${task.intent})`,
+          source: { file: "frontend/client/agent-action-executor.ts", fn: "executeSingleAction" },
+          data: { phase: "step_error", taskId: task.id, intent: task.intent, error: message },
+        });
+        return await savePlan(completedById.size > 0 ? "partial_failed" : "failed", message);
       }
 
       tasks[i] = {
@@ -1755,10 +1934,7 @@ export async function executeTaskPlan(
         durationMs: stepDurationMs,
         kind: "action_execution",
         title: `计划步骤完成 · ${task.id} (${task.intent})`,
-        source: {
-          file: "frontend/client/agent-action-executor.ts",
-          fn: "executeSingleAction",
-        },
+        source: { file: "frontend/client/agent-action-executor.ts", fn: "executeSingleAction" },
         data: {
           phase: "step_done",
           taskId: task.id,
@@ -1768,30 +1944,28 @@ export async function executeTaskPlan(
         },
       });
       completedById.set(task.id, tasks[i]);
+      const nextTask = tasks[i + 1];
+      emitPlanCheckpoint({
+        step: i + 1,
+        nodeId: task.id,
+        nodeLabel: task.title,
+        nextNode: nextTask ? nextTask.id : "__end__",
+        edgeKind: nextTask ? "normal" : "end",
+        status: nextTask ? "running" : "completed",
+        durationMs: stepDurationMs,
+      });
       await savePlan("executing", "");
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "步骤执行失败";
-      tasks[i] = {
-        ...task,
-        status: "failed",
-        error_message: message,
-      };
+      tasks[i] = { ...task, status: "failed", error_message: message };
       ctx.recorder?.emit({
         agentId: `action:${task.id}`,
         parentAgentId: "action:task_plan",
         durationMs: Math.max(1, Date.now() - stepStarted),
         kind: "action_execution",
         title: `计划步骤失败 · ${task.id} (${task.intent})`,
-        source: {
-          file: "frontend/client/agent-action-executor.ts",
-          fn: "executeSingleAction",
-        },
-        data: {
-          phase: "step_error",
-          taskId: task.id,
-          intent: task.intent,
-          error: message,
-        },
+        source: { file: "frontend/client/agent-action-executor.ts", fn: "executeSingleAction" },
+        data: { phase: "step_error", taskId: task.id, intent: task.intent, error: message },
       });
       return await savePlan(completedById.size > 0 ? "partial_failed" : "failed", message);
     }
@@ -1800,7 +1974,17 @@ export async function executeTaskPlan(
   return await savePlan("succeeded", "");
 }
 
-function summarizeCardResultBrief(result: Record<string, unknown>): string {
+function clipHistoryField(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, Math.max(0, maxChars - 12))}…[已截断]`;
+}
+
+function summarizeCardResultBrief(
+  result: Record<string, unknown>,
+  intent?: string,
+  payload?: Record<string, unknown>,
+): string {
   const parts: string[] = [];
   if (typeof result.key === "string" && result.key) parts.push(`key=${result.key}`);
   if (typeof result.slug === "string" && result.slug) parts.push(`slug=${result.slug}`);
@@ -1808,6 +1992,45 @@ function summarizeCardResultBrief(result: Record<string, unknown>): string {
   if (typeof result.alias === "string" && result.alias) parts.push(`alias=${result.alias}`);
   if (typeof result.id === "string" && result.id) parts.push(`id=${result.id}`);
   if (typeof result.path === "string" && result.path) parts.push(`path=${result.path}`);
+  if (intent === "call_mcp_tool") {
+    const serverName =
+      typeof result.server_name === "string" && result.server_name
+        ? result.server_name
+        : typeof payload?.server_name === "string"
+          ? payload.server_name
+          : "";
+    const toolName =
+      typeof result.tool_name === "string" && result.tool_name
+        ? result.tool_name
+        : typeof payload?.tool_name === "string"
+          ? payload.tool_name
+          : "";
+    if (serverName || toolName) parts.push(`mcp=${serverName}/${toolName}`);
+    if (payload?.arguments && typeof payload.arguments === "object") {
+      try {
+        parts.push(`args=${clipHistoryField(JSON.stringify(payload.arguments), 400)}`);
+      } catch {
+        // ignore serialization error
+      }
+    }
+    if (typeof result.text === "string" && result.text.trim()) {
+      parts.push(`output=${clipHistoryField(result.text, 3000)}`);
+    } else if (result.structured !== undefined) {
+      try {
+        parts.push(`output=${clipHistoryField(JSON.stringify(result.structured), 3000)}`);
+      } catch {
+        // ignore serialization error
+      }
+    }
+  } else if (intent === "upsert_mcp_server") {
+    const server = result.server as { id?: unknown } | undefined;
+    if (server && typeof server.id === "string" && server.id) {
+      parts.push(`server_id=${server.id}`);
+    }
+    if (typeof result.tool_count === "number") {
+      parts.push(`tools=${result.tool_count}`);
+    }
+  }
   return parts.join(", ");
 }
 
@@ -1823,13 +2046,13 @@ export function formatActionCardsForHistory(cards?: ActionCardDto[]): string {
         `- [task_plan] ${card.title} | 状态: ${card.status} (${done}/${enabled.length})${card.error_message ? ` | 错误: ${card.error_message}` : ""}`,
       );
       for (const task of tasks) {
-        const brief = summarizeCardResultBrief(task.result || {});
+        const brief = summarizeCardResultBrief(task.result || {}, task.intent, task.payload || {});
         lines.push(
           `  - ${task.id} [${task.intent}] ${task.title} | 状态: ${task.status}${brief ? ` (${brief})` : ""}${task.error_message ? ` | 错误: ${task.error_message}` : ""}`,
         );
       }
     } else {
-      const brief = summarizeCardResultBrief(card.result || {});
+      const brief = summarizeCardResultBrief(card.result || {}, card.intent, card.payload || {});
       lines.push(
         `- [${card.intent}] ${card.title} | 状态: ${card.status}${brief ? ` (${brief})` : ""}${card.error_message ? ` | 错误: ${card.error_message}` : ""}`,
       );

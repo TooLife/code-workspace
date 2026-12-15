@@ -6,8 +6,11 @@ import { fileURLToPath } from "node:url";
 import { registerAgentRoutes } from "./agent-routes.ts";
 import { registerAgentRunRoutes } from "./agent-run-routes.ts";
 import { registerLocalRoutes } from "./local-routes.ts";
+import { registerMcpRoutes } from "./mcp-routes.ts";
 import { registerApiProxy } from "./proxy.ts";
+import { gitExecution } from "./runtime/index.ts";
 import { registerSkillRoutes } from "./skills/skill-routes.ts";
+import { readState, stateDirectory } from "./state.ts";
 
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -17,15 +20,25 @@ export async function buildClient(options?: {
   home?: string;
 }) {
   const apiOrigin = options?.apiOrigin || process.env.CWM_API_ORIGIN || "http://127.0.0.1:8000";
+  const home = options?.home || stateDirectory();
   const app = Fastify({ logger: false });
+  app.addHook("preHandler", (_request, _reply, done) => {
+    const gitExe = readState(home).git;
+    if (gitExe) {
+      gitExecution.run({ executable: gitExe }, done);
+    } else {
+      done();
+    }
+  });
   app.setErrorHandler((error, _request, reply) => {
     const message = error instanceof Error ? error.message : "客户端请求失败";
     reply.code(400).send({ code: "CLIENT_ERROR", message });
   });
-  registerLocalRoutes(app, options?.home, apiOrigin);
-  registerSkillRoutes(app, options?.home);
-  registerAgentRunRoutes(app, options?.home);
-  registerAgentRoutes(app, options?.home, apiOrigin);
+  registerLocalRoutes(app, home, apiOrigin);
+  registerMcpRoutes(app, home);
+  registerSkillRoutes(app, home);
+  registerAgentRunRoutes(app, home);
+  registerAgentRoutes(app, home, apiOrigin);
   registerApiProxy(app, apiOrigin);
   const staticDir = options?.staticDir || path.join(frontendRoot, "dist");
   if (fs.existsSync(staticDir)) {

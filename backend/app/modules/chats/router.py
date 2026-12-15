@@ -9,13 +9,13 @@ from app.core.exceptions import LocalExecutionRequired
 from app.modules.chats.schemas import (
     ChatActionCardResponse,
     ChatMessageResponse,
+    ChatMessageSearchResponse,
     ChatSessionDetailResponse,
     ChatSessionSummaryResponse,
     CreateChatMessageRequest,
     CreateChatSessionRequest,
     PaginatedChatSessionsResponse,
     UpdateActionCardRequest,
-    UpdateChatMessageRequest,
     UpdateChatSessionRequest,
 )
 from app.modules.chats.service import (
@@ -52,6 +52,17 @@ async def create_session(
 ) -> ChatSessionSummaryResponse:
     row = await service.create_session(body)
     return present_session_summary(row)
+
+
+@router.get("/messages/search", response_model=ChatMessageSearchResponse)
+async def search_messages(
+    q: str = Query(min_length=1, max_length=200),
+    session_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=12, ge=1, le=50),
+    service: ChatService = Depends(chat_service),
+) -> ChatMessageSearchResponse:
+    items, total = await service.search_messages(q, session_id=session_id, limit=limit)
+    return ChatMessageSearchResponse(query=q.strip(), items=items, total=total)
 
 
 @router.get("/actions/{card_id}", response_model=ChatActionCardResponse)
@@ -104,16 +115,6 @@ async def add_message(
     service: ChatService = Depends(chat_service),
 ) -> ChatMessageResponse:
     return present_message(await service.add_message(session_id, body))
-
-
-@router.patch("/{session_id}/messages/{message_id}", response_model=ChatMessageResponse)
-async def update_message(
-    session_id: uuid.UUID,
-    message_id: uuid.UUID,
-    body: UpdateChatMessageRequest,
-    service: ChatService = Depends(chat_service),
-) -> ChatMessageResponse:
-    return present_message(await service.update_message(session_id, message_id, body))
 
 
 @router.post("/{session_id}/turns")

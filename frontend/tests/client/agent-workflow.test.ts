@@ -9,8 +9,6 @@ import type { FastifyInstance } from "fastify";
 import { executeSingleAction } from "../../client/agent-action-executor.ts";
 import { createChatAgentTools } from "../../client/agent-tools.ts";
 import { buildClient } from "../../client/server.ts";
-import { branchReviewSkillHandler } from "../../client/skills/builtin/branch-review/skill.ts";
-import { loadSkillRegistry } from "../../client/skills/registry.ts";
 import { resolveCodeSearchScope } from "../../client/skills/shared-tools/target-resolver.ts";
 import { emptyState, readState, writeState } from "../../client/state.ts";
 
@@ -234,11 +232,11 @@ test("get_workspace_git_status 与 list_workspace_sessions 支持按 Workspace �
   }
 });
 
-test("/code-search 范围解析与 /branch-review 支持 @requirement 穿透到本机 Workspace 分支自审并过滤幻觉 SHA", async () => {
+test("/code-search 范围解析支持 @requirement 穿透到本机 Workspace 目录", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-l3-skill-home-"));
   const wsDir = path.join(home, "cw-requirement-d-031");
   const repoDir = path.join(wsDir, "supply-goods-ms");
-  const { commit2 } = initGitRepoWithFeature(repoDir, "feat_d031_limit");
+  initGitRepoWithFeature(repoDir, "feat_d031_limit");
 
   writeState(
     {
@@ -318,56 +316,12 @@ test("/code-search 范围解析与 /branch-review 支持 @requirement 穿透到�
     return json(404, { message: `not found: ${url}` });
   });
 
-  const llm = await startHttpServer((_req, _body, res) => {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        choices: [
-          {
-            message: {
-              role: "assistant",
-              content: JSON.stringify({
-                summary: "已完成 D-031 关联分支自审，发现 1 项需确认的风险。",
-                findings: [
-                  {
-                    severity: "medium",
-                    repository: "supply-goods-ms",
-                    branch: "feat_d031_limit",
-                    kind: "mismatch",
-                    message: "validator.ts 引入 MAX_BATCH 常量但缺少超限报错单测",
-                    evidence: {
-                      shas: [commit2],
-                      files: ["validator.ts"],
-                    },
-                  },
-                  {
-                    severity: "high",
-                    repository: "supply-goods-ms",
-                    branch: "feat_d031_limit",
-                    kind: "risk",
-                    message: "这条引用了伪造 SHA，应被幻觉过滤器剔除",
-                    evidence: {
-                      shas: ["deadbeef0000"],
-                      files: ["fake.ts"],
-                    },
-                  },
-                ],
-              }),
-            },
-          },
-        ],
-        usage: { total_tokens: 180 },
-      }),
-    );
-  });
-
   try {
-    // 1. 验证 /code-search 范围解析对 @requirement 的穿透
     const scope = await resolveCodeSearchScope({
       apiOrigin: backend.origin,
       home,
       loadState: () => readState(home),
-      settings: { baseUrl: llm.origin, model: "mock-model", apiKey: "sk-mock" },
+      settings: { baseUrl: "https://mock.llm", model: "mock-model", apiKey: "sk-mock" },
       userMessage: "查一下批量上限校验逻辑",
       mentions: [{ type: "requirement", id: "req-31", label: "D-031" }],
       params: {},
@@ -379,38 +333,8 @@ test("/code-search 范围解析与 /branch-review 支持 @requirement 穿透到�
     assert.equal(scope.workspaceMounts.length, 1);
     assert.equal(scope.workspaceMounts[0].alias, "supply-goods-ms");
     assert.equal(scope.workspaceMounts[0].directory, repoDir);
-
-    // 2. 验证 /branch-review 对 @requirement 的单工作台/需求提测前自审
-    const doc = loadSkillRegistry().get("branch-review");
-    assert.ok(doc, "应加载内置 branch-review Skill");
-    assert.equal(doc.manifest.targetEntity, "none");
-
-    const output = await branchReviewSkillHandler.executeFromChat(
-      {
-        apiOrigin: backend.origin,
-        home,
-        loadState: () => readState(home),
-        settings: { baseUrl: llm.origin, model: "mock-model", apiKey: "sk-mock" },
-        userMessage: "帮我对照验收项自审这个需求分支",
-        mentions: [{ type: "requirement", id: "req-31", label: "D-031" }],
-        params: {},
-        emitStep: {
-          start: () => {},
-          update: () => {},
-          done: () => {},
-        },
-        emitProposal: () => {},
-      },
-      doc,
-    );
-
-    assert.match(output.markdown, /提测前分支自审结论：`WARN`/);
-    assert.match(output.markdown, /本地工作区尚有未提交改动/);
-    assert.match(output.markdown, new RegExp(commit2.slice(0, 7)));
-    assert.doesNotMatch(output.markdown, /deadbeef/);
-    assert.match(output.markdown, /\/requirements\/req-31/);
   } finally {
-    await Promise.all([backend.close(), llm.close()]);
+    await backend.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
@@ -564,15 +488,17 @@ test("四大关键动作工具提案（打开工具/归档版本/发送通知/�
       }),
     });
 
-    // 1. propose_open_workspace_tool：未挂载拦截 & 已挂载生成卡片
+    // 1. propose_open_workspace_tool：未挂载拦截 & 已挂载生成卡片（同时保留 cursor-agent 与 grok-build）
     const openTool = tools.find((t) => t.name === "propose_open_workspace_tool")!;
     await assert.rejects(
-      () => openTool.execute({ workspace: "virtual-only", ide: "cursor-agent" }),
+      () => openTool.execute({ workspace: "virtual-only", ide: "grok-build" }),
       /尚未在当前电脑挂载/,
     );
     const openRes = await openTool.execute({ workspace: "price-refactor", ide: "cursor-agent" });
     assert.equal(openRes.proposal?.intent, "open_workspace_tool");
     assert.equal(openRes.proposal?.payload.ide, "cursor-agent");
+    const openGrokRes = await openTool.execute({ workspace: "price-refactor", ide: "grok-build" });
+    assert.equal(openGrokRes.proposal?.payload.ide, "grok-build");
 
     // 2. propose_archive_release + executeSingleAction
     const archiveTool = tools.find((t) => t.name === "propose_archive_release")!;

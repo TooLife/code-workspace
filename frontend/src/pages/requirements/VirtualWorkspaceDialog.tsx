@@ -1,3 +1,4 @@
+import { FolderOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../../api/client.ts";
 import {
@@ -8,28 +9,21 @@ import {
   useWorkspaces,
 } from "../../api/hooks.ts";
 import {
-  useCloneRepository,
   useLocalSettings,
   useMaterializeLog,
   useMaterializeWorkspace,
-  useRepositoryPath,
   useSelectDirectory,
 } from "../../api/local.ts";
 import type { Repository, Requirement, WorkspaceDefinition } from "../../api/types.ts";
-import { Icon, ModalPortal } from "../../components/Ui.tsx";
+import { ErrorState, ModalPortal } from "../../components/Ui.tsx";
 import {
+  WorkspaceEditorHeader,
+  WorkspaceFooterStatus,
   WorkspaceRepositoryPicker,
-  WorkspaceSelectionPreview,
+  WorkspaceSelectedReposTable,
   workspaceDefaultsFrom,
+  type WorkspaceRepoDraft,
 } from "../workbench/WorkspaceEditorParts.tsx";
-
-type Draft = {
-  repositoryId: string;
-  branch: string;
-  fromRef: string;
-  subpath: string;
-  mode: "worktree" | "checkout";
-};
 
 export function recognizeRepositoryLines(
   source: string,
@@ -105,7 +99,8 @@ export function VirtualWorkspaceDialog({
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
   const [repoSearch, setRepoSearch] = useState("");
-  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [batchBranch, setBatchBranch] = useState("");
+  const [drafts, setDrafts] = useState<WorkspaceRepoDraft[]>([]);
   const [activeId, setActiveId] = useState("");
   const seeded = useRef(false);
   const defaultsSeeded = useRef(false);
@@ -114,16 +109,10 @@ export function VirtualWorkspaceDialog({
   const resolvedRequirement =
     requirement ?? requirements.data?.items.find((item) => item.id === requirementId);
   const pending = create.isPending || update.isPending || materialize.isPending;
-  const active = drafts.find((draft) => draft.repositoryId === activeId);
-  const repository = repos.find((repo) => repo.id === activeId);
-  const ready =
-    Boolean(slug.trim()) &&
-    drafts.length > 0 &&
-    drafts.every(
-      (draft) =>
-        draft.repositoryId &&
-        (draft.branch.trim() || (local && draft.mode === "checkout" && draft.fromRef.trim())),
-    );
+  const isDraftIncomplete = (draft: WorkspaceRepoDraft) =>
+    !(draft.branch.trim() || (local && draft.mode === "checkout" && draft.fromRef.trim()));
+  const missingCount = drafts.filter(isDraftIncomplete).length;
+  const ready = Boolean(slug.trim()) && drafts.length > 0 && missingCount === 0;
   const error = create.error || update.error;
 
   useEffect(() => {
@@ -134,7 +123,7 @@ export function VirtualWorkspaceDialog({
     }
     if (!seeded.current) {
       seeded.current = true;
-      const initial: Draft[] = (workspace?.repositories ?? []).map((item) => ({
+      const initial: WorkspaceRepoDraft[] = (workspace?.repositories ?? []).map((item) => ({
         repositoryId: item.repository_id,
         branch: item.branch || "",
         fromRef: item.from_ref || "",
@@ -146,6 +135,7 @@ export function VirtualWorkspaceDialog({
       setSlug(workspace?.slug || "");
       setDescription(workspace?.description || "");
       setRepoSearch("");
+      setBatchBranch("");
       setSource("");
       setParseErrors([]);
       setRecognizing(false);
@@ -172,9 +162,9 @@ export function VirtualWorkspaceDialog({
     onDone?.();
   }
 
-  function updateActive(changes: Partial<Draft>) {
+  function updateDraft(repositoryId: string, changes: Partial<WorkspaceRepoDraft>) {
     setDrafts((items) =>
-      items.map((item) => (item.repositoryId === activeId ? { ...item, ...changes } : item)),
+      items.map((item) => (item.repositoryId === repositoryId ? { ...item, ...changes } : item)),
     );
   }
 
@@ -196,13 +186,19 @@ export function VirtualWorkspaceDialog({
       ...items,
       {
         repositoryId: repo.id,
-        branch: current?.branch || "",
+        branch: current?.branch || batchBranch.trim(),
         fromRef: current?.from_ref || (local ? repo.commit_compare_branch || "" : ""),
         subpath: current?.subpath || (local ? repo.subpath || "" : ""),
         mode: current?.mode === "checkout" ? "checkout" : "worktree",
       },
     ]);
     setActiveId(repo.id);
+  }
+
+  function applyBatchBranch() {
+    const branch = batchBranch.trim();
+    if (!branch) return;
+    setDrafts((items) => items.map((item) => ({ ...item, branch })));
   }
 
   function applyRecognized() {
@@ -260,17 +256,29 @@ export function VirtualWorkspaceDialog({
 
   const editor = (
     <>
-      <header className="we-header">
-        <div>
-          <h2>{editing ? "编辑 Workspace" : "创建 Workspace"}</h2>
-          <p>
-            {local
-              ? "选择挂载仓库，再在当前电脑创建目录并拉取代码。"
-              : "选择已有仓库并填写分支。只记录虚拟 Workspace，不创建本地目录、不拉取代码。"}
-          </p>
-        </div>
-        {editing && workspace?.slug ? <span>{workspace.slug}</span> : null}
-      </header>
+      <WorkspaceEditorHeader
+        title={editing ? "编辑 Workspace" : "创建 Workspace"}
+        modeLabel={local ? "本地挂载" : "虚拟登记"}
+        modeTone={local ? "local" : "virtual"}
+        onClose={embedded ? undefined : close}
+        pending={pending}
+        context={
+          local ? (
+            <div className="we-ctx-dir" title={settings.data?.root || "未选择工作目录"}>
+              <FolderOpen size={12} />
+              <code className="we-ctx-dir-path">{settings.data?.root || "未选择工作目录"}</code>
+              <button
+                type="button"
+                className="we-meta-pill-btn"
+                disabled={pending}
+                onClick={() => selectDirectory.mutate()}
+              >
+                选择工作目录
+              </button>
+            </div>
+          ) : undefined
+        }
+      />
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -320,62 +328,37 @@ export function VirtualWorkspaceDialog({
           );
         }}
       >
-        {local ? (
-          <div className="we-requirement-link">
-            <span className="muted" title={settings.data?.root || undefined}>
-              {settings.data?.root || "未选择工作目录"}
-            </span>
-            <button type="button" onClick={() => selectDirectory.mutate()}>
-              选择工作目录
-            </button>
-          </div>
-        ) : null}
         <fieldset className="we-basics" disabled={pending}>
           <label>
-            Workspace 名称
+            <span className="we-basic-label-row">
+              <span>Workspace 名称</span>
+              <small>字母、数字、. _ -</small>
+            </span>
             <input
               name="slug"
               aria-label="Workspace 名称"
+              placeholder="例如 requirement-39001"
+              title="支持字母、数字、点、下划线和短横线"
               value={slug}
               maxLength={80}
               required
               pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"
               onChange={(event) => setSlug(event.target.value)}
             />
-            <small>
-              {local ? "支持字母、数字、点、下划线和短横线" : "仅保存名称，不创建本地目录"}
-            </small>
           </label>
           <label>
-            描述
+            <span className="we-basic-label-row">
+              <span>描述</span>
+            </span>
             <input
               name="description"
               aria-label="描述"
+              placeholder="简述本次开发目标（选填）"
               value={description}
               onChange={(event) => setDescription(event.target.value)}
             />
           </label>
         </fieldset>
-        <WorkspaceSelectionPreview
-          drafts={drafts.map((draft) => ({
-            repositoryId: draft.repositoryId,
-            branch: draft.branch || (local && draft.mode === "checkout" ? draft.fromRef : ""),
-            mode: draft.mode,
-            fromRef: local ? draft.fromRef : undefined,
-            branchAction: local && draft.fromRef ? "create" : "existing",
-          }))}
-          repositories={repos}
-          originalModes={Object.fromEntries(
-            (workspace?.repositories ?? []).map((item) => [
-              item.repository_id,
-              item.mode || "worktree",
-            ]),
-          )}
-          activeId={activeId}
-          pending={pending}
-          onActive={setActiveId}
-          onRemove={remove}
-        />
         <div className="we-body">
           <WorkspaceRepositoryPicker
             repositories={repos}
@@ -390,11 +373,12 @@ export function VirtualWorkspaceDialog({
             onSelect={select}
             onSelectMany={(reposToAdd) => {
               const existingIds = new Set(drafts.map((d) => d.repositoryId));
-              const additions: Draft[] = reposToAdd
+              const fallbackBranch = batchBranch.trim();
+              const additions: WorkspaceRepoDraft[] = reposToAdd
                 .filter((repo) => !existingIds.has(repo.id))
                 .map((repo) => ({
                   repositoryId: repo.id,
-                  branch: "",
+                  branch: fallbackBranch,
                   fromRef: local ? repo.commit_compare_branch || "" : "",
                   subpath: local ? repo.subpath || "" : "",
                   mode: "worktree",
@@ -402,6 +386,14 @@ export function VirtualWorkspaceDialog({
               if (!additions.length) return;
               setDrafts((current) => [...current, ...additions]);
               setActiveId(additions[0].repositoryId);
+            }}
+            onDeselectMany={(idsToRemove) => {
+              const removing = new Set(idsToRemove);
+              setDrafts((current) => {
+                const next = current.filter((item) => !removing.has(item.repositoryId));
+                if (removing.has(activeId)) setActiveId(next[0]?.repositoryId || "");
+                return next;
+              });
             }}
             headingAction={
               local ? undefined : (
@@ -416,105 +408,43 @@ export function VirtualWorkspaceDialog({
               )
             }
           />
-          <section className="we-config">
-            {active && repository ? (
-              <>
-                <div className="we-config-heading">
-                  <Icon name="repo" />
-                  <div>
-                    <h3>{repository.alias}</h3>
-                    {local ? (
-                      <LocalRepositoryHint
-                        repositoryId={repository.id}
-                        remoteUrl={repository.remote_url || ""}
-                      />
-                    ) : (
-                      <p>虚拟登记，保存无需本地仓库路径</p>
-                    )}
-                  </div>
-                </div>
-                <fieldset disabled={pending} className="we-fields">
-                  <label>
-                    挂载方式
-                    <select
-                      aria-label="挂载方式"
-                      value={active.mode}
-                      onChange={(event) =>
-                        updateActive({
-                          mode: event.target.value === "checkout" ? "checkout" : "worktree",
-                        })
-                      }
-                    >
-                      <option value="checkout">Checkout · 独立仓库副本</option>
-                      <option value="worktree">Worktree · 共享 Git 对象</option>
-                    </select>
-                    <small>
-                      {local
-                        ? active.mode === "worktree"
-                          ? "共享源仓库的 Git 数据；目标分支不能被其他 Worktree 占用。"
-                          : "独立工作目录，不改变源仓库当前分支。"
-                        : "仅记录挂载方式，不会创建本地目录或切换分支。"}
-                    </small>
-                  </label>
-                  <label>
-                    目标分支
-                    <input
-                      aria-label="目标分支"
-                      value={active.branch}
-                      onChange={(event) => updateActive({ branch: event.target.value })}
-                      placeholder="例如 feature/order-detail"
-                      required={!local || active.mode === "worktree"}
-                    />
-                    {local ? (
-                      <small>Worktree 需填写目标分支；Checkout 留空时使用 From Branch。</small>
-                    ) : null}
-                  </label>
-                  {local ? (
-                    <>
-                      <label>
-                        From Branch
-                        <input
-                          aria-label="From Branch"
-                          value={active.fromRef}
-                          placeholder="例如 origin/main"
-                          onChange={(event) => updateActive({ fromRef: event.target.value })}
-                        />
-                      </label>
-                      <details className="we-advanced">
-                        <summary>高级选项</summary>
-                        <label>
-                          Subpath
-                          <input
-                            aria-label="Subpath"
-                            value={active.subpath}
-                            placeholder="可选，相对目录"
-                            onChange={(event) => updateActive({ subpath: event.target.value })}
-                          />
-                          <small>仅挂载仓库中的指定子目录。</small>
-                        </label>
-                      </details>
-                      {repository.remote_url ? (
-                        <LocalCloneAction repositoryId={repository.id} />
-                      ) : null}
-                    </>
-                  ) : null}
-                </fieldset>
-              </>
-            ) : (
-              <div className="we-empty">
-                <Icon name="repo" />
-                <h3>选择一个仓库</h3>
-                <p>
-                  {local
-                    ? "勾选左侧仓库，配置它的挂载方式与分支。"
-                    : "勾选左侧已有仓库，再填写分支。"}
-                </p>
-              </div>
+          <WorkspaceSelectedReposTable
+            drafts={drafts}
+            repositories={repos}
+            originalModes={Object.fromEntries(
+              (workspace?.repositories ?? []).map((item) => [
+                item.repository_id,
+                item.mode || "worktree",
+              ]),
             )}
-          </section>
+            activeId={activeId}
+            batchBranch={batchBranch}
+            onBatchBranchChange={setBatchBranch}
+            onApplyBatchBranch={applyBatchBranch}
+            pending={pending}
+            isLocal={local}
+            isEdit={editing}
+            showLocalClone={local}
+            allowCheckoutEmptyBranch={local}
+            isDraftIncomplete={isDraftIncomplete}
+            onActive={setActiveId}
+            onChangeDraft={updateDraft}
+            onRemove={remove}
+            onClearAll={() => {
+              setDrafts([]);
+              setActiveId("");
+            }}
+          />
         </div>
         <div className="we-feedback">
-          {repositories.isError ? <p role="alert">仓库列表加载失败</p> : null}
+          {repositories.isError ? (
+            <ErrorState
+              compact
+              title="仓库列表加载失败"
+              error={repositories.error}
+              onRetry={() => void repositories.refetch()}
+            />
+          ) : null}
           {error instanceof ApiClientError ? <p role="alert">{error.message}</p> : null}
           {materialize.error instanceof ApiClientError ? (
             <p role="alert">{materialize.error.message}</p>
@@ -545,11 +475,13 @@ export function VirtualWorkspaceDialog({
           ) : null}
         </div>
         <footer className="we-footer">
-          <small>
-            {local
-              ? "创建后自动关联当前需求。该需求已有 Workspace 时会再增加一个。"
-              : "只能选择仓库页中已登记的仓库，不会按名称新建仓库。"}
-          </small>
+          <WorkspaceFooterStatus
+            count={drafts.length}
+            missingCount={missingCount}
+            note={
+              local ? "创建后自动关联当前需求。该需求已有 Workspace 时会再增加一个。" : undefined
+            }
+          />
           <div>
             <button type="button" disabled={pending} onClick={close}>
               取消
@@ -644,33 +576,5 @@ export function VirtualWorkspaceDialog({
       </div>
       {paste}
     </ModalPortal>
-  );
-}
-
-function LocalRepositoryHint({
-  repositoryId,
-  remoteUrl,
-}: {
-  repositoryId: string;
-  remoteUrl: string;
-}) {
-  const localPath = useRepositoryPath(repositoryId, true);
-  return (
-    <p title={localPath.data?.path || remoteUrl || undefined}>
-      {localPath.data?.path ||
-        (remoteUrl ? "创建时从远程地址拉取到当前电脑" : "请先到仓库管理中配置本地来源")}
-    </p>
-  );
-}
-
-function LocalCloneAction({ repositoryId }: { repositoryId: string }) {
-  const clone = useCloneRepository();
-  return (
-    <>
-      <button type="button" disabled={clone.isPending} onClick={() => clone.mutate(repositoryId)}>
-        克隆到本机
-      </button>
-      {clone.error instanceof ApiClientError ? <span>{clone.error.message}</span> : null}
-    </>
   );
 }

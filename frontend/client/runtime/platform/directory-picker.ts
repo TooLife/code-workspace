@@ -35,6 +35,7 @@ export function directoryPickerCommand(
         "-STA",
         "-Command",
         [
+          "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
           "Add-Type -AssemblyName System.Windows.Forms",
           "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
           "$dialog.SelectedPath = $env:CWM_PICKER_INITIAL",

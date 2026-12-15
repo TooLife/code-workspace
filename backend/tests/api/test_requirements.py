@@ -224,3 +224,157 @@ async def test_update_requirement_content_and_acceptance_items(client) -> None:
     )
     assert cleared.status_code == 200
     assert cleared.json()["acceptance_items"] == []
+
+
+@pytest.mark.asyncio
+async def test_save_and_clear_requirement_predev_analysis(client) -> None:
+    created = await client.post(
+        "/api/requirements",
+        json={"key": "#92001", "title": "订单导出改造", "content_md": "新增异步导出"},
+    )
+    assert created.status_code == 201
+    req_id = created.json()["id"]
+    assert created.json()["predev_analysis_md"] == ""
+    assert created.json()["predev_analysis_json"] == ""
+    assert created.json()["predev_analysis_updated_at"] is None
+
+    invalid = await client.put(
+        f"/api/requirements/{req_id}/predev-analysis",
+        json={"markdown": "# 报告", "analysis_json": "{not-json"},
+    )
+    assert invalid.status_code == 400
+
+    saved = await client.put(
+        f"/api/requirements/{req_id}/predev-analysis",
+        json={
+            "markdown": "## 1. 仓库范围\n- order-api",
+            "analysis_json": '{"mode":"anchored","code_anchors":["order-api:src/order.ts:L10-L30"]}',
+        },
+    )
+    assert saved.status_code == 200
+    body = saved.json()
+    assert body["predev_analysis_md"] == "## 1. 仓库范围\n- order-api"
+    assert "order-api:src/order.ts:L10-L30" in body["predev_analysis_json"]
+    assert body["predev_analysis_updated_at"] is not None
+
+    cleared = await client.delete(f"/api/requirements/{req_id}/predev-analysis")
+    assert cleared.status_code == 200
+    assert cleared.json()["predev_analysis_md"] == ""
+    assert cleared.json()["predev_analysis_json"] == ""
+    assert cleared.json()["predev_analysis_updated_at"] is None
+
+    assert (await client.post(f"/api/requirements/{req_id}/cancel")).status_code == 200
+    blocked = await client.put(
+        f"/api/requirements/{req_id}/predev-analysis",
+        json={"markdown": "after cancel", "analysis_json": ""},
+    )
+    assert blocked.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_requirement_collisions_pushdown_and_anchor_overlap(client) -> None:
+    repo_a = (
+        await client.post(
+            "/api/repositories",
+            json={"alias": "erp-order", "remote_url": "https://example.com/erp-order.git"},
+        )
+    ).json()
+    repo_b = (
+        await client.post(
+            "/api/repositories",
+            json={"alias": "erp-web", "remote_url": "https://example.com/erp-web.git"},
+        )
+    ).json()
+
+    req_self = (
+        await client.post("/api/requirements", json={"key": "#93001", "title": "当前需求"})
+    ).json()
+    req_peer = (
+        await client.post("/api/requirements", json={"key": "#93002", "title": "同仓活跃需求"})
+    ).json()
+    req_cancelled = (
+        await client.post("/api/requirements", json={"key": "#93003", "title": "已取消需求"})
+    ).json()
+    req_archived = (
+        await client.post("/api/requirements", json={"key": "#93004", "title": "已归档版本需求"})
+    ).json()
+
+    for slug, req_id, repos in [
+        ("ws-self", req_self["id"], [repo_a["id"], repo_b["id"]]),
+        ("ws-peer", req_peer["id"], [repo_a["id"]]),
+        ("ws-cancelled", req_cancelled["id"], [repo_a["id"]]),
+        ("ws-archived", req_archived["id"], [repo_a["id"]]),
+    ]:
+        ws_res = await client.post(
+            "/api/workspaces",
+            json={
+                "slug": slug,
+                "description": slug,
+                "kind": "virtual",
+                "requirement_id": req_id,
+                "repositories": [
+                    {"repository_id": rid, "branch": f"feat/{slug}", "mode": "worktree"}
+                    for rid in repos
+                ],
+            },
+        )
+        assert ws_res.status_code == 201
+
+    rel_open = (
+        await client.post(
+            "/api/releases",
+            json={
+                "name": "V2.0.1",
+                "release_date": "2026-12-28",
+                "requirement_ids": [req_peer["id"]],
+            },
+        )
+    ).json()
+    rel_archived = (
+        await client.post(
+            "/api/releases",
+            json={
+                "name": "V1.9.0",
+                "release_date": "2026-12-01",
+                "requirement_ids": [req_archived["id"]],
+            },
+        )
+    ).json()
+    assert (await client.post(f"/api/releases/{rel_archived['id']}/archive")).status_code == 200
+    assert (await client.post(f"/api/requirements/{req_cancelled['id']}/cancel")).status_code == 200
+
+    # 保存双方的 code_anchors 验证文件级重叠识别
+    await client.put(
+        f"/api/requirements/{req_self['id']}/predev-analysis",
+        json={
+            "markdown": "self",
+            "analysis_json": '{"code_anchors":["erp-order:src/OrderService.java:L10-L40"]}',
+        },
+    )
+    await client.put(
+        f"/api/requirements/{req_peer['id']}/predev-analysis",
+        json={
+            "markdown": "peer",
+            "analysis_json": '{"code_anchors":["erp-order:src/OrderService.java:L80-L120"]}',
+        },
+    )
+
+    by_req = await client.get(f"/api/requirements/collisions?requirement_id={req_self['id']}")
+    assert by_req.status_code == 200
+    data = by_req.json()
+    assert set(data["repository_aliases"]) == {"erp-order", "erp-web"}
+    assert len(data["items"]) == 1
+    hit = data["items"][0]
+    assert hit["requirement_id"] == req_peer["id"]
+    assert hit["shared_repository_aliases"] == ["erp-order"]
+    latest_rel_open = (await client.get(f"/api/releases/{rel_open['id']}")).json()
+    assert hit["release_id"] == rel_open["id"]
+    assert hit["release_name"] == latest_rel_open["name"]
+    assert hit["has_predev_analysis"] is True
+    assert hit["overlapping_code_anchors"] == ["erp-order:src/OrderService.java"]
+
+    # 录入前仅按 repository_ids 预览（应同时命中 req_self 与 req_peer）
+    preview = await client.get(f"/api/requirements/collisions?repository_ids={repo_a['id']}")
+    assert preview.status_code == 200
+    keys = {item["requirement_key"] for item in preview.json()["items"]}
+    assert keys == {"#93001", "#93002"}

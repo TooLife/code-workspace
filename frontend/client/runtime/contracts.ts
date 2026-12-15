@@ -17,17 +17,7 @@ export const VALID_IDES = [
 
 export type Ide = (typeof VALID_IDES)[number];
 
-export type Agent = "none" | "claude" | "codex";
-
 export type RepositoryMode = "worktree" | "checkout";
-
-export interface RepositoryRecord {
-  id: string;
-  alias: string;
-  path: string;
-  subpath: string;
-  remoteUrl?: string;
-}
 
 export interface WorkspaceRepository {
   alias: string;

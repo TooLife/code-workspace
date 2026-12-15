@@ -5,6 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Response
 
 from app.api.deps import release_service, requirement_service
+from app.core.exceptions import AppError
 from app.modules.archive.guard import reject_archived_mutation
 from app.modules.releases.schemas import (
     PlanPreviewResponse,
@@ -19,7 +20,9 @@ from app.modules.requirements.schemas import (
     ImportRequirementsResponse,
     NextDraftKeyResponse,
     PaginatedRequirementsResponse,
+    RequirementCollisionsResponse,
     RequirementResponse,
+    SavePredevAnalysisRequest,
     UpdateRequirementRequest,
 )
 from app.modules.requirements.service import RequirementService
@@ -71,6 +74,28 @@ async def import_requirements(
     service: RequirementService = Depends(requirement_service),
 ) -> ImportRequirementsResponse:
     return await service.import_requirements(body)
+
+
+@router.get("/collisions", response_model=RequirementCollisionsResponse)
+async def list_requirement_collisions(
+    requirement_id: uuid.UUID | None = None,
+    repository_ids: str | None = Query(default=None),
+    service: RequirementService = Depends(requirement_service),
+) -> RequirementCollisionsResponse:
+    parsed_repo_ids: list[uuid.UUID] = []
+    if repository_ids:
+        for raw in repository_ids.split(","):
+            token = raw.strip()
+            if not token:
+                continue
+            try:
+                parsed_repo_ids.append(uuid.UUID(token))
+            except ValueError as exc:
+                raise AppError(f"仓库 ID 无效：{token}") from exc
+    return await service.find_collisions(
+        requirement_id=requirement_id,
+        repository_ids=parsed_repo_ids,
+    )
 
 
 @router.get("/{requirement_id}", response_model=RequirementResponse)
@@ -148,4 +173,23 @@ async def add_acceptance_item(
     service: RequirementService = Depends(requirement_service),
 ) -> RequirementResponse:
     row = await service.add_acceptance_item(requirement_id, body)
+    return RequirementResponse.model_validate(row, from_attributes=True)
+
+
+@router.put("/{requirement_id}/predev-analysis", response_model=RequirementResponse)
+async def save_predev_analysis(
+    requirement_id: uuid.UUID,
+    body: SavePredevAnalysisRequest,
+    service: RequirementService = Depends(requirement_service),
+) -> RequirementResponse:
+    row = await service.save_predev_analysis(requirement_id, body)
+    return RequirementResponse.model_validate(row, from_attributes=True)
+
+
+@router.delete("/{requirement_id}/predev-analysis", response_model=RequirementResponse)
+async def clear_predev_analysis(
+    requirement_id: uuid.UUID,
+    service: RequirementService = Depends(requirement_service),
+) -> RequirementResponse:
+    row = await service.clear_predev_analysis(requirement_id)
     return RequirementResponse.model_validate(row, from_attributes=True)

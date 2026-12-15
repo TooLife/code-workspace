@@ -471,11 +471,9 @@ test("runAgentLoop 接入 FlightRecorder 记录重复调用去重、过场清零
   }
 });
 
-test("Phase 2: Sub-Agent 内部全链路、按仓防重派护栏、分支审查幻觉拦截与 push-plan 原始报文全记录", async () => {
+test("Phase 2: Sub-Agent 内部全链路与按仓防重派护栏全记录", async () => {
   const { createAnalyzeReposBatchTool } =
     await import("../../client/skills/builtin/code-search/repo-worker.ts");
-  const { runBranchReview } = await import("../../client/skills/builtin/branch-review/skill.ts");
-  const { suggestPushPlan } = await import("../../client/skills/builtin/push-plan/skill.ts");
   const { EvidenceLedger } = await import("../../client/runtime/index.ts");
 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-xray-p2-"));
@@ -486,110 +484,36 @@ test("Phase 2: Sub-Agent 内部全链路、按仓防重派护栏、分支审查�
     "public class OrderService { void createOrder() {} }\n",
   );
 
-  let mode: "worker" | "branch" | "push" = "worker";
   let workerCalls = 0;
   const llm = await startHttpServer((_req, _body, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
-    if (mode === "worker") {
-      workerCalls += 1;
-      if (workerCalls === 1) {
-        res.end(
-          JSON.stringify({
-            choices: [
-              {
-                finish_reason: "tool_calls",
-                message: {
-                  reasoning_content: "先读取 OrderService.java 源码切片。",
-                  content: "",
-                  tool_calls: [
-                    {
-                      id: "wc1",
-                      function: {
-                        name: "read_code_slice",
-                        arguments: JSON.stringify({
-                          path: "src/OrderService.java",
-                          start_line: 1,
-                          end_line: 20,
-                        }),
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { prompt_tokens: 300, completion_tokens: 40 },
-          }),
-        );
-        return;
-      }
+    workerCalls += 1;
+    if (workerCalls === 1) {
       res.end(
         JSON.stringify({
           choices: [
             {
-              finish_reason: "stop",
+              finish_reason: "tool_calls",
               message: {
-                content: JSON.stringify({
-                  summary: "订单域负责创建订单",
-                  entrypoints: [
-                    { name: "createOrder", coordinate: "orders-ms:src/OrderService.java:L1-L1" },
-                  ],
-                  steps: [
-                    {
-                      stage: "创建",
-                      detail: "写入订单",
-                      coordinate: "orders-ms:src/OrderService.java:L1-L1",
+                reasoning_content: "先读取 OrderService.java 源码切片。",
+                content: "",
+                tool_calls: [
+                  {
+                    id: "wc1",
+                    function: {
+                      name: "read_code_slice",
+                      arguments: JSON.stringify({
+                        path: "src/OrderService.java",
+                        start_line: 1,
+                        end_line: 20,
+                      }),
                     },
-                  ],
-                  inboundContracts: [],
-                  outboundContracts: [
-                    { protocol: "mq", target: "ORDER_CREATED", detail: "发订单事件" },
-                  ],
-                  dataModels: ["t_order"],
-                  openQuestions: [],
-                }),
+                  },
+                ],
               },
             },
           ],
-          usage: { prompt_tokens: 500, completion_tokens: 80 },
-        }),
-      );
-      return;
-    }
-    if (mode === "branch") {
-      res.end(
-        JSON.stringify({
-          choices: [
-            {
-              finish_reason: "stop",
-              message: {
-                content: JSON.stringify({
-                  summary: "检查完成",
-                  findings: [
-                    {
-                      repository: "orders-ms",
-                      branch: "feat/a",
-                      kind: "risk",
-                      severity: "high",
-                      message: "合法 SHA 但带绝对路径",
-                      evidence: {
-                        shas: ["abc1234"],
-                        files: ["/etc/passwd", "src/OrderService.java"],
-                      },
-                    },
-                    {
-                      repository: "orders-ms",
-                      branch: "feat/a",
-                      kind: "mismatch",
-                      severity: "medium",
-                      message: "编造的 SHA 应被白名单拦截",
-                      evidence: { shas: ["deadbeef"] },
-                    },
-                  ],
-                }),
-              },
-            },
-          ],
-          usage: { prompt_tokens: 200, completion_tokens: 60 },
+          usage: { prompt_tokens: 300, completion_tokens: 40 },
         }),
       );
       return;
@@ -600,12 +524,29 @@ test("Phase 2: Sub-Agent 内部全链路、按仓防重派护栏、分支审查�
           {
             finish_reason: "stop",
             message: {
-              content:
-                '```json\n{"wiki":"https://wiki.test/1","scripts":"ALTER TABLE t ADD c INT;","configs":"flag=true"}\n```',
+              content: JSON.stringify({
+                summary: "订单域负责创建订单",
+                entrypoints: [
+                  { name: "createOrder", coordinate: "orders-ms:src/OrderService.java:L1-L1" },
+                ],
+                steps: [
+                  {
+                    stage: "创建",
+                    detail: "写入订单",
+                    coordinate: "orders-ms:src/OrderService.java:L1-L1",
+                  },
+                ],
+                inboundContracts: [],
+                outboundContracts: [
+                  { protocol: "mq", target: "ORDER_CREATED", detail: "发订单事件" },
+                ],
+                dataModels: ["t_order"],
+                openQuestions: [],
+              }),
             },
           },
         ],
-        usage: { prompt_tokens: 180, completion_tokens: 45 },
+        usage: { prompt_tokens: 500, completion_tokens: 80 },
       }),
     );
   });
@@ -671,84 +612,6 @@ test("Phase 2: Sub-Agent 内部全链路、按仓防重派护栏、分支审查�
       (e) => e.kind === "guardrail_event" && e.data.rule === "P-16_repo_revisit_or_quota_skipped",
     );
     assert.ok(revisitGuard, "第二次重复派发同仓应记录 P-16 护栏事件");
-
-    // 2. branch-review hallucination filter telemetry
-    mode = "branch";
-    const rec2 = createFlightRecorder({
-      home,
-      sessionId: "s-p2",
-      kind: "skill",
-      skillId: "branch-review",
-      userPrompt: "审查分支",
-      model: "demo",
-    });
-    const br = await runBranchReview({
-      settings: { baseUrl: llm.origin, model: "demo", apiKey: "sk-br-raw" },
-      input: {
-        versionName: "V1.0.0",
-        production: "production",
-        staging: "staging",
-        repositories: [
-          {
-            id: "r1",
-            alias: "orders-ms",
-            branches: [{ name: "feat/a", commits: [], requirements: [] }],
-            nonVersionEntries: [],
-          },
-        ],
-      },
-      tools: [],
-      allowed: new Set(["abc1234"]),
-      traceFile: path.join(home, "br-trace.jsonl"),
-      secretPaths: [home],
-      recorder: rec2,
-    });
-    rec2.finish("succeeded");
-    assert.equal(br.findings.length, 1);
-    const d2 = readAgentXRayRun(home, rec2.runId, { full: true });
-    assert.ok(d2);
-    const filterEv = d2.events.find(
-      (e) =>
-        e.kind === "guardrail_event" && e.data.rule === "P-08_branch_review_hallucination_filter",
-    );
-    assert.ok(filterEv, "branch-review 必须记录被过滤的幻觉项与越界路径");
-    assert.equal(filterEv.data.rejectedCount, 1);
-    assert.equal((filterEv.data.strippedAbsoluteFiles as unknown[]).length, 1);
-
-    // 3. push-plan wire + JSON extract
-    mode = "push";
-    const rec3 = createFlightRecorder({
-      home,
-      sessionId: "s-p2",
-      kind: "skill",
-      skillId: "push-plan",
-      userPrompt: "生成推送计划",
-      model: "demo",
-    });
-    const pp = await suggestPushPlan(
-      { baseUrl: llm.origin, model: "demo", apiKey: "sk-push-raw" },
-      {
-        projectName: "ERP",
-        versionName: "V1.0.0",
-        versionType: "小版本",
-        releaseDate: "2026-12-20",
-        requirements: [{ key: "#1", title: "需求1", contentMd: "内容" }],
-        repositories: [{ alias: "orders-ms", branches: ["feat/a"] }],
-      },
-      undefined,
-      undefined,
-      rec3,
-    );
-    rec3.finish("succeeded");
-    assert.equal(pp.wiki, "https://wiki.test/1");
-    const d3 = readAgentXRayRun(home, rec3.runId, { full: true });
-    assert.ok(d3);
-    assert.ok(d3.events.some((e) => e.kind === "llm_request"));
-    assert.ok(
-      d3.events.some(
-        (e) => e.kind === "guardrail_event" && e.data.rule === "P-08_push_plan_json_extract",
-      ),
-    );
   } finally {
     await llm.close();
     fs.rmSync(home, { recursive: true, force: true });

@@ -294,7 +294,7 @@ async function attachContextLines(
   reposByAlias: Map<string, SearchableRepo>,
   matches: CodeMatch[],
   contextLines: number,
-  ref: string,
+  explicitRef: string,
 ): Promise<void> {
   if (contextLines <= 0 || !matches.length) return;
   const cache = new Map<string, string[] | null>();
@@ -302,7 +302,8 @@ async function attachContextLines(
     if (match.contextBefore && match.contextAfter) continue;
     const repo = reposByAlias.get(match.repo);
     if (!repo) continue;
-    const lines = await loadLinesForContext(repo, match.path, ref, cache);
+    const repoRef = explicitRef || (repo.isGitRepo ? repo.defaultRef || "" : "");
+    const lines = await loadLinesForContext(repo, match.path, repoRef, cache);
     if (!lines) continue;
     const idx = match.line - 1;
     if (idx < 0 || idx >= lines.length) continue;
@@ -346,7 +347,7 @@ export async function searchCodeAcrossRepos(
   if (!query) throw new Error("请提供检索关键词或正则表达式 query");
   if (query.length > 240) throw new Error("检索表达式 query 过长（上限 240 字符）");
 
-  const ref = options.ref ? validateGitRef(options.ref) : "";
+  const explicitRef = options.ref ? validateGitRef(options.ref) : "";
   const extensions = normalizeExtensions(options.extensions);
   const caseSensitive = Boolean(options.caseSensitive);
   const fixedString = Boolean(options.fixedString);
@@ -379,8 +380,9 @@ export async function searchCodeAcrossRepos(
   const maxRepoMatches = Math.min(maxMatches, Math.max(12, Math.ceil(maxMatches * 0.75)));
   const perRepoResults = await runWithConcurrency(targets, GREP_CONCURRENCY, async (repo) => {
     const scopedPrefix = combinePathPrefix(repo.subpath, options.pathPrefix);
+    const repoRef = explicitRef || (repo.isGitRepo ? repo.defaultRef || "" : "");
     if (!repo.isGitRepo) {
-      if (ref) {
+      if (explicitRef) {
         return {
           alias: repo.alias,
           matches: [] as CodeMatch[],
@@ -410,10 +412,13 @@ export async function searchCodeAcrossRepos(
       };
     }
 
-    if (ref) {
-      const valid = await tryGit(repo.rootPath, ["rev-parse", "--verify", "--quiet", ref]).catch(
-        () => undefined,
-      );
+    if (repoRef) {
+      const valid = await tryGit(repo.rootPath, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        repoRef,
+      ]).catch(() => undefined);
       if (!valid) {
         return {
           alias: repo.alias,
@@ -440,7 +445,7 @@ export async function searchCodeAcrossRepos(
       String(maxPerFile + 2),
       "-e",
       query,
-      ...(ref ? [ref] : []),
+      ...(repoRef ? [repoRef] : []),
     ];
     const pathspecs = buildGitPathspecs(scopedPrefix, extensions);
     if (pathspecs.length) {
@@ -449,7 +454,13 @@ export async function searchCodeAcrossRepos(
 
     try {
       const stdout = await runGit(repo.rootPath, args, { timeoutMs: PER_REPO_TIMEOUT_MS });
-      const parsed = parseGitGrepNullOutput(stdout, repo.alias, ref, maxPerFile, maxRepoMatches);
+      const parsed = parseGitGrepNullOutput(
+        stdout,
+        repo.alias,
+        repoRef,
+        maxPerFile,
+        maxRepoMatches,
+      );
       return {
         alias: repo.alias,
         ...parsed,
@@ -523,7 +534,7 @@ export async function searchCodeAcrossRepos(
 
   if (contextLines > 0 && allMatches.length > 0) {
     const repoMap = new Map(targets.map((repo) => [repo.alias, repo]));
-    await attachContextLines(repoMap, allMatches, contextLines, ref);
+    await attachContextLines(repoMap, allMatches, contextLines, explicitRef);
   }
 
   const hints: string[] = [];
@@ -534,7 +545,7 @@ export async function searchCodeAcrossRepos(
     hints.push(`以下仓库检索超时已跳过：${timedOutRepos.join("、")}。`);
   }
   if (missingRefRepos.length) {
-    hints.push(`以下仓库不存在引用 ${ref}：${missingRefRepos.join("、")}。`);
+    hints.push(`以下仓库不存在引用 ${explicitRef || "默认基线"}：${missingRefRepos.join("、")}。`);
   }
 
   return {

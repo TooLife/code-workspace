@@ -388,6 +388,299 @@ test("需求主页支持分段筛选、按仓库名检索，并透出挂载仓�
   vi.unstubAllGlobals();
 });
 
+test("新建需求弹窗支持多选仓库、实时展示同仓碰撞预检，并联动建 Workspace 与触发后台前置分析", async () => {
+  const calls: Array<{ method: string; url: string; body: string }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method || "GET";
+      const body = typeof init?.body === "string" ? init.body : "";
+      const path = url.split("?")[0];
+      calls.push({ method, url, body });
+
+      if (path === "/api/requirements" && method === "POST") {
+        return json({
+          id: "req-new",
+          key: "#35100",
+          title: "多仓导出升级",
+          content_md: "跨仓改造",
+          cancelled_at: null,
+          acceptance_items: [],
+        });
+      }
+      if (path === "/api/workspaces" && method === "POST") {
+        return json({
+          id: "ws-new",
+          slug: "requirement-35100",
+          description: "多仓导出升级",
+          kind: "virtual",
+          requirement_id: "req-new",
+          archived_at: null,
+        });
+      }
+      if (path === "/local/requirements/req-new/predev-analysis" && method === "POST") {
+        return json({
+          jobId: "job-1",
+          alreadyRunning: false,
+          job: {
+            id: "job-1",
+            skillId: "impact-analysis",
+            state: "running",
+            steps: [],
+            markdown: "",
+            usageTokens: 0,
+            error: "",
+            startedAt: "2026-12-13T14:00:00Z",
+          },
+        });
+      }
+      if (path === "/api/requirements/collisions") {
+        return json({
+          repository_ids: ["repo-1"],
+          repository_aliases: ["erp-order"],
+          items: [
+            {
+              requirement_id: "req-peer",
+              requirement_key: "#35088",
+              requirement_title: "订单详情重构",
+              shared_repository_aliases: ["erp-order"],
+              release_name: "V2.1.0",
+            },
+          ],
+        });
+      }
+      if (path === "/api/repositories") {
+        return json({
+          items: [
+            {
+              id: "repo-1",
+              alias: "erp-order",
+              remote_url: null,
+              commit_compare_branch: "production",
+            },
+            {
+              id: "repo-2",
+              alias: "erp-web",
+              remote_url: null,
+              commit_compare_branch: "main",
+            },
+          ],
+          total: 2,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (path === "/api/repository-groups") {
+        return json({
+          items: [
+            {
+              id: "grp-1",
+              name: "订单模块",
+              description: "订单核心服务",
+              sort_order: 0,
+              primary_count: 2,
+              total_count: 2,
+              members: [
+                {
+                  repository_id: "repo-1",
+                  alias: "erp-order",
+                  remote_url: null,
+                  commit_compare_branch: "production",
+                  review_enabled: true,
+                  is_primary: true,
+                  sort_order: 0,
+                },
+                {
+                  repository_id: "repo-2",
+                  alias: "erp-web",
+                  remote_url: null,
+                  commit_compare_branch: "main",
+                  review_enabled: true,
+                  is_primary: true,
+                  sort_order: 1,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (path === "/api/requirements") {
+        return json({ items: [], total: 0, page: 1, page_size: 100 });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "新建需求" }));
+  fireEvent.change(screen.getByLabelText("需求编号"), { target: { value: "#35100" } });
+  fireEvent.change(screen.getByLabelText("标题"), { target: { value: "多仓导出升级" } });
+  fireEvent.change(screen.getByLabelText("需求内容"), { target: { value: "跨仓改造" } });
+
+  // 按业务分组快捷选入两个仓库
+  fireEvent.click(await screen.findByRole("button", { name: "+ 订单模块" }));
+  expect(await screen.findByText(/同仓活跃需求碰撞预检：发现 1 条并行需求共用仓库/)).toBeTruthy();
+  expect(screen.getByText(/订单详情重构/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+
+  await waitFor(() => {
+    expect(calls.some((c) => c.method === "POST" && c.url === "/api/workspaces")).toBe(true);
+    expect(
+      calls.some(
+        (c) => c.method === "POST" && c.url === "/local/requirements/req-new/predev-analysis",
+      ),
+    ).toBe(true);
+  });
+  const wsCall = calls.find((c) => c.method === "POST" && c.url === "/api/workspaces");
+  expect(wsCall?.body).toContain("repo-1");
+  expect(wsCall?.body).toContain("repo-2");
+  expect(wsCall?.body).toContain("feat/35100");
+  vi.unstubAllGlobals();
+});
+
+test("需求详情页展示同仓碰撞预警与已沉淀前置分析，并支持一键采纳验收项草案", async () => {
+  let patchedAcceptance: string[] | null = null;
+  const structuredJson = JSON.stringify({
+    version: 1,
+    mode: "anchored",
+    specified_repos: ["erp-order"],
+    impacted_repos: ["erp-order"],
+    suggested_extra_repos: [{ alias: "erp-web", reason: "前端增加导出按钮" }],
+    unneeded_repos: [],
+    clarification_questions: ["单次导出上限是否固定为 5 万行？"],
+    acceptance_drafts: ["原有验收项", "异步导出完成后支持下载 CSV"],
+    code_anchors: ["erp-order:src/ExportService.java:L15-L60"],
+    contracts_and_order: ["先发 erp-order 接口再发 erp-web"],
+    risk_alerts: ["大表查询需走只读从库"],
+    collision_warnings: [],
+    verification: { touched_repos: 1, touched_files: 2, verified_refs: 1, total_refs: 1 },
+  });
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const path = url.split("?")[0];
+      if (path === "/api/requirements/req-predev" && init?.method === "PATCH") {
+        const payload = JSON.parse(String(init.body || "{}")) as { acceptance_items?: string[] };
+        patchedAcceptance = payload.acceptance_items ?? null;
+        return json({
+          id: "req-predev",
+          key: "#35200",
+          title: "订单异步导出",
+          content_md: "说明",
+          predev_analysis_md: "## 完整报告\n- 详情内容",
+          predev_analysis_json: structuredJson,
+          predev_analysis_updated_at: "2026-12-13T14:30:00Z",
+          cancelled_at: null,
+          acceptance_items: (patchedAcceptance ?? []).map((c, idx) => ({
+            id: `acc-${idx}`,
+            content: c,
+            checked_at: null,
+          })),
+        });
+      }
+      if (path === "/api/requirements") {
+        return json({
+          items: [
+            {
+              id: "req-predev",
+              key: "#35200",
+              title: "订单异步导出",
+              content_md: "说明",
+              predev_analysis_md: "## 完整报告\n- 详情内容",
+              predev_analysis_json: structuredJson,
+              predev_analysis_updated_at: "2026-12-13T14:30:00Z",
+              cancelled_at: null,
+              acceptance_items: [{ id: "acc-0", content: "原有验收项", checked_at: null }],
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (path === "/api/workspaces") {
+        return json({
+          items: [
+            {
+              id: "ws-predev",
+              slug: "requirement-35200",
+              description: "订单异步导出",
+              kind: "virtual",
+              requirement_id: "req-predev",
+              archived_at: null,
+              repositories: [{ repository_id: "repo-1", branch: "feat/35200" }],
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (path === "/api/repositories") {
+        return json({
+          items: [
+            {
+              id: "repo-1",
+              alias: "erp-order",
+              remote_url: null,
+              commit_compare_branch: "production",
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      if (path === "/api/requirements/collisions") {
+        return json({
+          repository_ids: ["repo-1"],
+          repository_aliases: ["erp-order"],
+          items: [
+            {
+              requirement_id: "req-other",
+              requirement_key: "#35199",
+              requirement_title: "同仓订单并行需求",
+              shared_repository_aliases: ["erp-order"],
+              release_name: "V2.1.0",
+              overlapping_code_anchors: ["erp-order:src/ExportService.java"],
+            },
+          ],
+        });
+      }
+      if (path === "/local/requirements/req-predev/predev-analysis/job") {
+        return json({ job: null });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/requirements/req-predev"]}>
+        <Routes>
+          <Route path="/requirements/:id" element={<RequirementDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByText(/同仓活跃需求碰撞预警（1 条并行需求共用仓库）/)).toBeTruthy();
+  expect(screen.getByText("同仓订单并行需求")).toBeTruthy();
+  expect(screen.getByText(/预测重叠文件 1 处/)).toBeTruthy();
+  expect(screen.getByText(/疑似漏仓：erp-web/)).toBeTruthy();
+  expect(screen.getByText("单次导出上限是否固定为 5 万行？")).toBeTruthy();
+  expect(screen.getByText("erp-order:src/ExportService.java:L15-L60")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /一键采纳全部（1 条）/ }));
+  await waitFor(() => {
+    expect(patchedAcceptance).toEqual(["原有验收项", "异步导出完成后支持下载 CSV"]);
+  });
+  vi.unstubAllGlobals();
+});
+
 function json(body: unknown) {
   return {
     ok: true,

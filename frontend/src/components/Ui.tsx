@@ -1,8 +1,9 @@
+import { AlertTriangle, RotateCcw } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
-export type IconName = "grid" | "file" | "tag" | "repo" | "search" | "arrow" | "plus" | "settings";
+export type IconName = "grid" | "repo" | "search" | "arrow";
 
 export function Icon({ name }: { name: IconName }) {
   const paths: Record<IconName, ReactNode> = {
@@ -12,18 +13,6 @@ export function Icon({ name }: { name: IconName }) {
         <rect x="14" y="3" width="7" height="7" rx="1" />
         <rect x="3" y="14" width="7" height="7" rx="1" />
         <rect x="14" y="14" width="7" height="7" rx="1" />
-      </>
-    ),
-    file: (
-      <>
-        <path d="M6 2h8l4 4v16H6z" />
-        <path d="M14 2v5h5M9 12h6M9 16h6" />
-      </>
-    ),
-    tag: (
-      <>
-        <path d="M20 13 13 20 3 10V3h7z" />
-        <circle cx="8" cy="8" r="1.5" />
       </>
     ),
     repo: (
@@ -40,13 +29,6 @@ export function Icon({ name }: { name: IconName }) {
       </>
     ),
     arrow: <path d="M5 12h14M14 7l5 5-5 5" />,
-    plus: <path d="M12 5v14M5 12h14" />,
-    settings: (
-      <>
-        <circle cx="12" cy="12" r="3" />
-        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z" />
-      </>
-    ),
   };
   return (
     <svg
@@ -136,6 +118,76 @@ export function Empty({ title, detail }: { title: string; detail: string }) {
   );
 }
 
+function errorReason(error: unknown, fallback: string) {
+  if (error instanceof Error && error.message.trim()) return error.message.trim();
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return fallback;
+}
+
+export function ErrorState({
+  title,
+  error,
+  detail = "请确认本机客户端与服务端连接正常后重试。",
+  onRetry,
+  action,
+  compact = false,
+}: {
+  title: string;
+  error?: unknown;
+  detail?: string;
+  onRetry?: () => void;
+  action?: ReactNode;
+  compact?: boolean;
+}) {
+  const reason = errorReason(error, detail);
+  return (
+    <div className={"error-state" + (compact ? " is-compact" : "")} role="alert">
+      <div className="error-state-body">
+        <span className="error-state-icon" aria-hidden="true">
+          <AlertTriangle size={compact ? 14 : 16} />
+        </span>
+        <div className="error-state-copy">
+          <strong>{title}</strong>
+          <p>{reason}</p>
+        </div>
+      </div>
+      {onRetry || action ? (
+        <div className="error-state-actions">
+          {onRetry ? (
+            <button type="button" onClick={onRetry}>
+              <RotateCcw size={13} />
+              <span>重新加载</span>
+            </button>
+          ) : null}
+          {action}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function NotFoundState({
+  title,
+  detail = "该记录可能已被删除，或当前访问链接已失效。",
+  backTo,
+  backLabel,
+}: {
+  title: string;
+  detail?: string;
+  backTo: string;
+  backLabel: string;
+}) {
+  return (
+    <div className="empty not-found-state">
+      <h3>{title}</h3>
+      <p>{detail}</p>
+      <Link className="button-link" to={backTo}>
+        {backLabel}
+      </Link>
+    </div>
+  );
+}
+
 export function SoftPath({ text, className }: { text: string; className?: string }) {
   const parts = text.split("/");
   return (
@@ -160,6 +212,18 @@ export function formatStamp(value?: string | null) {
   if (Number.isNaN(date.getTime())) return value;
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function formatShortStamp(value?: string | null) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
 }
 
 export function ArchivedNotice({
@@ -229,12 +293,6 @@ export function notify(
 
 function dismiss(id: number) {
   notices = notices.filter((item) => item.id !== id);
-  publish();
-}
-
-export function dismissNotice(key: unknown) {
-  if (!notices.some((item) => item.key === key)) return;
-  notices = notices.filter((item) => item.key !== key);
   publish();
 }
 

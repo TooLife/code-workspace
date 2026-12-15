@@ -21,24 +21,18 @@ class ArchiveService:
         release = await self.session.get(ReleaseModel, release_id)
         if release is None:
             raise NotFoundError("版本不存在")
-        requirement_ids = list(
+        requirements = list(
             await self.session.scalars(
-                select(ReleaseRequirementModel.requirement_id).where(
-                    ReleaseRequirementModel.release_id == release_id
+                select(RequirementModel)
+                .join(
+                    ReleaseRequirementModel,
+                    ReleaseRequirementModel.requirement_id == RequirementModel.id,
+                )
+                .where(
+                    ReleaseRequirementModel.release_id == release_id,
+                    RequirementModel.cancelled_at.is_(None),
                 )
             )
-        )
-        requirements = (
-            list(
-                await self.session.scalars(
-                    select(RequirementModel).where(
-                        RequirementModel.id.in_(requirement_ids),
-                        RequirementModel.cancelled_at.is_(None),
-                    )
-                )
-            )
-            if requirement_ids
-            else []
         )
         workspaces = (
             list(

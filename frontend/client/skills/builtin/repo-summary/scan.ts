@@ -35,12 +35,6 @@ export function scanTechStack(root: string, subpath = ""): TechStackScan {
   return scanTechStackFromSnapshot(collectRepoFiles(root, subpath));
 }
 
-export function scanProjectStructure(root: string, subpath = ""): ProjectStructureScan {
-  const snapshot = collectRepoFiles(root, subpath);
-  const techStack = scanTechStackFromSnapshot(snapshot);
-  return scanProjectStructureFromSnapshot(snapshot, techStack);
-}
-
 export function scanEntities(root: string, subpath = ""): EntityScan {
   const snapshot = collectRepoFiles(root, subpath);
   const techStack = scanTechStackFromSnapshot(snapshot);

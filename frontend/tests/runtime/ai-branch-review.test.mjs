@@ -4,13 +4,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  acceptFindings,
-  parseBranchReview,
-  runBranchReview,
-  stagingCoverage,
-  stagingCoverageText,
-} from "../../client/skills/builtin/branch-review/skill.ts";
-import {
   MAX_TOOL_FAILURES,
   MAX_TOOL_ROUNDS,
   runAgentLoop,
@@ -36,56 +29,6 @@ function jsonResponse(message) {
     },
   );
 }
-
-test("a finding that cites an unknown sha is dropped", () => {
-  const findings = acceptFindings(
-    {
-      findings: [
-        {
-          repository: "app",
-          branch: "topic",
-          kind: "risk",
-          severity: "high",
-          message: "编造",
-          evidence: { shas: ["deadbee"] },
-        },
-        {
-          repository: "app",
-          branch: "topic",
-          kind: "risk",
-          severity: "low",
-          message: "真实",
-          evidence: { shas: ["abc1234"] },
-        },
-      ],
-    },
-    new Set(["abc1234"]),
-  );
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].message, "真实");
-});
-
-test("a non-JSON model response keeps the failure text and a short excerpt", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-review-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  t.mock.method(globalThis, "fetch", async () => jsonResponse({ content: "这不是 JSON 结果" }));
-  const result = await runBranchReview({
-    settings,
-    input: {
-      versionName: "V1",
-      production: "production",
-      staging: "staging",
-      repositories: [{ id: "repo", alias: "app", branches: [], nonVersionEntries: [] }],
-    },
-    tools: [],
-    allowed: new Set(),
-    traceFile: path.join(dir, "ai-trace.jsonl"),
-    secretPaths: [],
-  });
-  assert.equal(result.status, "failed");
-  assert.match(result.error, /不是 JSON/);
-  assert.match(result.error, /这不是 JSON 结果/);
-});
 
 test("review tools accept an alias and list production..branch commits", async () => {
   const seen = [];
@@ -205,83 +148,6 @@ test("trace files redact local directories", () => {
   assert.match(text, /\[本机目录\]/);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test("staging coverage reports included branches and extra commits", () => {
-  const rows = stagingCoverage({
-    results: [
-      {
-        alias: "ms-dayhandle",
-        branches: [
-          { name: "prod_a", expectedCommits: ["aaa"], missingCommits: [] },
-          { name: "prod_b", expectedCommits: ["bbb"], missingCommits: ["bbb"] },
-          { name: "prod_c", unresolved: "远端分支不存在" },
-        ],
-        nonVersionEntries: [
-          {
-            sha: "d1ba1b0f0d799fd0dbb5a1cb5bb70b7d625c6637",
-            commitDetails: [
-              {
-                sha: "d1ba1b0f0d799fd0dbb5a1cb5bb70b7d625c6637",
-                shortSha: "d1ba1b0",
-                subject: "统一小票创建与修复接口的失败状态码",
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  });
-  const text = stagingCoverageText(rows);
-  assert.match(text, /ms-dayhandle:/);
-  assert.match(text, /- prod_a（staging 已包含）/);
-  assert.match(text, /- prod_b（staging 未包含）/);
-  assert.match(text, /d1ba1b0：统一小票创建与修复接口的失败状态码/);
-  const empty = stagingCoverageText([
-    { repository: "erp-intfc-api", branches: [{ name: "feat", included: false }], extras: [] },
-  ]);
-  assert.equal(empty.includes("多出部分"), false);
-  const picked = stagingCoverageText(
-    stagingCoverage({
-      results: [
-        {
-          alias: "supply-goods-ms",
-          branches: [
-            {
-              name: "tzj_prod_deforggoods_skipauth",
-              expectedCommits: ["2b91e05c8bcf4f1f6bf90389a25ac037a0f56a06"],
-              missingCommits: [],
-              equivalentCommits: [
-                {
-                  sha: "2b91e05c8bcf4f1f6bf90389a25ac037a0f56a06",
-                  stagingSha: "ab12be478e41031cce6a6e6764732ffaab680e6e",
-                },
-              ],
-            },
-          ],
-          nonVersionEntries: [
-            {
-              sha: "ccccccc0ccccccc0ccccccc0ccccccc0ccccccc0",
-              reason: "补丁相同、说明不同（2b91e05）",
-              commitDetails: [
-                {
-                  sha: "ccccccc0ccccccc0ccccccc0ccccccc0ccccccc0",
-                  shortSha: "ccccccc",
-                  subject: "other",
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    }),
-  );
-  assert.match(picked, /tzj_prod_deforggoods_skipauth（staging 已包含（提交号不同））/);
-  assert.match(picked, /ccccccc：other（补丁相同、说明不同）/);
-});
-
-test("parseBranchReview rejects prose without an object", () => {
-  assert.throws(() => parseBranchReview("没有 JSON", new Set()), /不是 JSON/);
 });
 
 test("rejected tool calls do not consume the success budget", async (t) => {

@@ -11,6 +11,7 @@ import {
   type TraceDraft,
 } from "../../../runtime/index.ts";
 import { createSingleRepoWorkerTools } from "../../shared-tools/code-search-tools.ts";
+import { extractJsonObject } from "../../shared-tools/loop-helpers.ts";
 import type { SkillStepEmitter } from "../../types.ts";
 
 export const REPO_WORKER_CONCURRENCY = 4;
@@ -73,24 +74,6 @@ const WORKER_SYSTEM_PROMPT = [
   '{"summary":"不超过300字总结本仓在该业务链路中的职责与关键规则","entrypoints":[{"name":"入口名","coordinate":"repo:path:L1-L20","note":"说明"}],"steps":[{"stage":"阶段","detail":"关键逻辑与字段/状态变化","coordinate":"repo:path:L21-L60"}],"inboundContracts":[{"protocol":"http|rpc|mq|db","target":"契约目标","detail":"说明","coordinate":"repo:path:L1-L10"}],"outboundContracts":[{"protocol":"http|rpc|mq|db","target":"契约目标","detail":"说明","coordinate":"repo:path:L61-L80"}],"dataModels":["表名/实体名/关键枚举"],"openQuestions":["本仓无法闭环需下游仓核实的问题"]}',
 ].join("\n");
 
-function parseJsonLoose(text: string): Record<string, unknown> | null {
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "");
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 function acceptContracts(value: unknown): RepoWorkerContract[] {
   if (!Array.isArray(value)) return [];
   const validProtocols = new Set(["http", "rpc", "mq", "db"]);
@@ -122,7 +105,7 @@ export function parseRepoWorkerOutput(
   repo: SearchableRepo,
   meta: { rounds: number; tokensUsed: number; stop?: string },
 ): RepoWorkerResult {
-  const parsed = parseJsonLoose(content);
+  const parsed = extractJsonObject(content);
   if (!parsed) {
     return {
       repo: repo.alias,
@@ -256,7 +239,7 @@ export async function runSingleRepoWorker(options: {
   signal?: AbortSignal;
   trace?: (step: TraceDraft) => void;
   recorder?: FlightRecorder;
-  agentMeta?: { agentId: string; parentAgentId?: string; wave?: number };
+  agentMeta?: { agentId: string; parentAgentId?: string; wave?: number; role?: string };
   onTokens?: (tokens: number) => void;
 }): Promise<RepoWorkerResult> {
   const { settings, repo, task, parentBudget, globalLedger, signal } = options;
@@ -276,10 +259,13 @@ export async function runSingleRepoWorker(options: {
     ledger: workerLedger,
     defaultRef: task.ref?.trim() || options.defaultRef,
   });
-  const agentMeta = options.agentMeta ?? {
-    agentId: `worker:${repo.alias}`,
-    parentAgentId: "coordinator",
-  };
+  const agentMeta = options.agentMeta
+    ? { ...options.agentMeta, role: options.agentMeta.role ?? "executor" }
+    : {
+        agentId: `worker:${repo.alias}`,
+        parentAgentId: "coordinator",
+        role: "executor",
+      };
   const started = Date.now();
   options.recorder?.emit({
     agentId: agentMeta.agentId,
@@ -293,6 +279,8 @@ export async function runSingleRepoWorker(options: {
     },
     data: {
       phase: "start",
+      role: "executor",
+      model: settings.model,
       repo: repo.alias,
       branch: repo.branch,
       headSha: repo.headSha,
@@ -340,6 +328,8 @@ export async function runSingleRepoWorker(options: {
       },
       data: {
         phase: "end",
+        role: "executor",
+        model: settings.model,
         repo: repo.alias,
         status: parsed.status,
         stop: outcome.stop,
@@ -382,6 +372,8 @@ export async function runSingleRepoWorker(options: {
       },
       data: {
         phase: "end",
+        role: "executor",
+        model: settings.model,
         repo: repo.alias,
         status: "failed",
         error: message,

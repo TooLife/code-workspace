@@ -10,6 +10,7 @@ import type {
   RepositoryGroup,
   VersionNumbering,
   Requirement,
+  RequirementCollisionsResponse,
   Review,
   WorkspaceDefinition,
 } from "./types.ts";
@@ -27,16 +28,30 @@ async function fetchAllPages<T>(path: string, pageSize: number, extra = ""): Pro
   return { ...first, items };
 }
 
-export function useRequirements(pageSize?: number, includeArchived = false) {
+function usePagedResource<T>(
+  queryKeyName: string,
+  path: string,
+  pageSize?: number,
+  includeArchived = false,
+) {
   const extra = includeArchived ? "include_archived=true" : "";
   return useQuery({
-    queryKey: ["requirements", pageSize ?? 0, includeArchived],
+    queryKey: [queryKeyName, pageSize ?? 0, includeArchived],
     queryFn: () =>
       pageSize
-        ? fetchAllPages<Requirement>("/api/requirements", pageSize, extra)
-        : apiFetch<Page<Requirement>>("/api/requirements" + (extra ? "?" + extra : "")),
+        ? fetchAllPages<T>(path, pageSize, extra)
+        : apiFetch<Page<T>>(path + (extra ? "?" + extra : "")),
     staleTime: 15_000,
   });
+}
+
+export function useRequirements(pageSize?: number, includeArchived = false) {
+  return usePagedResource<Requirement>(
+    "requirements",
+    "/api/requirements",
+    pageSize,
+    includeArchived,
+  );
 }
 
 export function useCreateRequirement() {
@@ -46,17 +61,7 @@ export function useCreateRequirement() {
       apiFetch<Requirement>("/api/requirements", { method: "POST", body: JSON.stringify(body) }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["requirements"] });
-      client.invalidateQueries({ queryKey: ["next-draft-key"] });
     },
-  });
-}
-
-export function useNextDraftKey(enabled = true) {
-  return useQuery({
-    queryKey: ["next-draft-key"],
-    queryFn: () =>
-      apiFetch<{ key: string; next_number: number }>("/api/requirements/next-draft-key"),
-    enabled,
   });
 }
 
@@ -97,6 +102,77 @@ export function useRestoreRequirement() {
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["requirements"] });
       client.invalidateQueries({ queryKey: ["archive-requirements"] });
+    },
+  });
+}
+
+export function useRequirementCollisions(params: {
+  requirementId?: string;
+  repositoryIds?: string[];
+  enabled?: boolean;
+}) {
+  const requirementId = (params.requirementId || "").trim();
+  const repoIds = [...new Set((params.repositoryIds ?? []).map((id) => id.trim()).filter(Boolean))];
+  const repoKey = repoIds.slice().sort().join(",");
+  const enabled = (params.enabled ?? true) && (Boolean(requirementId) || repoIds.length > 0);
+  return useQuery({
+    queryKey: ["requirement-collisions", requirementId, repoKey],
+    queryFn: () => {
+      const search = new URLSearchParams();
+      if (requirementId) search.set("requirement_id", requirementId);
+      if (repoIds.length > 0) search.set("repository_ids", repoIds.join(","));
+      return apiFetch<RequirementCollisionsResponse>(
+        `/api/requirements/collisions?${search.toString()}`,
+      ).then((res) => ({
+        repository_ids: Array.isArray(res.repository_ids) ? res.repository_ids : [],
+        repository_aliases: Array.isArray(res.repository_aliases) ? res.repository_aliases : [],
+        items: Array.isArray(res.items)
+          ? res.items.filter(
+              (item) =>
+                Boolean(item?.requirement_key) &&
+                Array.isArray(item?.shared_repository_aliases) &&
+                item.shared_repository_aliases.length > 0,
+            )
+          : [],
+      }));
+    },
+    enabled,
+    staleTime: 10_000,
+  });
+}
+
+export function useSaveRequirementPredevAnalysis() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { requirementId: string; markdown: string; analysis_json?: string }) =>
+      apiFetch<Requirement>(
+        `/api/requirements/${encodeURIComponent(input.requirementId)}/predev-analysis`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            markdown: input.markdown,
+            analysis_json: input.analysis_json ?? "",
+          }),
+        },
+      ),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["requirements"] });
+      client.invalidateQueries({ queryKey: ["requirement-collisions"] });
+    },
+  });
+}
+
+export function useClearRequirementPredevAnalysis() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (requirementId: string) =>
+      apiFetch<Requirement>(
+        `/api/requirements/${encodeURIComponent(requirementId)}/predev-analysis`,
+        { method: "DELETE" },
+      ),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["requirements"] });
+      client.invalidateQueries({ queryKey: ["requirement-collisions"] });
     },
   });
 }
@@ -262,18 +338,6 @@ export function useReplaceReleaseRequirements() {
   });
 }
 
-export function useLinkReleaseRequirement() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { id: string; requirement_id: string }) =>
-      apiFetch<Release>(`/api/releases/${body.id}/requirements`, {
-        method: "POST",
-        body: JSON.stringify({ requirement_id: body.requirement_id }),
-      }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["releases"] }),
-  });
-}
-
 export function useArchiveRelease() {
   const client = useQueryClient();
   return useMutation({
@@ -293,15 +357,7 @@ export function useRestoreRelease() {
 }
 
 export function useReleases(pageSize?: number, includeArchived = false) {
-  const extra = includeArchived ? "include_archived=true" : "";
-  return useQuery({
-    queryKey: ["releases", pageSize ?? 0, includeArchived],
-    queryFn: () =>
-      pageSize
-        ? fetchAllPages<Release>("/api/releases", pageSize, extra)
-        : apiFetch<Page<Release>>("/api/releases" + (extra ? "?" + extra : "")),
-    staleTime: 15_000,
-  });
+  return usePagedResource<Release>("releases", "/api/releases", pageSize, includeArchived);
 }
 
 export function useCreateRepository() {
@@ -524,15 +580,6 @@ export function useReviews() {
   });
 }
 
-export function useCreateReview() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { release_id: string; result: "pass" | "fail"; summary: string }) =>
-      apiFetch<Review>("/api/reviews", { method: "POST", body: JSON.stringify(body) }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["reviews"] }),
-  });
-}
-
 export function useNotifications() {
   return useQuery({
     queryKey: ["notifications"],
@@ -578,18 +625,6 @@ export function useTestNotification() {
   });
 }
 
-export function useReplaceNotifications() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { platform: "wecom" | "feishu"; webhook: string; secret: string }) =>
-      apiFetch<NotificationChannel[]>("/api/notifications", {
-        method: "PUT",
-        body: JSON.stringify({ channels: [body] }),
-      }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["notifications"] }),
-  });
-}
-
 export function useArchivedRequirements() {
   return useQuery({
     queryKey: ["archive-requirements"],
@@ -620,13 +655,10 @@ export function useDeleteWorkspace() {
 }
 
 export function useWorkspaces(pageSize?: number, includeArchived = false) {
-  const extra = includeArchived ? "include_archived=true" : "";
-  return useQuery({
-    queryKey: ["workspaces", pageSize ?? 0, includeArchived],
-    queryFn: () =>
-      pageSize
-        ? fetchAllPages<WorkspaceDefinition>("/api/workspaces", pageSize, extra)
-        : apiFetch<Page<WorkspaceDefinition>>("/api/workspaces" + (extra ? "?" + extra : "")),
-    staleTime: 15_000,
-  });
+  return usePagedResource<WorkspaceDefinition>(
+    "workspaces",
+    "/api/workspaces",
+    pageSize,
+    includeArchived,
+  );
 }

@@ -16,8 +16,8 @@
   line-height: 1.5;
 }
 .repository-compare-label {
-  color: var(--color-blue-209);
-  background: var(--color-neutral-light-119);
+  color: var(--color-ink-tertiary);
+  background: var(--color-surface-subtle);
 }
 .repository-labels .repository-compare-label code {
   display: inline;
@@ -26,12 +26,12 @@
   font-size: 12px;
 }
 .repository-review-label.enabled {
-  color: var(--color-green-17);
-  background: var(--color-neutral-light-137);
+  color: var(--color-success);
+  background: var(--color-success-bg);
 }
 .repository-review-label.disabled {
-  color: var(--color-neutral-ink-24);
-  background: var(--color-neutral-light-138);
+  color: var(--color-ink-subtle);
+  background: var(--color-surface-subtle);
 }
 .repository-summary-labels {
   margin-top: 0;
@@ -39,6 +39,6 @@
   overflow: auto;
 }
 .repository-entity-label {
-  color: var(--color-blue-209);
-  background: var(--color-neutral-light-119);
+  color: var(--color-ink-tertiary);
+  background: var(--color-surface-subtle);
 }
