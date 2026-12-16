@@ -6,7 +6,6 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  analyzeRepositoryConflicts,
   HANDOFF_BRIEF_FILENAME,
   listAgentSessionDigests,
   resolveAiSettingsForRole,
@@ -697,7 +696,7 @@ test("外部 Coding Agent 会话摘要解析与 Workspace 上下文交接简报 
   }
 });
 
-test("/conflict-check 基于真实 Git merge-tree 检出跨分支合并冲突，/impact-analysis 生成 Workspace 确认卡片，声明式自定义 Isolated Skill 正常执行", async () => {
+test("/conflict-check 已移除，/impact-analysis 启用后生成 Workspace 确认卡片，声明式自定义 Isolated Skill 正常执行", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-skills-v2-"));
   const repoDir = path.join(home, "order-ms");
   fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
@@ -742,32 +741,7 @@ test("/conflict-check 基于真实 Git merge-tree 检出跨分支合并冲突，
   git(repoDir, ["commit", "-m", "feat req-b"]);
   git(repoDir, ["checkout", "production"]);
 
-  // 1. Direct runtime unit check of analyzeRepositoryConflicts
-  const directConflict = await analyzeRepositoryConflicts({
-    repositoryId: "repo-order",
-    alias: "order-ms",
-    repoDir,
-    compareBranch: "production",
-    branches: [
-      {
-        branch: "feat/req-a",
-        requirements: [{ id: "r1", key: "#101", title: "需求A" }],
-        workspaceSlugs: ["ws-a"],
-      },
-      {
-        branch: "feat/req-b",
-        requirements: [{ id: "r2", key: "#102", title: "需求B" }],
-        workspaceSlugs: ["ws-b"],
-      },
-    ],
-  });
-  assert.equal(directConflict.status, "CONFLICT");
-  assert.equal(directConflict.overlaps[0]?.path, "src/OrderService.java");
-  assert.equal(directConflict.pairChecks[0]?.status, "git_conflict");
-  assert.ok(directConflict.pairChecks[0]?.conflictingFiles.includes("src/OrderService.java"));
-  assert.equal(directConflict.scriptOverlaps.length, 2);
-
-  // 2. End-to-end client test for /conflict-check, /impact-analysis, and declarative custom isolated skill
+  // End-to-end client test for removed /conflict-check, /impact-analysis, and declarative custom isolated skill
   const backend = await startHttpServer((req, body, res) => {
     const url = req.url || "";
     const json = (status: number, data: unknown) => {
@@ -886,23 +860,6 @@ test("/conflict-check 基于真实 Git merge-tree 检出跨分支合并冲突，
     const hasToolReply = (reqObj.messages ?? []).some((m) => m.role === "tool");
 
     res.writeHead(200, { "Content-Type": "application/json" });
-    if (sys.includes("冲突预警专家")) {
-      res.end(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                content:
-                  "## 冲突风险总评\n- `order-ms` 的 `feat/req-a` 与 `feat/req-b` 在 `src/OrderService.java` 存在真实合并冲突，建议先合 `feat/req-a` 再由 `feat/req-b` rebase。",
-              },
-            },
-          ],
-          usage: { prompt_tokens: 260, completion_tokens: 60 },
-        }),
-      );
-      return;
-    }
-
     if (!hasToolReply && (sys.includes("影响面分析") || sys.includes("自定义 SQL 审计"))) {
       res.end(
         JSON.stringify({
@@ -981,7 +938,7 @@ test("/conflict-check 基于真实 Git merge-tree 检出跨分支合并冲突，
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
 
   try {
-    // A. /conflict-check skill
+    // A. /conflict-check skill has been removed
     const ccRes = await fetch(`${address}/local/agent/sessions/s-cc/turns`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -992,11 +949,31 @@ test("/conflict-check 基于真实 Git merge-tree 检出跨分支合并冲突，
       }),
     });
     assert.equal(ccRes.status, 200);
-    const ccSse = await ccRes.text();
-    assert.match(ccSse, /CONFLICT（冲突）/);
-    assert.match(ccSse, /OrderService\.java/);
+    assert.match(await ccRes.text(), /未找到 Skill：\/conflict-check/);
 
-    // B. /impact-analysis skill -> generates create_workspace ActionCard for unlinked requirement #103
+    // B. /impact-analysis skill is disabled by default; once enabled it generates create_workspace ActionCard for #103
+    const iaBlocked = await fetch(`${address}/local/agent/sessions/s-ia/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: "/impact-analysis @#103",
+        mentions: [{ type: "requirement", id: "r3", label: "#103" }],
+        skill: { id: "impact-analysis" },
+      }),
+    });
+    assert.match(await iaBlocked.text(), /已在设置中停用/);
+
+    assert.equal(
+      (
+        await fetch(`${address}/local/skills/impact-analysis/enabled`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+      200,
+    );
+
     const iaRes = await fetch(`${address}/local/agent/sessions/s-ia/turns`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -218,20 +218,6 @@ export function VersionsPage() {
                           <Sparkles size={11} />
                           <code>/staging-review</code>
                         </Link>
-                        <Link
-                          className="vr-skill-chip"
-                          to="/chat"
-                          state={buildChatHandoffState({
-                            prefillSkillId: "conflict-check",
-                            prefillMentions: [
-                              { type: "release", id: batch.id, label: displayName },
-                            ],
-                          })}
-                          title={"在对话中对 " + displayName + " 执行 /conflict-check"}
-                        >
-                          <Sparkles size={11} />
-                          <code>/conflict-check</code>
-                        </Link>
                       </div>
                     </div>
                   </header>
@@ -564,17 +550,6 @@ export function VersionDetailPage() {
                   >
                     <Sparkles size={13} />
                     <code>/staging-review</code>
-                  </Link>
-                  <Link
-                    className="vd-skill-pill"
-                    to="/chat"
-                    state={buildChatHandoffState({
-                      prefillSkillId: "conflict-check",
-                      prefillMentions: [{ type: "release", id: item.id, label: displayName }],
-                    })}
-                  >
-                    <Sparkles size={13} />
-                    <code>/conflict-check</code>
                   </Link>
                   {latestReview || (releaseAudit.data?.results?.length ?? 0) > 0 ? (
                     <ReviewNotify

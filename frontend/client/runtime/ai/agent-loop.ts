@@ -3,8 +3,8 @@
  * @description 隔离式 ReAct 子循环执行引擎（Isolated Sub-Agent / Skill ReAct Loop）。
  *
  * 在 `runtime/ai/` 中的定位：
- * - 专为重型只读分析与后台隔离 Skill（如 `/code-search`、`/staging-review`、`/impact-analysis`、`/conflict-check`、
- *   `/hunt`、`/check`、`/think`、`/requirement-draft`）以及并发单仓 Sub-Agent（`repo-worker.ts`）打造的独立 ReAct 内核；
+ * - 专为重型只读分析与后台隔离 Skill（如 `/code-search`、`/staging-review`、`/repo-summary`、
+ *   `/impact-analysis`、`/think`、`/requirement-draft`）以及并发单仓 Sub-Agent（`repo-worker.ts`）打造的独立 ReAct 内核；
  * - 与主对话 `chat-agent.ts` 的区别：不持有用户历史对话与 HITL 写操作确认卡片状态机，而是聚焦于**四维预算管控**、
  *   **安全工具截断**、**过场正文隔离**与**带完整证据的无工具流式优雅收口**，避免把数十轮源码查证塞进主对话窗口（对应 `[P-02]`）。
  *

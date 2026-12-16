@@ -8,6 +8,7 @@ import {
   type McpServerConfig,
   type PublicMcpServerConfig,
 } from "./runtime/index.ts";
+import { DEFAULT_DISABLED_SKILLS } from "./skills/defaults.ts";
 
 export type WorkspaceMountState = {
   directory: string;
@@ -36,6 +37,7 @@ export type ClientState = {
   mcpServers?: McpServerConfig[];
   disabledTools?: string[];
   disabledSkills?: string[];
+  enabledSkills?: string[];
 };
 
 export function stateDirectory(env: NodeJS.ProcessEnv = process.env): string {
@@ -67,6 +69,7 @@ export function readState(directory = stateDirectory()): ClientState {
   const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<ClientState>;
   const disabledTools = sanitizeStringList(parsed.disabledTools);
   const disabledSkills = sanitizeStringList(parsed.disabledSkills);
+  const enabledSkills = sanitizeStringList(parsed.enabledSkills);
   return {
     ...emptyState(),
     ...parsed,
@@ -79,6 +82,7 @@ export function readState(directory = stateDirectory()): ClientState {
     ...(Array.isArray(parsed.mcpServers) ? { mcpServers: parsed.mcpServers } : {}),
     ...(disabledTools ? { disabledTools } : {}),
     ...(disabledSkills ? { disabledSkills } : {}),
+    ...(enabledSkills ? { enabledSkills } : {}),
   };
 }
 
@@ -86,6 +90,7 @@ export function writeState(state: ClientState, directory = stateDirectory()): vo
   fs.mkdirSync(directory, { recursive: true });
   const disabledTools = sanitizeStringList(state.disabledTools);
   const disabledSkills = sanitizeStringList(state.disabledSkills);
+  const enabledSkills = sanitizeStringList(state.enabledSkills);
   const normalized: ClientState = {
     ...state,
     tools: sanitizeTools(state.tools),
@@ -94,7 +99,20 @@ export function writeState(state: ClientState, directory = stateDirectory()): vo
   else delete normalized.disabledTools;
   if (disabledSkills) normalized.disabledSkills = disabledSkills;
   else delete normalized.disabledSkills;
+  if (enabledSkills) normalized.enabledSkills = enabledSkills;
+  else delete normalized.enabledSkills;
   fs.writeFileSync(path.join(directory, "state.json"), JSON.stringify(normalized, null, 2));
+}
+
+export function resolveDisabledSkills(
+  state: Pick<ClientState, "disabledSkills" | "enabledSkills">,
+): string[] {
+  const enabledOverrides = new Set(state.enabledSkills ?? []);
+  const disabled = new Set(state.disabledSkills ?? []);
+  for (const id of DEFAULT_DISABLED_SKILLS) {
+    if (!enabledOverrides.has(id)) disabled.add(id);
+  }
+  return [...disabled].sort();
 }
 
 export function publicState(state: ClientState, directory = stateDirectory()) {
@@ -127,6 +145,6 @@ export function publicState(state: ClientState, directory = stateDirectory()) {
     aiRouting: state.aiRouting ?? {},
     mcpServers,
     disabledTools: state.disabledTools ?? [],
-    disabledSkills: state.disabledSkills ?? [],
+    disabledSkills: resolveDisabledSkills(state),
   };
 }

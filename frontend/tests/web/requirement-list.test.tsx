@@ -398,6 +398,36 @@ test("新建需求弹窗支持多选仓库、实时展示同仓碰撞预检，�
       const path = url.split("?")[0];
       calls.push({ method, url, body });
 
+      if (path === "/local/skills") {
+        return json({
+          items: [
+            {
+              id: "impact-analysis",
+              name: "需求影响面分析",
+              description: "",
+              mode: "isolated",
+              targetEntity: "requirement",
+              longRunning: true,
+              triggers: [],
+              tools: [],
+              promptTokens: 100,
+              source: "builtin",
+            },
+            {
+              id: "requirement-draft",
+              name: "基于代码录入需求",
+              description: "",
+              mode: "isolated",
+              targetEntity: "repository",
+              longRunning: true,
+              triggers: [],
+              tools: [],
+              promptTokens: 100,
+              source: "builtin",
+            },
+          ],
+        });
+      }
       if (path === "/api/requirements" && method === "POST") {
         return json({
           id: "req-new",
@@ -521,6 +551,7 @@ test("新建需求弹窗支持多选仓库、实时展示同仓碰撞预检，�
   fireEvent.click(await screen.findByRole("button", { name: "+ 订单模块" }));
   expect(await screen.findByText(/同仓活跃需求碰撞预检：发现 1 条并行需求共用仓库/)).toBeTruthy();
   expect(screen.getByText(/订单详情重构/)).toBeTruthy();
+  expect(await screen.findByText(/创建后自动后台运行前置研发分析/)).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "创建" }));
 
@@ -536,6 +567,72 @@ test("新建需求弹窗支持多选仓库、实时展示同仓碰撞预检，�
   expect(wsCall?.body).toContain("repo-1");
   expect(wsCall?.body).toContain("repo-2");
   expect(wsCall?.body).toContain("feat/35100");
+  vi.unstubAllGlobals();
+});
+
+test("默认停用 impact-analysis 与 requirement-draft 时，新建需求弹窗隐藏相关入口且不触发前置分析", async () => {
+  const calls: Array<{ method: string; url: string }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method || "GET";
+      const path = url.split("?")[0];
+      calls.push({ method, url });
+      if (path === "/local/skills") {
+        return json({ items: [] });
+      }
+      if (path === "/api/requirements" && method === "POST") {
+        return json({
+          id: "req-disabled",
+          key: "#35101",
+          title: "普通需求",
+          content_md: "内容",
+          cancelled_at: null,
+          acceptance_items: [],
+        });
+      }
+      if (path === "/api/workspaces" && method === "POST") {
+        return json({
+          id: "ws-disabled",
+          slug: "requirement-35101",
+          description: "普通需求",
+          kind: "virtual",
+          requirement_id: "req-disabled",
+          archived_at: null,
+        });
+      }
+      if (path === "/api/repositories") {
+        return json({
+          items: [
+            {
+              id: "repo-1",
+              alias: "erp-order",
+              remote_url: null,
+              commit_compare_branch: "production",
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "新建需求" }));
+  fireEvent.change(screen.getByLabelText("标题"), { target: { value: "普通需求" } });
+  fireEvent.click(await screen.findByRole("button", { name: "erp-order" }));
+
+  expect(screen.queryByText(/AI 查代码起草完整需求/)).toBeNull();
+  expect(screen.queryByText(/创建后自动后台运行前置研发分析/)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+  await waitFor(() => {
+    expect(calls.some((c) => c.method === "POST" && c.url === "/api/workspaces")).toBe(true);
+  });
+  expect(calls.some((c) => c.url.includes("/predev-analysis"))).toBe(false);
   vi.unstubAllGlobals();
 });
 

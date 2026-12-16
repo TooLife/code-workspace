@@ -16,6 +16,7 @@ import {
 import { useEffect, useRef, useState, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import {
+  useAgentSkills,
   useCancelActionCard,
   useExecuteActionCard,
   type ChatActionCard,
@@ -192,6 +193,10 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
   const repositories = useRepositories(100);
   const allRepos = repositories.data?.items ?? [];
   const triggerPredev = useTriggerRequirementPredevAnalysis();
+  const skillsQuery = useAgentSkills();
+  const canRunImpactAnalysis = (skillsQuery.data?.items ?? []).some(
+    (item) => item.id === "impact-analysis",
+  );
   const [predevStarted, setPredevStarted] = useState(false);
   const [predevError, setPredevError] = useState("");
 
@@ -879,14 +884,17 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
           </>
         ) : null}
 
-        {liveCard.status === "succeeded" && (resultLinks.length > 0 || createdReqId) ? (
+        {liveCard.status === "succeeded" &&
+        (resultLinks.length > 0 ||
+          (createdReqId && (predevStarted || canRunImpactAnalysis)) ||
+          Boolean(predevError)) ? (
           <div className="chat-task-footer-links">
             {resultLinks.map((item) => (
               <Link key={item.href} className="chat-card-link" to={item.href}>
                 {item.label} <ArrowRight size={13} />
               </Link>
             ))}
-            {createdReqId ? (
+            {createdReqId && (predevStarted || canRunImpactAnalysis) ? (
               predevStarted ? (
                 <Link
                   className="chat-card-link chat-task-predev-done"

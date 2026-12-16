@@ -325,6 +325,24 @@ test("POST /local/requirements/:id/predev-analysis 锚定多仓深挖、注入�
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
 
   try {
+    // 0. 默认停用时拒绝启动前置研发分析，启用后正常执行
+    const blockedRes = await fetch(`${address}/local/requirements/req-501/predev-analysis`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repositories: ["order-api"] }),
+    });
+    assert.equal(blockedRes.status, 400);
+    assert.equal(
+      (
+        await fetch(`${address}/local/skills/impact-analysis/enabled`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+      200,
+    );
+
     // 1. 触发本机前置研发分析后台任务
     const triggerRes = await fetch(`${address}/local/requirements/req-501/predev-analysis`, {
       method: "POST",
@@ -771,6 +789,27 @@ test("/requirement-draft 先查本机真实源码再生成代码校验版需求�
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
 
   try {
+    const blockedTurn = await fetch(`${address}/local/agent/sessions/s-draft/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: "录入需求：新品准入的审核流程接入企微应用消息，关联仓库： @supply-goods-ms",
+        mentions: [{ type: "repository", id: "repo-sg", label: "supply-goods-ms" }],
+        skill: { id: "requirement-draft" },
+      }),
+    });
+    assert.match(await blockedTurn.text(), /已在设置中停用/);
+    assert.equal(
+      (
+        await fetch(`${address}/local/skills/requirement-draft/enabled`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+      200,
+    );
+
     const turnRes = await fetch(`${address}/local/agent/sessions/s-draft/turns`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

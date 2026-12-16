@@ -7,7 +7,8 @@ import test from "node:test";
 import { buildClient } from "../../client/server.ts";
 import { parseSkillMarkdown } from "../../client/skills/frontmatter.ts";
 import { loadSkillRegistry } from "../../client/skills/registry.ts";
-import { writeState } from "../../client/state.ts";
+import { startSkillChatJob } from "../../client/skills/runner.ts";
+import { readState, writeState } from "../../client/state.ts";
 
 async function startHttpServer(
   handler: (req: http.IncomingMessage, body: string, res: http.ServerResponse) => void,
@@ -42,10 +43,7 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
 
   const builtIns = loadSkillRegistry();
   assert.deepEqual([...builtIns.keys()].sort(), [
-    "check",
     "code-search",
-    "conflict-check",
-    "hunt",
     "impact-analysis",
     "repo-summary",
     "requirement-draft",
@@ -83,7 +81,7 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
   }
 });
 
-test("GET /local/skills 返回 9 个内置 Skill，并支持通过 /local/skills/:id/enabled 启停控制与 /local/agent/tools 工具目录启停", async () => {
+test("GET /local/skills 默认返回 3 个启用内置 Skill，catalog 包含 6 个并支持启停控制与工具目录启停", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-skill-catalog-"));
   const backend = await startHttpServer((req, _body, res) => {
     const url = req.url || "";
@@ -119,11 +117,83 @@ test("GET /local/skills 返回 9 个内置 Skill，并支持通过 /local/skills
     const listBody = (await listRes.json()) as { items: Array<{ id: string }> };
     assert.deepEqual(
       listBody.items.map((item) => item.id),
+      ["code-search", "repo-summary", "staging-review"],
+    );
+
+    const catalogRes = await fetch(`${address}/local/skills/catalog`);
+    assert.equal(catalogRes.status, 200);
+    const catalogBody = (await catalogRes.json()) as {
+      items: Array<{ id: string; enabled: boolean }>;
+      summary: { total: number; builtinCount: number; customCount: number; enabledCount: number };
+    };
+    assert.deepEqual(catalogBody.summary, {
+      total: 6,
+      builtinCount: 6,
+      customCount: 0,
+      enabledCount: 3,
+    });
+    for (const id of ["impact-analysis", "requirement-draft", "think"]) {
+      assert.equal(catalogBody.items.find((item) => item.id === id)?.enabled, false);
+    }
+
+    // 已移除的 Skill 不再暴露且显式直调报错
+    for (const removedId of ["check", "conflict-check", "hunt"]) {
+      assert.equal((await fetch(`${address}/local/skills/${removedId}`)).status, 404);
+      const removedTurn = await fetch(`${address}/local/agent/sessions/s-dis/turns`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: `/${removedId}`, skill: { id: removedId } }),
+      });
+      assert.match(await removedTurn.text(), new RegExp(`未找到 Skill：/${removedId}`));
+    }
+
+    // 默认停用的 Skill 显式直调与 startSkillChatJob 均返回停用提示，全部启用后持久化到 enabledSkills 不回弹
+    assert.throws(
+      () =>
+        startSkillChatJob({
+          skillId: "impact-analysis",
+          invocation: {
+            home,
+            apiOrigin: backend.origin,
+            loadState: () => readState(home),
+            settings: {
+              baseUrl: "https://llm.example.test",
+              model: "glm-5.3-flash",
+              apiKey: "sk-test",
+            },
+            userMessage: "/impact-analysis",
+            mentions: [],
+          },
+        }),
+      /已在设置中停用/,
+    );
+    const blockedDefaultTurn = await fetch(`${address}/local/agent/sessions/s-dis/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "/think", skill: { id: "think" } }),
+    });
+    assert.match(await blockedDefaultTurn.text(), /已在设置中停用/);
+
+    for (const id of ["impact-analysis", "requirement-draft", "think"]) {
+      const enableRes = await fetch(`${address}/local/skills/${id}/enabled`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: true }),
+      });
+      assert.equal(enableRes.status, 200);
+    }
+    assert.deepEqual(readState(home).enabledSkills, [
+      "impact-analysis",
+      "requirement-draft",
+      "think",
+    ]);
+    const activeAll = (await (await fetch(`${address}/local/skills`)).json()) as {
+      items: Array<{ id: string }>;
+    };
+    assert.deepEqual(
+      activeAll.items.map((item) => item.id),
       [
-        "check",
         "code-search",
-        "conflict-check",
-        "hunt",
         "impact-analysis",
         "repo-summary",
         "requirement-draft",
@@ -131,6 +201,15 @@ test("GET /local/skills 返回 9 个内置 Skill，并支持通过 /local/skills
         "think",
       ],
     );
+
+    const reDisableThink = await fetch(`${address}/local/skills/think/enabled`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(reDisableThink.status, 200);
+    const reDisableBody = (await reDisableThink.json()) as { disabledSkills: string[] };
+    assert.deepEqual(reDisableBody.disabledSkills, ["think"]);
 
     const detailRes = await fetch(`${address}/local/skills/staging-review`);
     assert.equal(detailRes.status, 200);
@@ -651,7 +730,26 @@ test("回归：磁盘存在未注册 handler 的 isolated Skill 时，Prompt 索
     assert.equal(turnRes.status, 200);
     await turnRes.text();
 
-    assert.ok(capturedRunSkillEnum.includes("code-search"), "run_skill 枚举应包含 code-search");
+    assert.deepEqual(capturedRunSkillEnum, ["code-search", "repo-summary", "staging-review"]);
+    for (const absent of [
+      "check",
+      "conflict-check",
+      "hunt",
+      "impact-analysis",
+      "requirement-draft",
+      "think",
+    ]) {
+      assert.equal(
+        capturedRunSkillEnum.includes(absent),
+        false,
+        `run_skill 枚举不得包含已移除或默认停用的 ${absent}`,
+      );
+      assert.equal(
+        new RegExp(`(?<![a-z0-9-])${absent}(?![a-z0-9-])`, "i").test(capturedSystem),
+        false,
+        `System Prompt 不得暴露已移除或默认停用的 ${absent}`,
+      );
+    }
     assert.equal(
       capturedRunSkillEnum.includes("orphan-isolated"),
       false,

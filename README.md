@@ -17,7 +17,7 @@
 > - **本机**：始终指安装并运行客户端（`127.0.0.1:4317`）的电脑。选择目录、克隆仓库、创建分支与 Git worktree、启动 IDE / CLI Agent、读取本地 Agent 会话、运行本机 MCP 工具及 AI 推理均真实执行在本机。
 > - **服务端机器**：运行 FastAPI（`8000`）与 PostgreSQL 17，仅持久化共享的需求、版本、仓库登记、Workspace 定义与对话历史；**无登录体系，AI 密钥与 MCP 凭证永不入库**。
 > - **双平台一致**：正式支持 macOS 与 Windows（Linux 不属于当前正式支持范围），不再使用独立的 `cwm-assistant` 安装包或配对协议。
-> - **研发闭环**：`源码前置分析（/impact-analysis）` → `多仓 Git Worktree 编排` → `CLI Agent 托管 / 桌面 IDE 交接（.cwm-handoff.md）` → `多仓 Diff 验收（/check）` → `跨需求冲突 & Staging 审查（/conflict-check · /staging-review）`。
+> - **研发闭环**：`跨仓源码检索（/code-search）` → `多仓 Git Worktree 编排` → `CLI Agent 托管 / 桌面 IDE 交接（.cwm-handoff.md）` → `多仓 Diff 验收` → `Staging 内容审查（/staging-review）`（另有 `/impact-analysis`、`/requirement-draft`、`/think` 默认停用，可按需在设置页启用）。
 
 ---
 
@@ -25,7 +25,7 @@
 
 - [核心能力与真实界面一览](#核心能力与真实界面一览)
   - [1. AI Agent 对话、HITL 审批与 X-Ray 全量透视台](#1-ai-agent-对话hitl-审批与-x-ray-全量透视台)
-  - [2. 9 个内置应用内 Skills 与 `/` 直调](#2-9-个内置应用内-skills-与--直调)
+  - [2. 6 个内置应用内 Skills 与 `/` 直调](#2-6-个内置应用内-skills-与--直调)
   - [3. 多仓 Workspace 工作台与外部 Coding Agent 交接](#3-多仓-workspace-工作台与外部-coding-agent-交接)
   - [4. 需求管理、前置研发分析与版本排期审查](#4-需求管理前置研发分析与版本排期审查)
   - [5. 仓库目录与业务模块分组模板](#5-仓库目录与业务模块分组模板)
@@ -57,25 +57,22 @@
 
 ---
 
-### 2. 9 个内置应用内 Skills 与 `/` 直调
+### 2. 6 个内置应用内 Skills 与 `/` 直调
 
-在输入框键入 `/` 或点击 **Skills** 即可调出紧凑型应用内 Skills 菜单，支持 `@需求` / `@版本` / `@工作台` / `@仓库` 精准锚定与后台长任务持久化（SSE 断连不丢结果）；同时支持 `~/.cwm-client/skills/<id>/SKILL.md` 本机覆写与零代码声明式自定义 Isolated Skill。
+在输入框键入 `/` 或点击 **Skills** 即可调出紧凑型应用内 Skills 菜单，支持 `@需求` / `@版本` / `@工作台` / `@仓库` 精准锚定与后台长任务持久化（SSE 断连不丢结果）；其中 `/code-search`、`/staging-review`、`/repo-summary` 默认启用，`/impact-analysis`、`/requirement-draft`、`/think` 默认停用（可在「设置 → Skills 管理」按需开启）；同时支持 `~/.cwm-client/skills/<id>/SKILL.md` 本机覆写与零代码声明式自定义 Isolated Skill。
 
 <p align="center">
   <img src="docs/images/02-chat-skills-popover.png" alt="对话页应用内 Skills 快捷选择弹窗" width="100%" />
 </p>
 
-| Skill 指令           | 定位                     | 核心能力                                                                                                     |
-| -------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `/code-search`       | 仓库代码检索与链路分析   | 基于本机已克隆仓库执行 `git grep`、静态契约识别（HTTP/RPC/MQ/DB）、多仓波次并发 Sub-Agent 追踪与证据坐标核验 |
-| `/impact-analysis`   | 需求前置影响面分析       | 锚定多仓或全库发现受影响仓库、反向检漏上下游、输出源码坐标/歧义清单/验收项草案并自动落库注入交接简报         |
-| `/requirement-draft` | 结合源码起草需求文档     | 先检索关联仓库真实源码，再结构化生成背景、目标、现状与预计方案、改动文件与验收标准并预填创建卡片             |
-| `/think`             | 跨仓方案论证与决策计划   | 动手编码前只读核实多仓现状，产出决策完备的技术方案与实施计划                                                 |
-| `/hunt`              | 跨仓根因排查与修复交接   | 结合多仓源码、Git 提交与只读库排查故障根因，支持一键生成 `.cwm-handoff.md` 修复交接卡片                      |
-| `/check`             | Workspace 交付验收与审查 | 对照多仓真实 Git Diff、未提交改动、DDL/测试信号与需求验收项清单输出编号完成账本                              |
-| `/conflict-check`    | 版本跨需求冲突预警       | 基于只读 `git diff` 与 `git merge-tree --write-tree` 预合并扫描并行分支文本冲突、文件重叠与并发 DDL 风险     |
-| `/staging-review`    | Staging 内容与脚本审查   | 比对版本内各仓库分支是否进入 staging，识别多出提交与表结构/字段类型脚本变更                                  |
-| `/repo-summary`      | 多语言仓库画像摘要       | 扫描仓库结构、实体/页面/接口边界与技术栈，生成并沉淀结构化业务画像与匹配词                                   |
+| Skill 指令           | 默认状态 | 定位                   | 核心能力                                                                                                     |
+| -------------------- | -------- | ---------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `/code-search`       | 默认启用 | 仓库代码检索与链路分析 | 基于本机已克隆仓库执行 `git grep`、静态契约识别（HTTP/RPC/MQ/DB）、多仓波次并发 Sub-Agent 追踪与证据坐标核验 |
+| `/staging-review`    | 默认启用 | Staging 内容与脚本审查 | 比对版本内各仓库分支是否进入 staging，识别多出提交与表结构/字段类型脚本变更                                  |
+| `/repo-summary`      | 默认启用 | 多语言仓库画像摘要     | 扫描仓库结构、实体/页面/接口边界与技术栈，生成并沉淀结构化业务画像与匹配词                                   |
+| `/impact-analysis`   | 默认停用 | 需求前置影响面分析     | 锚定多仓或全库发现受影响仓库、反向检漏上下游、输出源码坐标/歧义清单/验收项草案并自动落库注入交接简报         |
+| `/requirement-draft` | 默认停用 | 结合源码起草需求文档   | 先检索关联仓库真实源码，再结构化生成背景、目标、现状与预计方案、改动文件与验收标准并预填创建卡片             |
+| `/think`             | 默认停用 | 跨仓方案论证与决策计划 | 动手编码前只读核实多仓现状，产出决策完备的技术方案与实施计划                                                 |
 
 ---
 
@@ -99,7 +96,7 @@
 ### 4. 需求管理、前置研发分析与版本排期审查
 
 - **需求总览与前置研发分析**：支持「全部 / 待排期 / 已排期 / 待建 Workspace / 临时编号」分段筛选与验收项进度透出；需求详情内置**研发前置分析与碰撞预警**面板，支持锚定多仓深挖与反向检漏疑似漏仓、实时检测同仓活跃需求代码重叠、输出待澄清歧义清单（一键复制发产品确认）、一键采纳验收项草案，并将实读代码坐标与开发顺序自动沉淀落库并注入 `.cwm-handoff.md`。
-- **版本排期与发布闸门**：按发布日期聚合需求与多仓分支，支持版本号自动顺延与归档冻结，卡片直达 `/staging-review` 与 `/conflict-check`，并支持企业微信 / 飞书群机器人通知与过期/重复发送防呆确认。
+- **版本排期与发布闸门**：按发布日期聚合需求与多仓分支，支持版本号自动顺延与归档冻结，卡片直达 `/staging-review`，并支持企业微信 / 飞书群机器人通知与过期/重复发送防呆确认。
 
 <table>
   <tr>
@@ -109,7 +106,7 @@
     </td>
     <td width="50%">
       <img src="docs/images/06-versions.png" alt="发布版本排期与审查总览" />
-      <p align="center"><sub>版本总览：版本号、倒计时、审查状态与 /staging-review / /conflict-check 快捷入口</sub></p>
+      <p align="center"><sub>版本总览：版本号、倒计时、审查状态与 /staging-review 快捷入口</sub></p>
     </td>
   </tr>
 </table>
@@ -330,7 +327,7 @@ frontend/
     agent-routes.ts              AI 对话 SSE、Checkpointer /resume 续跑、工具目录与动作卡片执行
     mcp-routes.ts                本机 MCP 管理路由与 SQL 语句级审批适配
     local-routes.ts              目录选择、Git、工具启动、Agent 会话、网关模型拉取与本机配置
-    skills/                      9 个内置应用内 Skills（SKILL.md + TS 执行器）与声明式自定义 Skill 引擎
+    skills/                      6 个内置应用内 Skills（SKILL.md + TS 执行器，3 个默认启用、3 个默认停用）与声明式自定义 Skill 引擎
     runtime/                     纯本机运行时（ai / mcp / code-search / git / workspaces / tools / agent-sessions / reviews / platform）
   tests/                         web（Vitest）/ client（Node test）/ runtime（Node test）全量测试
   scripts/                       色值令牌检查（lint-tokens）与模块边界检查（check-structure）

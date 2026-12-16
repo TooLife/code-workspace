@@ -55,13 +55,6 @@ type EntityQuickAction = {
 const ENTITY_QUICK_ACTIONS: Record<ChatMention["type"], EntityQuickAction[]> = {
   workspace: [
     {
-      id: "ws-check",
-      label: "交付前代码验收",
-      mode: "send",
-      skillId: "check",
-      prompt: "",
-    },
-    {
       id: "ws-git-status",
       label: "检查代码改动与风险",
       mode: "send",
@@ -97,13 +90,6 @@ const ENTITY_QUICK_ACTIONS: Record<ChatMention["type"], EntityQuickAction[]> = {
       prompt: "",
     },
     {
-      id: "req-check",
-      label: "交付前代码验收",
-      mode: "send",
-      skillId: "check",
-      prompt: "",
-    },
-    {
       id: "req-progress",
       label: "汇总外部 Agent 进度",
       mode: "send",
@@ -130,13 +116,6 @@ const ENTITY_QUICK_ACTIONS: Record<ChatMention["type"], EntityQuickAction[]> = {
     },
   ],
   release: [
-    {
-      id: "rel-conflict-check",
-      label: "跨需求冲突预警",
-      mode: "send",
-      skillId: "conflict-check",
-      prompt: "",
-    },
     {
       id: "rel-staging-review",
       label: "Staging 内容审查",
@@ -385,6 +364,14 @@ export function ChatComposer({
   }, [candidates, mentionQuery, selectedSkill]);
 
   const skills = skillsQuery.data?.items ?? [];
+  const activeSkillIds = useMemo(() => new Set(skills.map((item) => item.id)), [skills]);
+  const visibleEntityActions = useMemo(() => {
+    if (!mentions.length) return [];
+    const targetType = mentions[mentions.length - 1].type;
+    return ENTITY_QUICK_ACTIONS[targetType].filter(
+      (action) => !action.skillId || activeSkillIds.has(action.skillId),
+    );
+  }, [mentions, activeSkillIds]);
   const filteredSkills = useMemo(() => {
     if (skillQuery === null) return [];
     const needle = skillQuery.trim().toLowerCase();
@@ -660,6 +647,7 @@ export function ChatComposer({
       ) : null}
 
       {mentions.length > 0 &&
+      visibleEntityActions.length > 0 &&
       !value.trim() &&
       !selectedSkill &&
       !streaming &&
@@ -671,7 +659,7 @@ export function ChatComposer({
             <span>针对已引用{TYPE_LABEL[mentions[mentions.length - 1].type]}建议</span>
           </span>
           <div className="chat-entity-suggestions-list">
-            {ENTITY_QUICK_ACTIONS[mentions[mentions.length - 1].type].map((action) => (
+            {visibleEntityActions.map((action) => (
               <button
                 key={action.id}
                 type="button"
@@ -795,7 +783,7 @@ export function ChatComposer({
               <button
                 type="button"
                 className="chat-composer-at chat-composer-slash"
-                title="调用应用内 Skills（如代码检索、影响面分析、冲突预警）"
+                title="调用应用内 Skills（如代码检索、Staging 审查、仓库画像）"
                 onClick={triggerSlashMenu}
               >
                 <Sparkles size={13} />

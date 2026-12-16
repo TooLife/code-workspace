@@ -27,7 +27,7 @@ const ROLE_DESCRIPTIONS: Array<{ role: AiModelRole; label: string; hint: string 
   {
     role: "coordinator",
     label: "深度分析与审查",
-    hint: "/think、/hunt、/check、/requirement-draft、/code-search、/impact-analysis、/conflict-check、/staging-review 主协调器",
+    hint: "/code-search、/staging-review、/repo-summary 及 /impact-analysis、/requirement-draft、/think 主协调器",
   },
   {
     role: "worker",

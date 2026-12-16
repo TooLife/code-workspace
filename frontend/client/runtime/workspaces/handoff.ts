@@ -243,7 +243,7 @@ export function buildWorkspaceHandoffBrief(input: WorkspaceHandoffInput): {
     "",
     "1. 请先阅读本文件与各仓库现有代码，确认修改范围与验收项逐条覆盖。",
     "2. 不要直接修改本文件所在容器目录下的其他无关仓库。",
-    "3. 完成改动并自测后，可在 Code Workspace Manager 对话页核查本机 Git 改动与验收项进度，或对所属版本运行 `/conflict-check`、`/staging-review`。",
+    "3. 完成改动并自测后，可在 Code Workspace Manager 对话页核查本机 Git 改动与验收项进度，或对所属版本运行 `/staging-review`。",
     "",
   );
 

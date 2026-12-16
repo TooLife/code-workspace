@@ -317,7 +317,7 @@ test("版本主页展示挂载仓库标签与 Agent 快捷入口，并支持搜�
   expect(screen.getByRole("heading", { name: "2026-12-31" })).toBeTruthy();
   expect(screen.getByText("supply-goods-ms")).toBeTruthy();
   expect(screen.getAllByText("/staging-review")).toHaveLength(2);
-  expect(screen.getAllByText("/conflict-check")).toHaveLength(2);
+  expect(screen.queryByText("/conflict-check")).toBeNull();
   expect(screen.queryByText("/push-plan")).toBeNull();
 
   fireEvent.change(screen.getByLabelText("搜索版本"), { target: { value: "supply-goods-ms" } });

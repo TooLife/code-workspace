@@ -642,7 +642,7 @@ export const AGENT_CONCEPTS: AgentConcept[] = [
     summary:
       "对齐 LangGraph 核心原语：共享 State、确定性 Node、Conditional Edge 条件分支、interruptBefore 暂停门禁，以及按 threadId 落盘的 Checkpointer 快照。",
     whyItMatters:
-      "把“确定性编排（Workflow）”和“自主推理（Agent）”解耦组合：既支持零 LLM 成本条件短路（如 /conflict-check 零冲突秒 PASS），又能在节点异常或人工审批暂停后从检查点续跑。",
+      "把“确定性编排（Workflow）”和“自主推理（Agent）”解耦组合：既支持零 LLM 成本条件短路，又能在节点异常或人工审批暂停后从检查点续跑。",
     whatToObserve:
       "在「流程图」与「护栏与账本」的 StateGraph 检查点时间线查看 graphId、threadId、checkpointId、edgeKind（conditional/interrupt）与 stateKeysChanged。",
     studyNote:
@@ -651,7 +651,6 @@ export const AGENT_CONCEPTS: AgentConcept[] = [
       "frontend/client/runtime/ai/state-graph.ts",
       "frontend/client/runtime/ai/chat-agent.ts",
       "frontend/client/agent-routes.ts",
-      "frontend/client/skills/builtin/conflict-check/skill.ts",
       "frontend/client/skills/builtin/code-search/skill.ts",
       "frontend/client/skills/builtin/impact-analysis/skill.ts",
     ],

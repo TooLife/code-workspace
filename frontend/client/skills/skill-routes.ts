@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { isValidAiModelRole, type AiModelRole } from "../runtime/index.ts";
-import { readState, stateDirectory, writeState } from "../state.ts";
+import { readState, resolveDisabledSkills, stateDirectory, writeState } from "../state.ts";
+import { isDefaultDisabledSkill } from "./defaults.ts";
 import { DECLARATIVE_TOOL_CATALOG, isSupportedDeclarativeTool } from "./declarative-runner.ts";
 import { parseSkillMarkdown, serializeSkillMarkdown } from "./frontmatter.ts";
 import { loadSkillRegistry } from "./registry.ts";
@@ -34,7 +35,7 @@ export function registerSkillRoutes(app: FastifyInstance, home = stateDirectory(
   app.get("/local/skills/catalog", async () => {
     const builtins = loadSkillRegistry();
     const merged = loadSkillRegistry(userSkillsDirectory(home));
-    const disabledSet = new Set(readState(home).disabledSkills ?? []);
+    const disabledSet = new Set(resolveDisabledSkills(readState(home)));
     const items = [...merged.values()]
       .map((doc) => {
         const isBuiltin = builtins.has(doc.manifest.id);
@@ -84,11 +85,23 @@ export function registerSkillRoutes(app: FastifyInstance, home = stateDirectory(
     const enabled = body.enabled !== false;
     const state = readState(home);
     const disabled = new Set(state.disabledSkills ?? []);
-    if (enabled) disabled.delete(id);
-    else disabled.add(id);
-    const disabledSkills = [...disabled].sort();
-    writeState({ ...state, disabledSkills }, home);
-    return { id, enabled, disabledSkills };
+    const enabledOverrides = new Set(state.enabledSkills ?? []);
+    if (enabled) {
+      disabled.delete(id);
+      if (isDefaultDisabledSkill(id)) enabledOverrides.add(id);
+    } else {
+      enabledOverrides.delete(id);
+      if (!isDefaultDisabledSkill(id)) disabled.add(id);
+    }
+    writeState(
+      {
+        ...state,
+        disabledSkills: [...disabled].sort(),
+        enabledSkills: [...enabledOverrides].sort(),
+      },
+      home,
+    );
+    return { id, enabled, disabledSkills: resolveDisabledSkills(readState(home)) };
   });
 
   app.get("/local/skills/:id", async (request, reply) => {

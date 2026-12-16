@@ -47,7 +47,8 @@ frontend/
       registry.ts / runner.ts      内置与本机覆盖发现、渐进式索引与后台长任务 Job 执行器
       skill-routes.ts              /local/skills 与 /local/skill-runs/:jobId 接口
       shared-tools/                review-tools.ts、repo-fs-tools.ts、code-search-tools.ts、target-resolver.ts、loop-helpers.ts
-      builtin/                     staging-review / branch-review / code-search / repo-summary / push-plan
+      defaults.ts                  默认停用内置 Skill 列表
+      builtin/                     code-search / staging-review / repo-summary / impact-analysis / requirement-draft / think
     runtime/                       底层本机运行时（无 UI / Skills / 路由依赖）
       contracts.ts                 本机运行时数据类型契约
       agent-sessions/              本机会话发现、解析和 SQLite 适配

@@ -347,12 +347,44 @@ export function registerAgentRoutes(
     collectedProposals: ChatActionProposal[];
   }): ChatAgentTool[] => {
     const runnableSkillIds = listRunnableIsolatedSkillIds(home);
+    const runnableSet = new Set(runnableSkillIds);
+    const capabilityParts: string[] = [];
+    if (runnableSet.has("think")) capabilityParts.push("动手前跨仓方案论证与定范围（think）");
+    if (runnableSet.has("requirement-draft")) {
+      capabilityParts.push("基于代码录入起草需求（requirement-draft）");
+    }
+    if (runnableSet.has("impact-analysis")) {
+      capabilityParts.push("已有需求影响面评估（impact-analysis）");
+    }
+    if (runnableSet.has("code-search")) capabilityParts.push("跨仓源码链路检索（code-search）");
+    if (runnableSet.has("staging-review")) capabilityParts.push("Staging 审查（staging-review）");
+    if (runnableSet.has("repo-summary")) capabilityParts.push("仓库画像（repo-summary）");
+    const usageHints: string[] = [];
+    const querySkills = ["code-search", "think"].filter((id) => runnableSet.has(id));
+    if (querySkills.length > 0) {
+      usageHints.push(`调用 ${querySkills.join(" / ")} 时传入自包含 query`);
+    }
+    if (runnableSet.has("requirement-draft")) {
+      usageHints.push(
+        "调用 requirement-draft 时传入用户意图 title / requirement_content 与 repositories，该 Skill 会自动产出预填完整的创建需求/Workspace 确认卡片",
+      );
+    }
+    const repoSkills = ["code-search", "think", "impact-analysis", "requirement-draft"].filter(
+      (id) => runnableSet.has(id),
+    );
+    const workspaceSkills = ["think", "code-search"].filter((id) => runnableSet.has(id));
+    const requirementSkills = ["think", "impact-analysis", "code-search"].filter((id) =>
+      runnableSet.has(id),
+    );
+    const runSkillDescription = runnableSkillIds.length
+      ? `调用当前已启用的隔离上下文 Skill（${runnableSkillIds.join(" / ")}）${capabilityParts.length ? `，完成${capabilityParts.join("、")}` : ""}。${usageHints.length ? `${usageHints.join("；")}。` : ""}`
+      : "调用隔离上下文 Skill（当前无已启用的隔离 Skill，可在「设置 → Skills 管理」开启）。";
     return [
       {
         name: "run_skill",
         label: "执行应用内 Skill",
         category: "Skills",
-        description: `调用内置隔离上下文 Skill（${runnableSkillIds.join(" / ")}），完成动手前跨仓方案论证与定范围（think）、报错与回归根因定位及交接修复（hunt）、合并前 Workspace/需求真实 Diff 验收与完成账本（check）、基于代码录入起草需求（requirement-draft）、已有需求影响面评估（impact-analysis）、跨仓源码链路检索（code-search）、跨分支冲突预警（conflict-check）、Staging 审查（staging-review）或仓库画像（repo-summary）。调用 code-search / hunt / think 时传入自包含 query；调用 check 时传入 workspace 或 requirement；调用 requirement-draft 时传入用户意图 title / requirement_content 与 repositories，该 Skill 会自动产出预填完整的创建需求/Workspace 确认卡片。`,
+        description: runSkillDescription,
         parameters: {
           type: "object",
           properties: {
@@ -361,28 +393,35 @@ export function registerAgentRoutes(
               enum: runnableSkillIds,
               description: "要执行的 Skill ID",
             },
-            title: {
-              type: "string",
-              description: "可选，需求标题或主题摘要（requirement-draft 专用）",
-            },
-            requirement_content: {
-              type: "string",
-              description: "可选，用户提供的原始需求正文或详细说明（requirement-draft 专用）",
-            },
-            requirement_key: {
-              type: "string",
-              description: "可选，用户明确指定的需求正式编号如 #35100（requirement-draft 专用）",
-            },
+            ...(runnableSet.has("requirement-draft")
+              ? {
+                  title: {
+                    type: "string",
+                    description: "可选，需求标题或主题摘要（requirement-draft 专用）",
+                  },
+                  requirement_content: {
+                    type: "string",
+                    description: "可选，用户提供的原始需求正文或详细说明（requirement-draft 专用）",
+                  },
+                  requirement_key: {
+                    type: "string",
+                    description:
+                      "可选，用户明确指定的需求正式编号如 #35100（requirement-draft 专用）",
+                  },
+                }
+              : {}),
             query: {
               type: "string",
-              description:
-                "自包含的问题描述（code-search / hunt / think 专用，需无模糊指代词；check 可用于补充额外验收重点）",
+              description: querySkills.length
+                ? `自包含的问题描述（${querySkills.join(" / ")} 专用，需无模糊指代词）`
+                : "可选，自包含的问题描述",
             },
             repositories: {
               type: "array",
               items: { type: "string" },
-              description:
-                "可选，仅当用户本轮明确限定特定仓库时传入的仓库别名数组（code-search / hunt / think / impact-analysis / requirement-draft 专用，禁止继承上一轮无关仓库）",
+              description: repoSkills.length
+                ? `可选，仅当用户本轮明确限定特定仓库时传入的仓库别名数组（${repoSkills.join(" / ")} 专用，禁止继承上一轮无关仓库）`
+                : "可选，仓库别名数组（禁止继承上一轮无关仓库）",
             },
             ref: {
               type: "string",
@@ -394,13 +433,15 @@ export function registerAgentRoutes(
             },
             workspace: {
               type: "string",
-              description:
-                "可选，目标 Workspace ID 或 slug（check / hunt / think / code-search 支持）",
+              description: workspaceSkills.length
+                ? `可选，目标 Workspace ID 或 slug（${workspaceSkills.join(" / ")} 支持）`
+                : "可选，目标 Workspace ID 或 slug",
             },
             requirement: {
               type: "string",
-              description:
-                "可选，目标需求编号或 ID（check / hunt / think / impact-analysis / code-search 支持自动穿透关联 Workspace）",
+              description: requirementSkills.length
+                ? `可选，目标需求编号或 ID（${requirementSkills.join(" / ")} 支持自动穿透关联 Workspace）`
+                : "可选，目标需求编号或 ID",
             },
             repository: { type: "string", description: "目标仓库别名或仓库 ID（仓库类 Skill）" },
           },
@@ -408,7 +449,6 @@ export function registerAgentRoutes(
         },
         execute: async (args) => {
           const skillId = String(args.skill_id || "").trim();
-          rememberSkill(options.sessionId, skillId);
           const { promise } = startSkillChatJob({
             skillId,
             sessionId: options.sessionId,
@@ -434,6 +474,7 @@ export function registerAgentRoutes(
               options.emitProposal(proposal);
             },
           });
+          rememberSkill(options.sessionId, skillId);
           const outcome = await promise;
           return {
             summary: `已完成 Skill /${skillId}`,
@@ -466,6 +507,11 @@ export function registerAgentRoutes(
           const skillId = String(args.skill_id || "").trim();
           const doc = getSkillDocument(skillId, home);
           if (!doc) throw new Error(`未找到 Skill：${skillId}`);
+          if (isSkillDisabled(skillId, home)) {
+            throw new Error(
+              `Skill「/${skillId}」已在设置中停用，可在「设置 → Skills 管理」重新启用。`,
+            );
+          }
           rememberSkill(options.sessionId, skillId);
           return {
             summary: `已加载 Skill /${skillId}（${doc.manifest.name}）`,
@@ -494,12 +540,13 @@ export function registerAgentRoutes(
     const limitInfo = chatRoute.contextLimitOverride
       ? { limit: chatRoute.contextLimitOverride, source: "known_model" as const }
       : baseLimitInfo;
+    const skillSummaries = listActiveSkillSummaries(home);
     const parts = buildChatAgentSystemPromptParts({
       today: todayDateString(),
       localRoot: state.root,
       mentionsContext: "",
+      enabledSkillIds: skillSummaries.map((item) => item.id),
     });
-    const skillSummaries = listActiveSkillSummaries(home);
     const skillIndexText = buildSkillIndexPrompt(skillSummaries);
     const activeSkills = sessionId
       ? (sessionActiveSkills.get(sessionId) ?? new Set<string>())
@@ -1584,6 +1631,7 @@ export function registerAgentRoutes(
       today: todayDateString(),
       localRoot: state.root,
       mentionsContext: formatMentionsContext(mentions),
+      enabledSkillIds: skillSummaries.map((item) => item.id),
     });
     const baseSystemWithoutMemory = [
       systemParts.systemBase,

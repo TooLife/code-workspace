@@ -10,7 +10,7 @@ import type { ClientState } from "../../state.ts";
 /**
  * Discovers enabled local MCP servers and returns strictly read-only AgentTools.
  * SQL tools are protected by lexical write-statement guards so isolated read-only Skills
- * (such as `/hunt`, `/think`, and declarative skills) can safely query schemas & real rows
+ * (such as `/think` and declarative skills) can safely query schemas & real rows
  * without ever executing INSERT/UPDATE/DELETE/ALTER/DROP.
  */
 export async function buildReadonlyMcpTools(options: {

@@ -1992,9 +1992,10 @@ test("带入 @workspace 到对话页展示实体快捷提示条，一键触发 S
   );
 
   const bar = await screen.findByRole("region", { name: "快捷建议操作" });
+  expect(within(bar).queryByRole("button", { name: /交付前代码验收/ })).toBeNull();
   expect(within(bar).getByRole("button", { name: /检查代码改动与风险/ })).toBeTruthy();
   expect(within(bar).getByRole("button", { name: /回顾 Agent 会话/ })).toBeTruthy();
-  expect(within(bar).getByRole("button", { name: /检索相关代码链路/ })).toBeTruthy();
+  expect(await within(bar).findByRole("button", { name: /检索相关代码链路/ })).toBeTruthy();
   expect(within(bar).getByRole("button", { name: /打开本地开发工具/ })).toBeTruthy();
 
   fireEvent.click(within(bar).getByRole("button", { name: /检查代码改动与风险/ }));

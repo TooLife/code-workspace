@@ -19,7 +19,7 @@ import type { AiSettings } from "./llm-client.ts";
 /**
  * 本机客户端分层调度的 4 类 Agent 模型角色：
  * - `"chat"`：主交互式对话 Agent（`runChatAgentTurn`）
- * - `"coordinator"`：重型隔离 Skill 主协调器（如 `code-search`、`impact-analysis`、`conflict-check`、`staging-review`）
+ * - `"coordinator"`：重型隔离 Skill 主协调器（如 `code-search`、`staging-review`、`repo-summary`、`impact-analysis`）
  * - `"worker"`：并发单仓 Sub-Agent、反思评审（Critic）及结构化信息抽取任务
  * - `"compact"`：长会话自动/手动历史摘要压缩（`compaction.ts`）与其他轻量辅助任务
  */

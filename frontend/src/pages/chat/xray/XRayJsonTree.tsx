@@ -161,7 +161,7 @@ export const JSON_KEY_COMMENTS: Record<string, string> = {
 
   // StateGraph & Checkpointer
   graphId:
-    "StateGraph 工作流标识（如 code-search-workflow / conflict-check-workflow / task-plan-dag）",
+    "StateGraph 工作流标识（如 code-search-workflow / impact-analysis-workflow / task-plan-dag）",
   threadId: "工作流持久化的线程标识（对应 LangGraph thread_id，用于断点恢复）",
   checkpointId: "当前落盘检查点唯一快照 ID",
   parentCheckpointId: "前驱检查点 ID（构成可回溯的 Time-Travel 快照链）",

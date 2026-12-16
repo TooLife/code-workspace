@@ -1,11 +1,8 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { ChatActionProposal, ChatAgentStep } from "../runtime/index.ts";
-import { readState } from "../state.ts";
-import { checkSkillHandler } from "./builtin/check/skill.ts";
+import { emptyState, readState, resolveDisabledSkills } from "../state.ts";
 import { codeSearchSkillHandler } from "./builtin/code-search/skill.ts";
-import { conflictCheckSkillHandler } from "./builtin/conflict-check/skill.ts";
-import { huntSkillHandler } from "./builtin/hunt/skill.ts";
 import { impactAnalysisSkillHandler } from "./builtin/impact-analysis/skill.ts";
 import { repoSummarySkillHandler } from "./builtin/repo-summary/skill.ts";
 import { requirementDraftSkillHandler } from "./builtin/requirement-draft/skill.ts";
@@ -26,13 +23,10 @@ import type {
 } from "./types.ts";
 
 const BUILTIN_HANDLERS = new Map<string, RegisteredSkillHandler>([
-  [checkSkillHandler.id, checkSkillHandler],
   [stagingReviewSkillHandler.id, stagingReviewSkillHandler],
   [codeSearchSkillHandler.id, codeSearchSkillHandler],
-  [huntSkillHandler.id, huntSkillHandler],
   [repoSummarySkillHandler.id, repoSummarySkillHandler],
   [impactAnalysisSkillHandler.id, impactAnalysisSkillHandler],
-  [conflictCheckSkillHandler.id, conflictCheckSkillHandler],
   [requirementDraftSkillHandler.id, requirementDraftSkillHandler],
   [thinkSkillHandler.id, thinkSkillHandler],
 ]);
@@ -70,21 +64,20 @@ export function isSkillRunnableIsolated(doc: LoadedSkillDocument): boolean {
 }
 
 export function isSkillDisabled(id: string, home?: string): boolean {
-  if (!home) return false;
-  const disabled = readState(home).disabledSkills ?? [];
-  return disabled.includes(id);
+  const state = home ? readState(home) : emptyState();
+  return resolveDisabledSkills(state).includes(id);
 }
 
 /**
  * Single source of truth for skills currently executable by this client process:
  * - all `inline` skills (prompt-only, no code handler needed)
  * - `isolated` skills that have a registered builtin handler OR valid declarative tool config
- * - excludes skills explicitly disabled by the user in Settings
+ * - excludes skills disabled by default or explicitly disabled by the user in Settings
  * Prevents split-brain between disk SKILL.md discovery and in-memory `run_skill` execution.
  */
 export function listActiveSkillSummaries(home?: string): SkillPublicSummary[] {
   const registry = loadSkillRegistry(home ? userSkillsDirectory(home) : undefined);
-  const disabledSet = new Set(home ? (readState(home).disabledSkills ?? []) : []);
+  const disabledSet = new Set(resolveDisabledSkills(home ? readState(home) : emptyState()));
   return [...registry.values()]
     .filter(
       (doc) =>
@@ -158,6 +151,11 @@ export function startSkillChatJob(options: {
 } {
   const doc = getSkillDocument(options.skillId, options.invocation.home);
   if (!doc) throw new Error(`未知 Skill：${options.skillId}`);
+  if (isSkillDisabled(doc.manifest.id, options.invocation.home)) {
+    throw new Error(
+      `Skill「/${doc.manifest.id}」已在设置中停用，可在「设置 → Skills 管理」重新启用。`,
+    );
+  }
   const builtinHandler = getSkillHandler(options.skillId);
   const handler =
     builtinHandler ||

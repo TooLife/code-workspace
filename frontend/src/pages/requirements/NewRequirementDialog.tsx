@@ -1,6 +1,7 @@
 import { AlertTriangle, FolderGit2, FolderKanban, Sparkles } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { useAgentSkills } from "../../api/chat.ts";
 import { useRepositoryGroups, useRequirementCollisions } from "../../api/hooks.ts";
 import type { Repository, RepositoryGroup } from "../../api/types.ts";
 import { ModalPortal } from "../../components/Ui.tsx";
@@ -32,6 +33,13 @@ export function NewRequirementDialog({
   onCreate: (body: NewRequirementSubmission) => void;
 }) {
   const navigate = useNavigate();
+  const skillsQuery = useAgentSkills();
+  const activeSkillIds = useMemo(
+    () => new Set((skillsQuery.data?.items ?? []).map((item) => item.id)),
+    [skillsQuery.data],
+  );
+  const canRunImpactAnalysis = activeSkillIds.has("impact-analysis");
+  const canDraftRequirement = activeSkillIds.has("requirement-draft");
   const groupsQuery = useRepositoryGroups();
   const groups: RepositoryGroup[] = groupsQuery.data?.items ?? [];
   const [key, setKey] = useState("");
@@ -130,7 +138,8 @@ export function NewRequirementDialog({
               repositoryIds: selectedRepoIds,
               workspaceKind,
               branchName: branchName.trim(),
-              autoPredevAnalysis: selectedRepoIds.length > 0 && autoPredevAnalysis,
+              autoPredevAnalysis:
+                canRunImpactAnalysis && selectedRepoIds.length > 0 && autoPredevAnalysis,
             });
           }}
         >
@@ -335,18 +344,20 @@ export function NewRequirementDialog({
                       </p>
                     ) : null}
 
-                    <label className="req-predev-auto-check">
-                      <input
-                        type="checkbox"
-                        checked={autoPredevAnalysis}
-                        disabled={pending}
-                        onChange={(event) => setAutoPredevAnalysis(event.target.checked)}
-                      />
-                      <Sparkles size={13} />
-                      <span>
-                        创建后自动后台运行前置研发分析（锚定多仓代码定位、漏仓检漏、歧义清单与验收草案）
-                      </span>
-                    </label>
+                    {canRunImpactAnalysis ? (
+                      <label className="req-predev-auto-check">
+                        <input
+                          type="checkbox"
+                          checked={autoPredevAnalysis}
+                          disabled={pending}
+                          onChange={(event) => setAutoPredevAnalysis(event.target.checked)}
+                        />
+                        <Sparkles size={13} />
+                        <span>
+                          创建后自动后台运行前置研发分析（锚定多仓代码定位、漏仓检漏、歧义清单与验收草案）
+                        </span>
+                      </label>
+                    ) : null}
                   </div>
                 ) : null}
               </section>
@@ -359,16 +370,20 @@ export function NewRequirementDialog({
             ) : null}
           </div>
           <div className="dialog-actions req-form-footer req-form-footer-split">
-            <button
-              type="button"
-              className="req-draft-ai-btn"
-              disabled={pending || (!title.trim() && selectedRepoIds.length === 0)}
-              title="带着当前输入的标题、内容与已选仓库进入对话，让 AI 先查真实源码生成背景、目标、现状/预计方案、改动文件与验收标准"
-              onClick={handoffToCodeDraft}
-            >
-              <Sparkles size={13} />
-              <span>AI 查代码起草完整需求</span>
-            </button>
+            {canDraftRequirement ? (
+              <button
+                type="button"
+                className="req-draft-ai-btn"
+                disabled={pending || (!title.trim() && selectedRepoIds.length === 0)}
+                title="带着当前输入的标题、内容与已选仓库进入对话，让 AI 先查真实源码生成背景、目标、现状/预计方案、改动文件与验收标准"
+                onClick={handoffToCodeDraft}
+              >
+                <Sparkles size={13} />
+                <span>AI 查代码起草完整需求</span>
+              </button>
+            ) : (
+              <span aria-hidden="true" />
+            )}
             <div className="req-form-footer-right">
               <button type="button" disabled={pending} onClick={onClose}>
                 取消

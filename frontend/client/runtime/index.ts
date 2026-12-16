@@ -197,14 +197,6 @@ export {
 export { openTrace, type TraceDraft, type TraceStep } from "./ai/trace.ts";
 export { runGit, tryGit } from "./git/commands.ts";
 export { gitExecution } from "./git/context.ts";
-export {
-  analyzeRepositoryConflicts,
-  type BranchDiffStat,
-  type ConflictBranchInput,
-  type FileOverlapEntry,
-  type PairConflictCheck,
-  type RepoConflictReport,
-} from "./reviews/conflict-check.ts";
 export { auditLocalVersion, reviewCloneDirectory, type ReviewInput } from "./reviews/audit.ts";
 export {
   loadCommitDetails,
@@ -316,16 +308,6 @@ export type { SessionScope } from "./agent-sessions/types.ts";
 export { createWorkspace, type WorkspaceInput, type WorkspaceResult } from "./workspaces/create.ts";
 export { editLocalWorkspace } from "./workspaces/edit.ts";
 export { removeLocalWorkspace } from "./workspaces/delete.ts";
-export {
-  classifyFileRiskTags,
-  inspectWorkspaceDelivery,
-  readWorkspaceFileDiff,
-  type CheckChangedFile,
-  type CheckFileRiskTag,
-  type CheckRepoInspection,
-  type CheckRepoTarget,
-  type WorkspaceDeliveryInspection,
-} from "./reviews/workspace-check.ts";
 export {
   buildWorkspaceHandoffBrief,
   HANDOFF_BRIEF_FILENAME,

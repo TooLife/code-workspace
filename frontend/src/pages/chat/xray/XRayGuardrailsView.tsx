@@ -431,9 +431,8 @@ export function XRayGuardrailsView({
           {checkpoints.length === 0 ? (
             <p className="xray-meta-inline">
               本轮未触发 StateGraph 工作流检查点（主对话 <code>chat-agent-loop</code> 审批中断、
-              <code>/code-search</code>、<code>/impact-analysis</code>、<code>/conflict-check</code>{" "}
-              或多步 <code>task_plan</code> 后可查看每步 Node 转移、条件边与磁盘 Checkpointer
-              快照）。
+              <code>/code-search</code>、<code>/impact-analysis</code> 或多步 <code>task_plan</code>{" "}
+              后可查看每步 Node 转移、条件边与磁盘 Checkpointer 快照）。
             </p>
           ) : (
             <div className="xray-table-wrap">

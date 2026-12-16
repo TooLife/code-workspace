@@ -48,6 +48,7 @@ export function buildChatAgentSystemPromptParts(options: {
   today: string;
   localRoot: string;
   mentionsContext: string;
+  enabledSkillIds?: Iterable<string>;
 }): ChatSystemPromptParts {
   const systemBase = [
     "你是 Code Workspace 的 AI Agent 研发协作助手，负责通过自然语言理解用户意图并协同管理需求、Workspace、版本排期与代码仓库。",
@@ -66,15 +67,54 @@ export function buildChatAgentSystemPromptParts(options: {
     '   - 多步复合写操作（用户一句内要求串联 2 个及以上写操作，如「创建需求并生成本地 Workspace」「创建需求并排期」「登记仓库再建需求与 Workspace」等）：必须一次性调用 propose_task_plan 编排为有序「任务执行计划」卡片，后续步骤通过 "$task:t1" 引用前置新建实体，由用户核对后一键顺序执行。',
     "4. 若用户的写操作指令缺少关键必填项（例如登记仓库缺少远程地址，或排期缺少目标日期），请简明列出缺少项向用户追问，不要编造占位地址或日期。",
     "5. 严禁在回复正文中承诺未编排到确认卡片/任务计划里的「确认后我会自动继续生成/挂载」等行为。凡用户明确要求的后续步骤，应直接纳入 propose_task_plan；本地 Workspace 创建已内置仓库挂载，不要宣称需要额外手工挂载。",
-    "6. Skill 路由与防重复建卡准则：当用户要求「录入需求 / 新建需求 / 起草需求」且指定了关联仓库（如 @仓库 或点名仓库别名）或要求结合代码梳理背景/目标/内容/现状与实现方案/改动文件/验收标准时，**必须优先调用 `run_skill(skill_id='requirement-draft', title=..., requirement_content=..., repositories=[...])`** 先查真实源码并生成代码校验版完整需求与预填确认卡片（若 `proposals_count > 0`，严禁再重复调用 `propose_create_requirement` 或 `propose_task_plan`）；仅当用户明确要求跳过代码检索直接快速登记编号标题、或未指定仓库且无调研诉求时才直接走 `propose_create_requirement`。其余工程场景精准路由：动手/立项前的跨仓方案设计、值不值得做、多方案权衡与定范围调用 `think`（纯只读不发写卡）；报错、崩溃、回归定位根因并需交接 Coding Agent 修复调用 `hunt`；合并或提测前对 Workspace / 关联需求的真实 Git Diff 与验收项做交付验收并输出完成账本调用 `check`；查源码实现与跨模块调用链调用 `code-search`（支持 `@workspace` / `@requirement` 穿透）；已有需求做排期前影响面评估调用 `impact-analysis`；版本跨分支冲突预警调用 `conflict-check`；Staging 审查调用 `staging-review`；仓库画像调用 `repo-summary`。切换新话题时禁止把上一轮无关仓库填入 `repositories`。",
   ];
+  const enabledSkills = new Set(options.enabledSkillIds ?? []);
+  const routingClauses: string[] = [];
+  if (enabledSkills.has("requirement-draft")) {
+    routingClauses.push(
+      "当用户要求「录入需求 / 新建需求 / 起草需求」且指定了关联仓库（如 @仓库 或点名仓库别名）或要求结合代码梳理背景/目标/内容/现状与实现方案/改动文件/验收标准时，**必须优先调用 `run_skill(skill_id='requirement-draft', title=..., requirement_content=..., repositories=[...])`** 先查真实源码并生成代码校验版完整需求与预填确认卡片；仅当用户明确要求跳过代码检索直接快速登记编号标题、或未指定仓库且无调研诉求时才直接走 `propose_create_requirement`。",
+    );
+  }
+  const otherRoutes: string[] = [];
+  if (enabledSkills.has("think")) {
+    otherRoutes.push(
+      "动手/立项前的跨仓方案设计、值不值得做、多方案权衡与定范围调用 `think`（纯只读不发写卡）",
+    );
+  }
+  if (enabledSkills.has("code-search")) {
+    otherRoutes.push(
+      "查源码实现与跨模块调用链调用 `code-search`（支持 `@workspace` / `@requirement` 穿透）",
+    );
+  }
+  if (enabledSkills.has("impact-analysis")) {
+    otherRoutes.push("已有需求做排期前影响面评估调用 `impact-analysis`");
+  }
+  if (enabledSkills.has("staging-review")) {
+    otherRoutes.push("Staging 审查调用 `staging-review`");
+  }
+  if (enabledSkills.has("repo-summary")) {
+    otherRoutes.push("仓库画像调用 `repo-summary`");
+  }
+  if (otherRoutes.length > 0) {
+    routingClauses.push(
+      `${enabledSkills.has("requirement-draft") ? "其余工程场景精准路由：" : "工程场景精准路由："}${otherRoutes.join("；")}。`,
+    );
+  }
+  if (enabledSkills.size > 0) {
+    routingClauses.push(
+      "若 `run_skill` 返回 `proposals_count > 0`，严禁再重复调用 `propose_create_requirement` 或 `propose_task_plan`；切换新话题时禁止把上一轮无关仓库填入 `repositories`。",
+    );
+  }
+  if (routingClauses.length > 0) {
+    ruleLines.push(`6. Skill 路由与防重复建卡准则：${routingClauses.join("")}`);
+  }
   const mentions = options.mentionsContext
     ? `本轮用户通过 @ 引用的上下文实体：\n${options.mentionsContext}`
     : "";
   return {
     systemBase,
     rules: ruleLines.join("\n"),
-    ruleCount: 6,
+    ruleCount: routingClauses.length > 0 ? 6 : 5,
     mentions,
   };
 }
@@ -83,6 +123,7 @@ export function buildChatAgentSystemPrompt(options: {
   today: string;
   localRoot: string;
   mentionsContext: string;
+  enabledSkillIds?: Iterable<string>;
 }): string {
   const parts = buildChatAgentSystemPromptParts(options);
   return [parts.systemBase, parts.rules, parts.mentions ? `\n${parts.mentions}` : ""]

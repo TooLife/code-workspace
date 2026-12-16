@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Link } from "react-router-dom";
 import remarkGfm from "remark-gfm";
+import { useAgentSkills } from "../../api/chat.ts";
 import { ApiClientError } from "../../api/client.ts";
 import {
   useClearRequirementPredevAnalysis,
@@ -72,10 +73,18 @@ export function RequirementPredevPanel({
   readOnly: boolean;
 }) {
   const queryClient = useQueryClient();
+  const skillsQuery = useAgentSkills();
+  const canRunImpactAnalysis = useMemo(
+    () => (skillsQuery.data?.items ?? []).some((item) => item.id === "impact-analysis"),
+    [skillsQuery.data],
+  );
   const trigger = useTriggerRequirementPredevAnalysis();
   const clear = useClearRequirementPredevAnalysis();
   const updateReq = useUpdateRequirement();
-  const jobQuery = useRequirementPredevJob(requirement.id, !readOnly && !requirement.cancelled_at);
+  const jobQuery = useRequirementPredevJob(
+    requirement.id,
+    !readOnly && !requirement.cancelled_at && canRunImpactAnalysis,
+  );
   const collisionsQuery = useRequirementCollisions({
     requirementId: requirement.id,
     enabled: !requirement.cancelled_at && mountedRepoAliases.length > 0,
@@ -188,6 +197,10 @@ export function RequirementPredevPanel({
         ? job.error
         : "";
 
+  if (!canRunImpactAnalysis && !hasSavedAnalysis && !isJobRunning && collisionItems.length === 0) {
+    return null;
+  }
+
   return (
     <section className="vd-panel rd-predev-panel" aria-label="研发前置分析与碰撞预警">
       <div className="vd-panel-head rd-predev-panel-head">
@@ -207,46 +220,50 @@ export function RequirementPredevPanel({
         </div>
         {!readOnly && !requirement.cancelled_at ? (
           <div className="rd-predev-actions">
-            <button
-              type="button"
-              className="primary rd-predev-run-btn"
-              disabled={trigger.isPending || isJobRunning}
-              onClick={() => void handleRunAnalysis()}
-            >
-              {trigger.isPending || isJobRunning ? (
-                <Loader2 size={13} className="chat-step-spin" />
-              ) : hasSavedAnalysis ? (
-                <RefreshCw size={13} />
-              ) : (
-                <Sparkles size={13} />
-              )}
-              <span>
-                {trigger.isPending || isJobRunning
-                  ? "后台分析中…"
-                  : hasSavedAnalysis
-                    ? "重新分析"
-                    : mountedRepoAliases.length
-                      ? `运行前置分析（锚定 ${mountedRepoAliases.length} 仓）`
-                      : "运行前置分析"}
-              </span>
-            </button>
-            <Link
-              className="rd-predev-chat-link"
-              to="/chat"
-              state={buildChatHandoffState({
-                prefillSkillId: "impact-analysis",
-                prefillMentions: [
-                  {
-                    type: "requirement",
-                    id: requirement.id,
-                    label: `${requirement.key} ${requirement.title}`,
-                  },
-                ],
-              })}
-            >
-              <Sparkles size={12} />
-              <span>去对话深挖</span>
-            </Link>
+            {canRunImpactAnalysis ? (
+              <>
+                <button
+                  type="button"
+                  className="primary rd-predev-run-btn"
+                  disabled={trigger.isPending || isJobRunning}
+                  onClick={() => void handleRunAnalysis()}
+                >
+                  {trigger.isPending || isJobRunning ? (
+                    <Loader2 size={13} className="chat-step-spin" />
+                  ) : hasSavedAnalysis ? (
+                    <RefreshCw size={13} />
+                  ) : (
+                    <Sparkles size={13} />
+                  )}
+                  <span>
+                    {trigger.isPending || isJobRunning
+                      ? "后台分析中…"
+                      : hasSavedAnalysis
+                        ? "重新分析"
+                        : mountedRepoAliases.length
+                          ? `运行前置分析（锚定 ${mountedRepoAliases.length} 仓）`
+                          : "运行前置分析"}
+                  </span>
+                </button>
+                <Link
+                  className="rd-predev-chat-link"
+                  to="/chat"
+                  state={buildChatHandoffState({
+                    prefillSkillId: "impact-analysis",
+                    prefillMentions: [
+                      {
+                        type: "requirement",
+                        id: requirement.id,
+                        label: `${requirement.key} ${requirement.title}`,
+                      },
+                    ],
+                  })}
+                >
+                  <Sparkles size={12} />
+                  <span>去对话深挖</span>
+                </Link>
+              </>
+            ) : null}
             {hasSavedAnalysis ? (
               <button
                 type="button"
@@ -550,12 +567,19 @@ export function RequirementPredevPanel({
           ) : null}
         </div>
       ) : !isJobRunning ? (
-        <p className="vd-empty-copy">
-          尚未沉淀前置研发分析。点击右上角「运行前置分析」或在对话中执行{" "}
-          <code>/impact-analysis</code>
-          ，即可基于本机仓库源码自动产出代码坐标、漏仓检漏、需求歧义清单与验收项草案，并在打开
-          IDE/CLI 时自动写入 <code>.cwm-handoff.md</code>。
-        </p>
+        canRunImpactAnalysis ? (
+          <p className="vd-empty-copy">
+            尚未沉淀前置研发分析。点击右上角「运行前置分析」或在对话中执行{" "}
+            <code>/impact-analysis</code>
+            ，即可基于本机仓库源码自动产出代码坐标、漏仓检漏、需求歧义清单与验收项草案，并在打开
+            IDE/CLI 时自动写入 <code>.cwm-handoff.md</code>。
+          </p>
+        ) : (
+          <p className="vd-empty-copy">
+            内置 Skill <code>/impact-analysis</code> 已停用，如需运行前置研发分析请前往{" "}
+            <Link to="/settings#settings-skills">设置 → Skills 管理</Link> 重新启用。
+          </p>
+        )
       ) : null}
     </section>
   );
