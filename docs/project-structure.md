@@ -39,7 +39,8 @@ frontend/
     server.ts                      页面托管、/local、/api 反代装配
     proxy.ts                       /api 反向代理到后端 FastAPI
     local-routes.ts                目录选择、Git、工具启动、Agent 会话、本机审查接口
-    agent-routes.ts                AI 对话 SSE、/skill 直调与确认动作执行接口
+    agent-routes.ts                AI 对话 SSE、/stream 重连、/cancel 取消、/skill 直调与确认动作执行接口
+    agent-turn-runner.ts           本机进程内对话回合管理器（执行与 SSE 解耦、快照重连、显式取消与并发占位）
     agent-tools.ts                 Agent 查询/提议工具定义
     state.ts                       本机路径、挂载记录与 AI 密钥状态文件
     skills/                        应用内 Skills 包（声明式 SKILL.md + 确定性 TS 护栏）

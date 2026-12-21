@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import type { AgentTurnManager } from "./agent-turn-runner.ts";
 import {
   clearAgentXRayRuns,
   FileCheckpointer,
@@ -24,17 +25,32 @@ function sendSse(
   raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirectory()) {
+export function registerAgentRunRoutes(
+  app: FastifyInstance,
+  home = stateDirectory(),
+  turnManager?: AgentTurnManager,
+) {
   app.get("/local/agent/active-sessions", async () => {
     const bySession = new Map<
       string,
       {
         sessionId: string;
+        runId?: string;
         kind: "chat" | "skill";
         skillId?: string;
         startedAt: string;
       }
     >();
+
+    for (const turn of turnManager?.listActive() ?? []) {
+      bySession.set(turn.sessionId, {
+        sessionId: turn.sessionId,
+        runId: turn.runId,
+        kind: turn.kind,
+        ...(turn.skillId ? { skillId: turn.skillId } : {}),
+        startedAt: turn.startedAt,
+      });
+    }
 
     for (const run of listActiveAgentRuns(home)) {
       if (!run.sessionId || run.sessionId.startsWith("predev:")) continue;
@@ -42,6 +58,7 @@ export function registerAgentRunRoutes(app: FastifyInstance, home = stateDirecto
       if (!bySession.has(run.sessionId)) {
         bySession.set(run.sessionId, {
           sessionId: run.sessionId,
+          runId: run.runId,
           kind: run.kind,
           ...(run.skillId ? { skillId: run.skillId } : {}),
           startedAt: run.startedAt,

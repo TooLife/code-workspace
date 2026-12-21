@@ -129,9 +129,8 @@ function storeSkillJob(record: SkillJobRecord, home?: string) {
 
 /**
  * Executes a registered builtin OR declarative isolated Skill from Chat.
- * When `doc.manifest.longRunning` is true, execution detaches from the HTTP SSE abort signal
- * into a tracked background Job so switching pages or refreshing does not lose work, while
- * still streaming live step/proposal events to any active listener.
+ * HTTP SSE disconnect isolation is owned by `AgentTurnManager`, so `options.signal` represents
+ * explicit cancellation only (callers that omit it run detached until completion).
  */
 export function startSkillChatJob(options: {
   skillId: string;
@@ -206,7 +205,7 @@ export function startSkillChatJob(options: {
     options.onProposal?.(proposal);
   };
 
-  const effectiveSignal = doc.manifest.longRunning ? undefined : options.signal;
+  const effectiveSignal = options.signal;
 
   const promise = (async () => {
     job.state = "running";

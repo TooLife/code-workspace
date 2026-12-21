@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { clearSessionRunning } from "../lib/chat-draft-store.ts";
 import { ApiClientError, apiFetch, readSseStream } from "./client.ts";
 import type { Page } from "./types.ts";
 
@@ -223,6 +224,7 @@ export function useCompactChatSession() {
 
 export type ActiveChatSession = {
   sessionId: string;
+  runId?: string;
   kind: "chat" | "skill";
   skillId?: string;
   startedAt: string;
@@ -234,18 +236,27 @@ export function useActiveChatSessions(hasLocalRunning = false) {
     queryFn: async (): Promise<{ items: ActiveChatSession[] }> => {
       const data = await apiFetch<{ items?: unknown }>("/local/agent/active-sessions");
       const raw = Array.isArray(data?.items) ? data.items : [];
-      const items: ActiveChatSession[] = raw.filter(
-        (item): item is ActiveChatSession =>
-          Boolean(item) &&
-          typeof item === "object" &&
-          typeof (item as ActiveChatSession).sessionId === "string" &&
-          (item as ActiveChatSession).sessionId.trim().length > 0 &&
-          ((item as ActiveChatSession).kind === "chat" ||
-            (item as ActiveChatSession).kind === "skill"),
-      );
+      const items: ActiveChatSession[] = raw
+        .filter(
+          (item): item is ActiveChatSession =>
+            Boolean(item) &&
+            typeof item === "object" &&
+            typeof (item as ActiveChatSession).sessionId === "string" &&
+            (item as ActiveChatSession).sessionId.trim().length > 0 &&
+            ((item as ActiveChatSession).kind === "chat" ||
+              (item as ActiveChatSession).kind === "skill"),
+        )
+        .map((item) => ({
+          sessionId: item.sessionId,
+          ...(typeof item.runId === "string" && item.runId.trim() ? { runId: item.runId } : {}),
+          kind: item.kind,
+          ...(typeof item.skillId === "string" && item.skillId ? { skillId: item.skillId } : {}),
+          startedAt: item.startedAt,
+        }));
       return { items };
     },
     staleTime: 2_000,
+    refetchOnMount: "always",
     refetchInterval: (query) => {
       const remoteActive = (query.state.data?.items?.length ?? 0) > 0;
       return hasLocalRunning || remoteActive ? 3_000 : 12_000;
@@ -327,10 +338,14 @@ export function useRenameChatSession() {
 export function useDeleteChatSession() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<void>("/api/chats/" + encodeURIComponent(id), { method: "DELETE" }),
+    mutationFn: async (id: string) => {
+      await cancelAgentTurn(id).catch(() => undefined);
+      await apiFetch<void>("/api/chats/" + encodeURIComponent(id), { method: "DELETE" });
+    },
     onSuccess: (_data, id) => {
+      clearSessionRunning(id);
       void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.invalidateQueries({ queryKey: ["agent-active-sessions"] });
       void client.removeQueries({ queryKey: ["chat-session", id] });
     },
   });
@@ -407,9 +422,37 @@ export function useCancelActionCard() {
   });
 }
 
+export type TurnStreamProposal = {
+  intent: ChatActionCard["intent"];
+  title: string;
+  payload: Record<string, unknown>;
+  preview: Record<string, unknown>;
+};
+
+export type TurnStreamSnapshot = {
+  sessionId: string;
+  runId: string;
+  kind: "chat" | "skill";
+  skillId?: string;
+  startedAt: string;
+  isResume: boolean;
+  userMessageId?: string;
+  userContent: string;
+  userMentions: ChatMention[];
+  title?: string;
+  assistantContent: string;
+  steps: ChatStep[];
+  pendingProposals: TurnStreamProposal[];
+  usage?: ChatTurnUsage | null;
+  skillJob?: { jobId: string; skillId: string; longRunning: boolean } | null;
+  error: string;
+  seq: number;
+};
+
 export type StreamTurnHandlers = {
+  onSnapshot?: (snapshot: TurnStreamSnapshot) => void;
   onTitleUpdated?: (title: string) => void;
-  onXRayRun?: (runId: string) => void;
+  onXRayRun?: (runId: string, userMessageId?: string) => void;
   onStepStart?: (step: ChatStep) => void;
   onStepUpdate?: (step: ChatStep) => void;
   onStepDone?: (step: ChatStep) => void;
@@ -456,10 +499,19 @@ async function consumeAgentTurnSse(
   if (!response.body) throw new ApiClientError("未收到流式响应体", 500);
 
   await readSseStream(response.body, (eventName, parsed) => {
-    if (eventName === "title_updated" && typeof parsed.title === "string") {
+    if (
+      eventName === "snapshot" &&
+      typeof parsed.sessionId === "string" &&
+      typeof parsed.runId === "string"
+    ) {
+      handlers.onSnapshot?.(parsed as unknown as TurnStreamSnapshot);
+    } else if (eventName === "title_updated" && typeof parsed.title === "string") {
       handlers.onTitleUpdated?.(parsed.title);
     } else if (eventName === "xray_run" && typeof parsed.runId === "string") {
-      handlers.onXRayRun?.(parsed.runId);
+      handlers.onXRayRun?.(
+        parsed.runId,
+        typeof parsed.userMessageId === "string" ? parsed.userMessageId : undefined,
+      );
     } else if (eventName === "step_start" && parsed.step) {
       handlers.onStepStart?.(parsed.step as ChatStep);
     } else if (eventName === "step_update" && parsed.step) {
@@ -555,4 +607,57 @@ export async function streamResumeAgentTurn(
     },
   );
   await consumeAgentTurnSse(response, handlers, "恢复断点继续执行失败");
+}
+
+export async function attachAgentTurnStream(
+  sessionId: string,
+  handlers: StreamTurnHandlers,
+  signal?: AbortSignal,
+): Promise<"attached" | "not_active" | "unsupported"> {
+  const response = await fetch(
+    "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/stream",
+    { signal },
+  );
+  if (response.status === 404) return "not_active";
+  if (!response.ok) {
+    let payload: { message?: string; code?: string } = {};
+    try {
+      payload = (await response.json()) as { message?: string; code?: string };
+    } catch {
+      // ignore non-json
+    }
+    throw new ApiClientError(
+      payload.message || "重新连接对话流失败",
+      response.status,
+      payload.code,
+    );
+  }
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("text/event-stream")) return "unsupported";
+  await consumeAgentTurnSse(response, handlers, "重新连接对话流失败");
+  return "attached";
+}
+
+export async function startAgentTurnDetached(
+  sessionId: string,
+  body: { content: string; mentions: ChatMention[]; skill?: { id: string } | null },
+): Promise<void> {
+  const response = await fetch(
+    "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/turns",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  await response.body?.cancel().catch(() => undefined);
+}
+
+export async function cancelAgentTurn(
+  sessionId: string,
+): Promise<{ cancelled: boolean; sessionId: string }> {
+  return apiFetch<{ cancelled: boolean; sessionId: string }>(
+    "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/cancel",
+    { method: "POST", body: "{}" },
+  );
 }

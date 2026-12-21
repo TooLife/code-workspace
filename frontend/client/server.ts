@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerAgentRoutes } from "./agent-routes.ts";
 import { registerAgentRunRoutes } from "./agent-run-routes.ts";
+import { createAgentTurnManager } from "./agent-turn-runner.ts";
 import { registerLocalRoutes } from "./local-routes.ts";
 import { registerMcpRoutes } from "./mcp-routes.ts";
 import { registerApiProxy } from "./proxy.ts";
@@ -34,11 +35,15 @@ export async function buildClient(options?: {
     const message = error instanceof Error ? error.message : "客户端请求失败";
     reply.code(400).send({ code: "CLIENT_ERROR", message });
   });
+  const turnManager = createAgentTurnManager();
+  app.addHook("onClose", () => {
+    turnManager.cancelAll();
+  });
   registerLocalRoutes(app, home, apiOrigin);
   registerMcpRoutes(app, home);
   registerSkillRoutes(app, home);
-  registerAgentRunRoutes(app, home);
-  registerAgentRoutes(app, home, apiOrigin);
+  registerAgentRunRoutes(app, home, turnManager);
+  registerAgentRoutes(app, home, apiOrigin, turnManager);
   registerApiProxy(app, apiOrigin);
   const staticDir = options?.staticDir || path.join(frontendRoot, "dist");
   if (fs.existsSync(staticDir)) {

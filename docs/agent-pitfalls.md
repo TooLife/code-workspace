@@ -63,8 +63,8 @@
 - **分类**：长任务与生命周期
 - **踩坑现象 / 风险**：用户触发多仓 Staging 审查或分支代码审查（耗时 60~120s），中途切换页面或刷新浏览器，SSE 断开触发 `request.raw.on("close", () => controller.abort())`，导致任务被中止、结果丢失。
 - **根因**：HTTP SSE 连接生命周期与前端路由组件强绑定，未把后台任务执行与前端事件订阅解耦。
-- **正确模式**：`longRunning: true` 的 Skill 走独立后台 Job（`startSkillChatJob` 中对 `longRunning` 剥离 HTTP `abort` 信号），SSE 仅作为事件订阅通道；结束后由 `onFinished` 直接落库或写回快照，并通过 `/local/skill-runs/:jobId`（及 `/local/staging-reviews/:jobId`）支持状态查询与恢复。
-- **护栏落地**：`[已落地][代码]` `frontend/client/skills/runner.ts`（`startSkillChatJob`）、`frontend/client/skills/skill-routes.ts`、`frontend/client/skills/builtin/staging-review/SKILL.md`（`longRunning: true`）、`frontend/client/skills/builtin/branch-review/SKILL.md`（`longRunning: true`）；`[待补][单测]` `frontend/tests/client/agent.test.ts` 模拟中途断开 SSE 后校验后台 Job 仍完成并落库。
+- **正确模式**：所有对话回合（含普通主对话、`/compact`、显式与 `run_skill` 间接调用的 Skill 以及 `/resume` 断点恢复）均由 `AgentTurnManager` 脱离 HTTP SSE 生命周期独立执行并落库，`raw.on("close")` 仅解除订阅不中止任务；`GET /local/agent/sessions/:id/stream` 先推 `snapshot` 再接续增量供切页/刷新重连，`POST /local/agent/sessions/:id/cancel` 作为唯一显式取消入口并向 `startSkillChatJob` 透传取消信号（同时保留 `/local/skill-runs/:jobId` 查询）。
+- **护栏落地**：`[已落地][代码]` `frontend/client/agent-turn-runner.ts`、`frontend/client/agent-routes.ts`、`frontend/client/agent-run-routes.ts`、`frontend/client/skills/runner.ts`、`frontend/src/api/chat.ts`、`frontend/src/pages/chat/ChatPage.tsx`；`[已落地][单测]` `frontend/tests/client/agent-turn-lifecycle.test.ts`、`frontend/tests/client/architecture-regressions.test.ts`、`frontend/tests/web/chat-turn-lifecycle.test.tsx`。
 
 #### [P-04] 多步骤前置依赖缺失直接裸抛错误，割裂对话流程
 

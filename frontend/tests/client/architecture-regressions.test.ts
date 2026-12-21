@@ -30,7 +30,7 @@ function startHttpServer(
   });
 }
 
-test("SSE 客户端主动断开时立即中止上游 LLM 请求", async () => {
+test("SSE 客户端断开不中止上游 LLM，仅显式 POST /cancel 立即中止上游请求", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-sse-abort-"));
   let upstreamAborted = false;
   let resolveUpstreamEntered!: () => void;
@@ -44,10 +44,11 @@ test("SSE 客户端主动断开时立即中止上游 LLM 请求", async () => {
 
   const llmServer = http.createServer((req, res) => {
     req.resume();
-    req.on("close", () => {
-      upstreamAborted = true;
-      resolveUpstreamClosed();
-      if (!res.writableEnded) res.end();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        upstreamAborted = true;
+        resolveUpstreamClosed();
+      }
     });
     resolveUpstreamEntered();
   });
@@ -117,10 +118,24 @@ test("SSE 客户端主动断开时立即中止上游 LLM 请求", async () => {
     await upstreamEntered;
     clientReq.destroy();
 
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(upstreamAborted, false, "SSE 断开不应中止上游 LLM 请求");
+
+    const cancelRes = await fetch(
+      `http://127.0.0.1:${appAddr.port}/local/agent/sessions/s-abort/cancel`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      },
+    );
+    assert.equal(cancelRes.status, 200);
+    assert.deepEqual(await cancelRes.json(), { cancelled: true, sessionId: "s-abort" });
+
     await Promise.race([
       upstreamClosed,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("上游 LLM 请求未在 SSE 断开后及时中止")), 3000),
+        setTimeout(() => reject(new Error("上游 LLM 请求未在显式 cancel 后及时中止")), 3000),
       ),
     ]);
     assert.equal(upstreamAborted, true);

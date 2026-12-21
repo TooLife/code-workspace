@@ -18,6 +18,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
+  attachAgentTurnStream,
+  cancelAgentTurn,
+  startAgentTurnDetached,
   streamAgentTurn,
   streamResumeAgentTurn,
   useAgentContextMeta,
@@ -125,6 +128,7 @@ const STARTER_PROMPTS: Array<{
 type LiveDraft = {
   sessionId: string;
   isResume?: boolean;
+  userMessageId?: string;
   userContent: string;
   userMentions: ChatMention[];
   assistantContent: string;
@@ -184,10 +188,14 @@ export function ChatPage() {
   const [selectedXRayRunId, setSelectedXRayRunId] = useState("");
   const [liveXRayRun, setLiveXRayRun] = useState<{ sessionId: string; runId: string } | null>(null);
   const [focusXRayMessageId, setFocusXRayMessageId] = useState("");
+  const [completedRemoteKey, setCompletedRemoteKey] = useState("");
 
   const abortRef = useRef<AbortController | null>(null);
-  const liveSkillJobRef = useRef(liveSkillJob);
-  liveSkillJobRef.current = liveSkillJob;
+  const streamSessionRef = useRef("");
+  const streamTokenRef = useRef(0);
+  const explicitCancelTokenRef = useRef(0);
+  const attachedKeyRef = useRef("");
+  const isMountedRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tabsRef = useRef<HTMLDivElement | null>(null);
   const shouldStickBottomRef = useRef(true);
@@ -216,9 +224,14 @@ export function ChatPage() {
     syncTabScroll();
   }
 
+  const rawRemoteRun = paramId ? (remoteById.get(paramId) ?? null) : null;
+  const remoteRunKey = rawRemoteRun?.runId ? `${paramId}:${rawRemoteRun.runId}` : "";
+  const activeRemoteRun = remoteRunKey && remoteRunKey === completedRemoteKey ? null : rawRemoteRun;
   const activeLive = live && live.sessionId === draftKey ? live : null;
-  const activeStreaming = Boolean(streaming && live?.sessionId === draftKey);
-  const activeRemoteRun = paramId ? (remoteById.get(paramId) ?? null) : null;
+  const activeStreaming = Boolean(
+    streaming && (live?.sessionId === draftKey || streamSessionRef.current === draftKey),
+  );
+  const isSessionBusy = Boolean(activeStreaming || activeRemoteRun);
   const activeLiveSkillJob =
     liveSkillJob && liveSkillJob.sessionId === draftKey ? liveSkillJob : null;
   const activeLiveXRayRunId =
@@ -242,21 +255,60 @@ export function ChatPage() {
     }
   }, [paramId]);
 
+  const detachCurrentStream = useCallback(() => {
+    streamTokenRef.current += 1;
+    const prev = abortRef.current;
+    abortRef.current = null;
+    streamSessionRef.current = "";
+    attachedKeyRef.current = "";
+    prev?.abort();
+    setStreaming(false);
+    setLive(null);
+    setLiveSkillJob(null);
+    setLiveXRayRun(null);
+  }, []);
+
   useEffect(() => {
     setHistoryOpen(false);
     setMenuOpen(false);
     setRenaming(false);
-    setLiveUsage(null);
-    setSelectedXRayRunId("");
-    setFocusXRayMessageId("");
+    const sameActiveStream = streamSessionRef.current === (paramId || NEW_CHAT_DRAFT_KEY);
+    if (!sameActiveStream) {
+      setLiveUsage(null);
+      setSelectedXRayRunId("");
+      setFocusXRayMessageId("");
+    }
     shouldStickBottomRef.current = true;
   }, [paramId, location.key]);
 
   useEffect(() => {
+    const currentKey = paramId || NEW_CHAT_DRAFT_KEY;
+    if (streamSessionRef.current && streamSessionRef.current !== currentKey) {
+      detachCurrentStream();
+    } else if (
+      !streamSessionRef.current &&
+      attachedKeyRef.current &&
+      !attachedKeyRef.current.startsWith(`${currentKey}:`)
+    ) {
+      attachedKeyRef.current = "";
+    }
+  }, [paramId, detachCurrentStream]);
+
+  useEffect(() => {
+    if (completedRemoteKey && remoteRunKey !== completedRemoteKey) {
+      setCompletedRemoteKey("");
+    }
+  }, [completedRemoteKey, remoteRunKey]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      if (!liveSkillJobRef.current?.longRunning) {
-        abortRef.current?.abort();
-      }
+      isMountedRef.current = false;
+      streamTokenRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      streamSessionRef.current = "";
+      attachedKeyRef.current = "";
     };
   }, []);
 
@@ -413,77 +465,121 @@ export function ChatPage() {
 
   function buildStreamHandlers(
     sessionId: string,
-    state: { receivedStreamEvent: boolean; receivedTerminal: boolean },
+    token: number,
+    state: { receivedStreamEvent: boolean; receivedTerminal: boolean; runId: string },
   ): StreamTurnHandlers {
+    const isCurrent = () => isMountedRef.current && streamTokenRef.current === token;
+    const markTerminal = () => {
+      state.receivedTerminal = true;
+      if (state.runId && isCurrent()) {
+        setCompletedRemoteKey(`${sessionId}:${state.runId}`);
+      }
+    };
+    const upsertStep = (steps: ChatStep[], step: ChatStep) => {
+      const idx = steps.findIndex((item) => item.id === step.id);
+      if (idx >= 0) return steps.map((item) => (item.id === step.id ? step : item));
+      return [...steps, step];
+    };
     return {
+      onSnapshot: (snapshot) => {
+        if (!isCurrent()) return;
+        state.receivedStreamEvent = true;
+        if (snapshot.runId) {
+          state.runId = snapshot.runId;
+          attachedKeyRef.current = `${sessionId}:${snapshot.runId}`;
+          setLiveXRayRun({ sessionId, runId: snapshot.runId });
+          setSelectedXRayRunId(snapshot.runId);
+          setFocusXRayMessageId("");
+        }
+        setLive({
+          sessionId,
+          isResume: snapshot.isResume,
+          ...(snapshot.userMessageId ? { userMessageId: snapshot.userMessageId } : {}),
+          userContent: snapshot.userContent,
+          userMentions: snapshot.userMentions,
+          assistantContent: snapshot.assistantContent,
+          steps: snapshot.steps,
+          pendingProposals: snapshot.pendingProposals,
+          error: snapshot.error,
+        });
+        if (snapshot.skillJob) {
+          setLiveSkillJob({ ...snapshot.skillJob, sessionId });
+        }
+        if (snapshot.usage) {
+          setLiveUsage(snapshot.usage);
+        }
+      },
       onTitleUpdated: () => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
         void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
       },
-      onXRayRun: (runId) => {
+      onXRayRun: (runId, userMessageId) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
+        state.runId = runId;
+        attachedKeyRef.current = `${sessionId}:${runId}`;
         setLiveXRayRun({ sessionId, runId });
         setSelectedXRayRunId(runId);
         setFocusXRayMessageId("");
+        if (userMessageId) {
+          setLive((prev) => (prev ? { ...prev, userMessageId } : prev));
+        }
       },
       onSkillJob: (job) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
         setLiveSkillJob({ ...job, sessionId });
       },
       onCheckpoint: () => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
         void queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
       },
       onStepStart: (step) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
-        setLive((prev) => (prev ? { ...prev, steps: [...prev.steps, step] } : prev));
+        setLive((prev) => (prev ? { ...prev, steps: upsertStep(prev.steps, step) } : prev));
       },
       onStepUpdate: (step) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
-        setLive((prev) =>
-          prev
-            ? {
-                ...prev,
-                steps: prev.steps.map((item) => (item.id === step.id ? step : item)),
-              }
-            : prev,
-        );
+        setLive((prev) => (prev ? { ...prev, steps: upsertStep(prev.steps, step) } : prev));
       },
       onStepDone: (step) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
-        setLive((prev) =>
-          prev
-            ? {
-                ...prev,
-                steps: prev.steps.map((item) => (item.id === step.id ? step : item)),
-              }
-            : prev,
-        );
+        setLive((prev) => (prev ? { ...prev, steps: upsertStep(prev.steps, step) } : prev));
       },
       onTextDelta: (delta) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
         setLive((prev) =>
           prev ? { ...prev, assistantContent: prev.assistantContent + delta } : prev,
         );
       },
       onActionCard: (proposal) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
         setLive((prev) =>
           prev ? { ...prev, pendingProposals: [...prev.pendingProposals, proposal] } : prev,
         );
       },
       onUsage: (usage) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
         setLiveUsage(usage);
       },
       onCompaction: () => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
         void queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
         void queryClient.invalidateQueries({ queryKey: ["agent-context-meta", sessionId] });
       },
       onPersisted: () => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
-        state.receivedTerminal = true;
+        markTerminal();
         void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
         void queryClient.invalidateQueries({ queryKey: ["agent-context-meta", sessionId] });
         void queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
@@ -491,21 +587,118 @@ export function ChatPage() {
         void queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
       },
       onDone: () => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
-        state.receivedTerminal = true;
+        markTerminal();
       },
       onError: (message) => {
+        if (!isCurrent()) return;
         state.receivedStreamEvent = true;
-        state.receivedTerminal = true;
+        markTerminal();
         setLive((prev) => (prev ? { ...prev, error: message } : prev));
       },
     };
   }
 
+  function finalizeStreamSubscription(sessionId: string, token: number, detached: boolean) {
+    if (detached) {
+      void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] }).finally(() => {
+        clearSessionRunning(sessionId);
+        clearSessionRunning(NEW_CHAT_DRAFT_KEY);
+        if (sessionId && sessionId !== NEW_CHAT_DRAFT_KEY) {
+          void queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+        }
+      });
+    } else {
+      clearSessionRunning(sessionId);
+      clearSessionRunning(NEW_CHAT_DRAFT_KEY);
+      void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+    }
+    if (isMountedRef.current && streamTokenRef.current === token) {
+      abortRef.current = null;
+      streamSessionRef.current = "";
+      setLiveSkillJob(null);
+      setLiveXRayRun(null);
+      setStreaming(false);
+    }
+  }
+
+  async function attachToActiveTurn(sessionId: string, runId: string) {
+    const key = `${sessionId}:${runId}`;
+    const token = streamTokenRef.current + 1;
+    streamTokenRef.current = token;
+    const isCurrent = () => isMountedRef.current && streamTokenRef.current === token;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    streamSessionRef.current = sessionId;
+    attachedKeyRef.current = key;
+    setStreaming(true);
+
+    const tracker = { receivedStreamEvent: false, receivedTerminal: false, runId };
+    try {
+      const outcome = await attachAgentTurnStream(
+        sessionId,
+        buildStreamHandlers(sessionId, token, tracker),
+        controller.signal,
+      );
+      if (outcome === "unsupported" || !isCurrent()) return;
+      if (outcome === "not_active") {
+        setCompletedRemoteKey(key);
+        await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+        await queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+        await queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
+        await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+        if (isCurrent()) setLive(null);
+        return;
+      }
+      await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
+      await queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+      await queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
+      await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      if (!isCurrent()) return;
+      if (!tracker.receivedTerminal && !controller.signal.aborted) {
+        setLive((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: "流式连接意外中断，未收到完整落库回执，请刷新或查看透视台确认结果",
+              }
+            : null,
+        );
+      } else {
+        setLive(null);
+      }
+    } catch (failure) {
+      if (controller.signal.aborted || !isCurrent()) return;
+      const message =
+        failure instanceof ApiClientError
+          ? failure.message
+          : failure instanceof Error
+            ? failure.message
+            : "重新连接对话流失败";
+      setLive((prev) => (prev ? { ...prev, error: message } : null));
+    } finally {
+      finalizeStreamSubscription(sessionId, token, controller.signal.aborted);
+    }
+  }
+
+  useEffect(() => {
+    const runId = activeRemoteRun?.runId;
+    if (!paramId || !runId) return;
+    const key = `${paramId}:${runId}`;
+    if (streamSessionRef.current === paramId || attachedKeyRef.current === key) return;
+    void attachToActiveTurn(paramId, runId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paramId, activeRemoteRun?.runId]);
+
   async function handleResumeCheckpoint(req: CheckpointResumeRequest) {
     const sessionId = paramId;
-    if (!sessionId || !req.threadId || streaming) return;
+    if (!sessionId || !req.threadId || isSessionBusy) return;
     shouldStickBottomRef.current = true;
+    const token = streamTokenRef.current + 1;
+    streamTokenRef.current = token;
+    const isCurrent = () => isMountedRef.current && streamTokenRef.current === token;
+    setCompletedRemoteKey("");
     setLiveSkillJob(null);
     setStreaming(true);
     markSessionRunning(sessionId);
@@ -522,19 +715,22 @@ export function ChatPage() {
 
     const controller = new AbortController();
     abortRef.current = controller;
-    const tracker = { receivedStreamEvent: false, receivedTerminal: false };
+    streamSessionRef.current = sessionId;
+    const tracker = { receivedStreamEvent: false, receivedTerminal: false, runId: "" };
 
     try {
       await streamResumeAgentTurn(
         sessionId,
         { threadId: req.threadId, cardId: req.cardId },
-        buildStreamHandlers(sessionId, tracker),
+        buildStreamHandlers(sessionId, token, tracker),
         controller.signal,
       );
+      if (!isCurrent()) return;
       await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
       await queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
       await queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
       await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      if (!isCurrent()) return;
       if (!tracker.receivedTerminal && !controller.signal.aborted) {
         setLive((prev) =>
           prev
@@ -548,27 +744,17 @@ export function ChatPage() {
         setLive(null);
       }
     } catch (failure) {
-      if (controller.signal.aborted) {
-        await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
-        await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
-        setLive(null);
-      } else {
-        const message =
-          failure instanceof ApiClientError
+      if (controller.signal.aborted || !isCurrent()) return;
+      const message =
+        failure instanceof ApiClientError
+          ? failure.message
+          : failure instanceof Error
             ? failure.message
-            : failure instanceof Error
-              ? failure.message
-              : "断点恢复执行失败";
-        await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
-        setLive((prev) => (prev ? { ...prev, error: message } : null));
-      }
+            : "断点恢复执行失败";
+      await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      if (isCurrent()) setLive((prev) => (prev ? { ...prev, error: message } : null));
     } finally {
-      clearSessionRunning(sessionId);
-      void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
-      abortRef.current = null;
-      setLiveSkillJob(null);
-      setLiveXRayRun(null);
-      setStreaming(false);
+      finalizeStreamSubscription(sessionId, token, controller.signal.aborted);
     }
   }
 
@@ -587,7 +773,7 @@ export function ChatPage() {
         : overrideText !== undefined
           ? ""
           : (selectedSkill?.id ?? "");
-    if ((!rawContent && !activeSkillId) || streaming) return;
+    if ((!rawContent && !activeSkillId) || isSessionBusy || createSession.isPending) return;
     const content = activeSkillId
       ? rawContent.startsWith(`/${activeSkillId}`)
         ? rawContent
@@ -600,6 +786,10 @@ export function ChatPage() {
     const savedDraft = overrideText === undefined ? { ...activeDraft } : null;
     clearChatDraft(draftKey);
     shouldStickBottomRef.current = true;
+    const token = streamTokenRef.current + 1;
+    streamTokenRef.current = token;
+    const isCurrent = () => isMountedRef.current && streamTokenRef.current === token;
+    setCompletedRemoteKey("");
     setLiveSkillJob(null);
     setStreaming(true);
     markSessionRunning(draftKey);
@@ -615,33 +805,48 @@ export function ChatPage() {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    streamSessionRef.current = draftKey;
 
     let sessionId = paramId;
-    const tracker = { receivedStreamEvent: false, receivedTerminal: false };
+    const tracker = { receivedStreamEvent: false, receivedTerminal: false, runId: "" };
+    const turnBody = {
+      content,
+      mentions: currentMentions,
+      ...(activeSkillId ? { skill: { id: activeSkillId } } : {}),
+    };
     try {
       if (!sessionId) {
         const created = await createSession.mutateAsync("新对话");
         sessionId = created.id;
-        setLive((prev) => (prev ? { ...prev, sessionId: created.id } : prev));
-        transferRunningSession(NEW_CHAT_DRAFT_KEY, created.id);
         replaceChatTab(NEW_CHAT_DRAFT_KEY, created.id);
+        if (explicitCancelTokenRef.current === token) {
+          clearSessionRunning(NEW_CHAT_DRAFT_KEY);
+          return;
+        }
+        transferRunningSession(NEW_CHAT_DRAFT_KEY, created.id);
+        if (!isCurrent() || controller.signal.aborted) {
+          await startAgentTurnDetached(sessionId, turnBody);
+          void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+          void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+          return;
+        }
+        streamSessionRef.current = created.id;
+        setLive((prev) => (prev ? { ...prev, sessionId: created.id } : prev));
         navigate(`/chat/${created.id}`, { replace: true });
       }
 
       await streamAgentTurn(
         sessionId,
-        {
-          content,
-          mentions: currentMentions,
-          ...(activeSkillId ? { skill: { id: activeSkillId } } : {}),
-        },
-        buildStreamHandlers(sessionId, tracker),
+        turnBody,
+        buildStreamHandlers(sessionId, token, tracker),
         controller.signal,
       );
+      if (!isCurrent()) return;
       await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
       await queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
       await queryClient.invalidateQueries({ queryKey: ["agent-xray-runs"] });
       await queryClient.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      if (!isCurrent()) return;
       if (!tracker.receivedTerminal && !controller.signal.aborted) {
         setLive((prev) =>
           prev
@@ -655,43 +860,49 @@ export function ChatPage() {
         setLive(null);
       }
     } catch (failure) {
-      if (controller.signal.aborted) {
-        if (sessionId) {
-          await queryClient.invalidateQueries({ queryKey: ["chat-session", sessionId] });
-        }
-        setLive(null);
-      } else {
-        if (savedDraft && !tracker.receivedStreamEvent) {
-          setChatDraft(sessionId || draftKey, savedDraft);
-        }
-        const message =
-          failure instanceof ApiClientError
-            ? failure.message
-            : failure instanceof Error
-              ? failure.message
-              : "发送消息失败";
-        setLive((prev) => (prev ? { ...prev, error: message } : null));
+      if (controller.signal.aborted || !isCurrent()) return;
+      if (savedDraft && !tracker.receivedStreamEvent) {
+        setChatDraft(sessionId || draftKey, savedDraft);
       }
+      const message =
+        failure instanceof ApiClientError
+          ? failure.message
+          : failure instanceof Error
+            ? failure.message
+            : "发送消息失败";
+      if (failure instanceof ApiClientError && failure.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+      }
+      setLive((prev) => (prev ? { ...prev, error: message } : null));
     } finally {
-      clearSessionRunning(sessionId || draftKey);
-      clearSessionRunning(NEW_CHAT_DRAFT_KEY);
-      void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
-      abortRef.current = null;
-      setLiveSkillJob(null);
-      setLiveXRayRun(null);
-      setStreaming(false);
+      finalizeStreamSubscription(sessionId || draftKey, token, controller.signal.aborted);
     }
   }
 
   function handleStop() {
-    abortRef.current?.abort();
+    const targetSessionId =
+      paramId || (streamSessionRef.current !== NEW_CHAT_DRAFT_KEY ? streamSessionRef.current : "");
+    if (!targetSessionId) {
+      if (streamSessionRef.current === NEW_CHAT_DRAFT_KEY) {
+        explicitCancelTokenRef.current = streamTokenRef.current;
+        abortRef.current?.abort();
+      }
+      return;
+    }
+    void cancelAgentTurn(targetSessionId)
+      .then((res) => {
+        if (!res.cancelled || streamSessionRef.current !== targetSessionId) {
+          if (!res.cancelled) clearSessionRunning(targetSessionId);
+          void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+          void queryClient.invalidateQueries({ queryKey: ["chat-session", targetSessionId] });
+        }
+      })
+      .catch(() => {
+        void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+      });
   }
 
   function startNewTab() {
-    if (!streaming) {
-      setLive(null);
-      setLiveSkillJob(null);
-    }
     navigate("/chat");
   }
 
@@ -968,9 +1179,9 @@ export function ChatPage() {
                       className="is-danger"
                       onClick={() => {
                         setMenuOpen(false);
-                        if (live?.sessionId === paramId) {
-                          abortRef.current?.abort();
-                          setLive(null);
+                        if (streamSessionRef.current === paramId || live?.sessionId === paramId) {
+                          explicitCancelTokenRef.current = streamTokenRef.current;
+                          detachCurrentStream();
                         }
                         deleteSession.mutate(paramId, {
                           onSuccess: () => closeTab(paramId),
@@ -1112,7 +1323,7 @@ export function ChatPage() {
                                 msg.id === latestAssistantMessageId &&
                                 interruptedThreadIds.has(cpThreadId),
                               )}
-                              resumeBusy={streaming}
+                              resumeBusy={isSessionBusy}
                               siblingPendingSameThread={siblingPendingSameThread}
                             />
                           );
@@ -1165,7 +1376,12 @@ export function ChatPage() {
 
                 {activeLive ? (
                   <>
-                    {!activeLive.isResume ? (
+                    {!activeLive.isResume &&
+                    activeLive.userContent &&
+                    !(
+                      activeLive.userMessageId &&
+                      messages.some((msg) => msg.id === activeLive.userMessageId)
+                    ) ? (
                       <div className="chat-turn is-user">
                         <div className="chat-user-bubble">
                           {activeLive.userMentions.length ? (
@@ -1227,8 +1443,8 @@ export function ChatPage() {
                 value={input}
                 mentions={mentions}
                 selectedSkill={selectedSkill}
-                streaming={activeStreaming}
-                disabled={createSession.isPending || (streaming && !activeStreaming)}
+                streaming={isSessionBusy}
+                disabled={createSession.isPending}
                 contextTrigger={
                   <ContextUsageTrigger
                     snapshot={contextSnapshot}

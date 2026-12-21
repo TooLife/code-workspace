@@ -31,6 +31,7 @@ import {
 } from "./runtime/index.ts";
 import type { FastifyInstance } from "fastify";
 import { buildChatAgentSystemPromptParts, createChatAgentTools } from "./agent-tools.ts";
+import { createAgentTurnManager, type AgentTurnManager } from "./agent-turn-runner.ts";
 import {
   apiJson,
   executeSingleAction,
@@ -94,15 +95,6 @@ function deriveSessionTitle(content: string): string {
 function formatMentionsContext(mentions: MentionInput[]): string {
   if (!mentions.length) return "";
   return mentions.map((item) => `- [${item.type}] ${item.label} (id: ${item.id})`).join("\n");
-}
-
-function sendSse(
-  raw: NodeJS.WritableStream & { writableEnded?: boolean; destroyed?: boolean },
-  event: string,
-  data: unknown,
-) {
-  if (raw.writableEnded || raw.destroyed) return;
-  raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
 function clampText(value: string, max: number): string {
@@ -208,6 +200,7 @@ export function registerAgentRoutes(
   app: FastifyInstance,
   home = stateDirectory(),
   apiOrigin = process.env.CWM_API_ORIGIN || "http://127.0.0.1:8000",
+  turnManager: AgentTurnManager = createAgentTurnManager(),
 ) {
   const load = () => readState(home);
   const sessionUsage = new Map<string, RecordedTurnUsage>();
@@ -1064,6 +1057,25 @@ export function registerAgentRoutes(
     return { ok: true, id };
   });
 
+  app.get("/local/agent/sessions/:id/stream", async (request, reply) => {
+    const sessionId = (request.params as { id: string }).id;
+    const turn = turnManager.get(sessionId);
+    if (!turn) {
+      return reply.code(404).send({
+        code: "TURN_NOT_ACTIVE",
+        message: "当前会话没有正在运行的对话回合",
+      });
+    }
+    reply.hijack();
+    turn.attach(reply.raw, { includeSnapshot: true });
+  });
+
+  app.post("/local/agent/sessions/:id/cancel", async (request) => {
+    const sessionId = (request.params as { id: string }).id;
+    const cancelled = turnManager.cancel(sessionId);
+    return { cancelled, sessionId };
+  });
+
   app.post("/local/agent/sessions/:id/turns", async (request, reply) => {
     const sessionId = (request.params as { id: string }).id;
     const body = (request.body ?? {}) as {
@@ -1099,96 +1111,18 @@ export function registerAgentRoutes(
       });
     }
 
-    const sessionRes = await apiJson<ChatSessionDto & { message?: string }>(
-      apiOrigin,
-      `/api/chats/${encodeURIComponent(sessionId)}`,
-    );
-    if (!sessionRes.ok) {
-      return reply.code(sessionRes.status).send(sessionRes.body);
-    }
-    const session = sessionRes.body;
-
-    const userMsgRes = await apiJson<ChatMessageDto & { message?: string }>(
-      apiOrigin,
-      `/api/chats/${encodeURIComponent(sessionId)}/messages`,
-      {
-        method: "POST",
-        body: JSON.stringify({ role: "user", content_md: effectiveContent, mentions }),
-      },
-    );
-    if (!userMsgRes.ok) {
-      return reply.code(userMsgRes.status).send(userMsgRes.body);
-    }
-
-    reply.hijack();
-    const raw = reply.raw;
-    raw.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    });
-
-    const controller = new AbortController();
-    raw.on("close", () => {
-      if (!raw.writableEnded) controller.abort();
-    });
-
-    let updatedTitle = "";
-    if (session.title === "新对话" && (session.messages ?? []).length === 0) {
-      const candidateTitle = deriveSessionTitle(effectiveContent);
-      const titleRes = await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ title: candidateTitle }),
+    const reservation = turnManager.reserve(sessionId);
+    if (!reservation) {
+      return reply.code(409).send({
+        code: "TURN_ALREADY_RUNNING",
+        message: "当前对话正在生成中，请等待完成或先点击停止",
       });
-      if (titleRes.ok) {
-        updatedTitle = candidateTitle;
-        sendSse(raw, "title_updated", { title: updatedTitle });
-      }
     }
 
-    const streamedSteps: ChatAgentStep[] = [];
-    const upsertStreamedStep = (step: ChatAgentStep) => {
-      const idx = streamedSteps.findIndex((item) => item.id === step.id);
-      if (idx >= 0) streamedSteps[idx] = step;
-      else streamedSteps.push(step);
-    };
-
-    const emit = (event: ChatStreamEvent) => {
-      if (
-        event.type === "step_start" ||
-        event.type === "step_update" ||
-        event.type === "step_done"
-      ) {
-        upsertStreamedStep(event.step);
-      }
-      sendSse(raw, event.type, event);
-    };
-
-    const persistErrorMessage = async (errMsg: string, stepsToSave: ChatAgentStep[] = []) => {
-      const finalizedSteps = sanitizeSteps(
-        stepsToSave.map((step) =>
-          step.status === "running"
-            ? { ...step, status: "error", summary: step.summary || errMsg }
-            : step,
-        ),
-      );
-      return await apiJson<ChatMessageDto>(
-        apiOrigin,
-        `/api/chats/${encodeURIComponent(sessionId)}/messages`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            role: "assistant",
-            content_md: "",
-            ...(finalizedSteps.length ? { steps: finalizedSteps } : {}),
-            status: "error",
-            error_message: errMsg,
-          }),
-        },
-      );
-    };
-
+    let session: ChatSessionDto;
+    let userMsgId = "";
+    let recorder: FlightRecorder;
+    let turn: ReturnType<AgentTurnManager["start"]>;
     const explicitSkillDoc = requestedSkillId ? getSkillDocument(requestedSkillId, home) : null;
     const isExplicitIsolated = Boolean(
       explicitSkillDoc && isSkillRunnableIsolated(explicitSkillDoc),
@@ -1198,105 +1132,645 @@ export function registerAgentRoutes(
       : isExplicitIsolated
         ? resolveRole(explicitSkillDoc?.manifest.modelRole || "coordinator").settings.model
         : chatRoute.settings.model;
-    const recorder = createFlightRecorder({
-      home,
-      sessionId,
-      kind: isExplicitIsolated ? "skill" : "chat",
-      ...(explicitSkillDoc ? { skillId: explicitSkillDoc.manifest.id } : {}),
-      userPrompt: effectiveContent,
-      model: activeTurnModel,
-      source: {
-        file: "frontend/client/agent-routes.ts",
-        fn: "POST /local/agent/sessions/:id/turns",
-      },
-    });
-    if (!raw.writableEnded) {
-      sendSse(raw, "xray_run", { runId: recorder.runId });
+
+    try {
+      const sessionRes = await apiJson<ChatSessionDto & { message?: string }>(
+        apiOrigin,
+        `/api/chats/${encodeURIComponent(sessionId)}`,
+      );
+      if (!sessionRes.ok) {
+        return reply.code(sessionRes.status).send(sessionRes.body);
+      }
+      session = sessionRes.body;
+
+      const userMsgRes = await apiJson<ChatMessageDto & { message?: string }>(
+        apiOrigin,
+        `/api/chats/${encodeURIComponent(sessionId)}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({ role: "user", content_md: effectiveContent, mentions }),
+        },
+      );
+      if (!userMsgRes.ok) {
+        return reply.code(userMsgRes.status).send(userMsgRes.body);
+      }
+      userMsgId = userMsgRes.body?.id ? String(userMsgRes.body.id) : "";
+
+      recorder = createFlightRecorder({
+        home,
+        sessionId,
+        kind: isExplicitIsolated ? "skill" : "chat",
+        ...(explicitSkillDoc ? { skillId: explicitSkillDoc.manifest.id } : {}),
+        userPrompt: effectiveContent,
+        model: activeTurnModel,
+        source: {
+          file: "frontend/client/agent-routes.ts",
+          fn: "POST /local/agent/sessions/:id/turns",
+        },
+      });
+
+      turn = turnManager.start(
+        {
+          sessionId,
+          runId: recorder.runId,
+          kind: isExplicitIsolated ? "skill" : "chat",
+          ...(explicitSkillDoc ? { skillId: explicitSkillDoc.manifest.id } : {}),
+          startedAt: new Date().toISOString(),
+          isResume: false,
+          ...(userMsgId ? { userMessageId: userMsgId } : {}),
+          userContent: effectiveContent,
+          userMentions: mentions,
+        },
+        reservation,
+      );
+      if (!turn) {
+        recorder.finish("failed", "当前对话正在生成中");
+        return reply.code(409).send({
+          code: "TURN_ALREADY_RUNNING",
+          message: "当前对话正在生成中，请等待完成或先点击停止",
+        });
+      }
+    } finally {
+      reservation.release();
     }
 
-    if (isManualCompactCommand) {
-      const compactStep: ChatAgentStep = {
-        id: "step-compact-manual",
-        kind: "tool",
-        title: "压缩早期会话上下文",
-        subtitle: `Compaction · ${compactRoute.settings.model}`,
-        tool_name: "compact_session",
-        duration_ms: 0,
-        status: "running",
-        summary: "正在归并早期历史记忆…",
-        detail: "",
+    const activeTurn = turn;
+    const controller = activeTurn.controller;
+    reply.hijack();
+    activeTurn.attach(reply.raw, { includeSnapshot: false });
+
+    const runDetachedTurn = async () => {
+      let updatedTitle = "";
+      if (session.title === "新对话" && (session.messages ?? []).length === 0) {
+        const candidateTitle = deriveSessionTitle(effectiveContent);
+        const titleRes = await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ title: candidateTitle }),
+        }).catch(() => ({ ok: false as const }));
+        if (titleRes.ok) {
+          updatedTitle = candidateTitle;
+          activeTurn.emit("title_updated", { title: updatedTitle });
+        }
+      }
+
+      const streamedSteps: ChatAgentStep[] = [];
+      const upsertStreamedStep = (step: ChatAgentStep) => {
+        const idx = streamedSteps.findIndex((item) => item.id === step.id);
+        if (idx >= 0) streamedSteps[idx] = step;
+        else streamedSteps.push(step);
       };
-      const started = Date.now();
-      emit({ type: "step_start", step: compactStep });
+
+      const emit = (event: ChatStreamEvent) => {
+        if (
+          event.type === "step_start" ||
+          event.type === "step_update" ||
+          event.type === "step_done"
+        ) {
+          upsertStreamedStep(event.step);
+        }
+        activeTurn.emit(event.type, event as unknown as Record<string, unknown>);
+      };
+
+      const persistErrorMessage = async (errMsg: string, stepsToSave: ChatAgentStep[] = []) => {
+        const finalizedSteps = sanitizeSteps(
+          stepsToSave.map((step) =>
+            step.status === "running"
+              ? { ...step, status: "error", summary: step.summary || errMsg }
+              : step,
+          ),
+        );
+        try {
+          return await apiJson<ChatMessageDto>(
+            apiOrigin,
+            `/api/chats/${encodeURIComponent(sessionId)}/messages`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                role: "assistant",
+                content_md: "",
+                ...(finalizedSteps.length ? { steps: finalizedSteps } : {}),
+                status: "error",
+                error_message: errMsg,
+              }),
+            },
+          );
+        } catch {
+          return { ok: false as const, status: 0, body: undefined as ChatMessageDto | undefined };
+        }
+      };
+
+      activeTurn.emit("xray_run", {
+        runId: recorder.runId,
+        ...(userMsgId ? { userMessageId: userMsgId } : {}),
+      });
+
+      if (controller.signal.aborted) {
+        const message = "已停止本次生成";
+        const savedErr = await persistErrorMessage(message, streamedSteps);
+        if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+        recorder.finish("cancelled", message);
+        activeTurn.emit("error", { message });
+        return;
+      }
+
+      if (isManualCompactCommand) {
+        const compactStep: ChatAgentStep = {
+          id: "step-compact-manual",
+          kind: "tool",
+          title: "压缩早期会话上下文",
+          subtitle: `Compaction · ${compactRoute.settings.model}`,
+          tool_name: "compact_session",
+          duration_ms: 0,
+          status: "running",
+          summary: "正在归并早期历史记忆…",
+          detail: "",
+        };
+        const started = Date.now();
+        emit({ type: "step_start", step: compactStep });
+        try {
+          const compactable: CompactableMessage[] = (session.messages ?? []).map((item, idx) => {
+            const cardSummary = formatActionCardsForHistory(item.action_cards);
+            return {
+              id: item.id,
+              seq: typeof item.seq === "number" && item.seq > 0 ? item.seq : idx + 1,
+              role: item.role,
+              content: cardSummary
+                ? `${item.content_md}\n\n[历史操作卡片状态]\n${cardSummary}`.trim()
+                : item.content_md,
+            };
+          });
+          const chatContextLimit =
+            chatRoute.contextLimitOverride ||
+            resolveModelContextLimit(chatRoute.settings.model).limit;
+          const decision = evaluateCompactionNeed({
+            messages: compactable,
+            existingSummaryUptoSeq: session.summary_upto_seq || 0,
+            contextLimit: chatContextLimit,
+            force: true,
+          });
+          let replyMd = "";
+          let stepDone: ChatAgentStep;
+          if (!decision.shouldCompact) {
+            replyMd =
+              "当前未压缩的早期消息不足 3 条，暂无需执行上下文压缩。继续对话或消息较多后再运行 `/compact`。";
+            stepDone = {
+              ...compactStep,
+              duration_ms: Math.max(1, Date.now() - started),
+              status: "completed",
+              summary: "消息数量较少，无需压缩",
+              detail: replyMd,
+            };
+          } else {
+            const compacted = await compactConversationHistory({
+              settings: compactRoute.settings,
+              previousSummary: session.summary_md || "",
+              messagesToFold: decision.messagesToFold,
+              signal: controller.signal,
+              recorder,
+            });
+            await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                summary_md: compacted.summaryMd,
+                summary_upto_seq: compacted.uptoSeq,
+              }),
+            });
+            const extractedMemories = extractDurableMemoriesFromCompaction(
+              home,
+              compacted.summaryMd,
+              sessionId,
+            );
+            recorder.emit({
+              agentId: "main",
+              kind: "memory_event",
+              durationMs: Math.max(1, Date.now() - started),
+              title: `手动会话压缩（折叠 ${compacted.foldedCount} 条，节省约 ${compacted.savedTokens} Tokens${extractedMemories.length ? `，沉淀 ${extractedMemories.length} 条长期记忆` : ""}）`,
+              source: {
+                file: "frontend/client/runtime/ai/compaction.ts",
+                fn: "compactConversationHistory",
+              },
+              data: {
+                phase: "compaction",
+                mode: "manual",
+                model: compactRoute.settings.model,
+                profileId: compactRoute.profileId,
+                foldedCount: compacted.foldedCount,
+                uptoSeq: compacted.uptoSeq,
+                savedTokens: compacted.savedTokens,
+                usedFallback: compacted.usedFallback,
+                extractedMemories: extractedMemories.map((m) => ({
+                  id: m.id,
+                  kind: m.kind,
+                  title: m.title,
+                })),
+              },
+            });
+            recorder.emit({
+              agentId: "main",
+              kind: "guardrail_event",
+              title: `手动触发会话压缩（折叠 ${compacted.foldedCount} 条，节省约 ${compacted.savedTokens} Tokens）`,
+              source: {
+                file: "frontend/client/agent-routes.ts",
+                fn: "POST /local/agent/sessions/:id/turns",
+              },
+              data: {
+                rule: "P-18_manual_compaction",
+                model: compactRoute.settings.model,
+                profileId: compactRoute.profileId,
+                foldedCount: compacted.foldedCount,
+                uptoSeq: compacted.uptoSeq,
+                savedTokens: compacted.savedTokens,
+                usedFallback: compacted.usedFallback,
+              },
+            });
+            replyMd = [
+              `已完成会话上下文压缩（模型：\`${compactRoute.settings.model}\`${compacted.usedFallback ? " · 降级摘录" : ""}）：`,
+              `- 折叠范围：共压缩 **${compacted.foldedCount}** 条历史消息（覆盖至第 #${compacted.uptoSeq} 条）`,
+              `- 预计节省：约 **${compacted.savedTokens}** Tokens`,
+              "",
+              "### 当前压缩记忆",
+              "",
+              compacted.summaryMd,
+            ].join("\n");
+            stepDone = {
+              ...compactStep,
+              duration_ms: Math.max(1, Date.now() - started),
+              status: "completed",
+              summary: `已折叠 ${compacted.foldedCount} 条早期消息，节省约 ${compacted.savedTokens} Tokens`,
+              detail: compacted.summaryMd.slice(0, 3000),
+            };
+            activeTurn.emit("compaction", {
+              summary_md: compacted.summaryMd,
+              summary_upto_seq: compacted.uptoSeq,
+              folded_count: compacted.foldedCount,
+              saved_tokens: compacted.savedTokens,
+            });
+          }
+          emit({ type: "step_done", step: stepDone });
+          emit({ type: "text_delta", delta: replyMd });
+          const savedAssistant = await apiJson<ChatMessageDto & { action_cards?: ActionCardDto[] }>(
+            apiOrigin,
+            `/api/chats/${encodeURIComponent(sessionId)}/messages`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                role: "assistant",
+                content_md: replyMd,
+                steps: sanitizeSteps([stepDone]),
+                status: "completed",
+                action_cards: [],
+              }),
+            },
+          );
+          if (!savedAssistant.ok) {
+            const endpoint = `/api/chats/${encodeURIComponent(sessionId)}/messages`;
+            throw new AgentApiError(
+              extractApiError(
+                savedAssistant.body,
+                `保存压缩结果失败（HTTP ${savedAssistant.status}）`,
+              ),
+              {
+                stage: "persist_compaction_message",
+                method: "POST",
+                endpoint,
+                httpStatus: savedAssistant.status,
+                responseBody: savedAssistant.body,
+              },
+            );
+          }
+          if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+          recorder.finish("succeeded");
+          activeTurn.emit("persisted", {
+            message: savedAssistant.body,
+            title: updatedTitle || session.title,
+          });
+          activeTurn.emit("done", {
+            content: replyMd,
+            steps: [stepDone],
+            proposals: [],
+            usage: { rounds: 1 },
+          });
+        } catch (failure) {
+          const message = controller.signal.aborted
+            ? "已停止本次生成"
+            : failure instanceof Error
+              ? failure.message
+              : "会话压缩失败";
+          const savedErr = await persistErrorMessage(message, streamedSteps);
+          if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+          recorder.finish(
+            controller.signal.aborted ? "cancelled" : "failed",
+            message,
+            controller.signal.aborted ? undefined : buildFailureDiagnostic(failure),
+          );
+          activeTurn.emit("error", { message });
+        }
+        return;
+      }
+
+      if (requestedSkillId && !explicitSkillDoc) {
+        const message = `未找到 Skill：/${requestedSkillId}`;
+        recorder.finish("failed", message);
+        await persistErrorMessage(message);
+        activeTurn.emit("error", { message });
+        return;
+      }
+
+      if (requestedSkillId && isSkillDisabled(requestedSkillId, home)) {
+        const message = `Skill「/${requestedSkillId}」已在设置中停用，可在「设置 → Skills 管理」重新启用。`;
+        recorder.finish("failed", message, {
+          stage: "skill_disabled_guard",
+          skillId: requestedSkillId,
+        });
+        await persistErrorMessage(message);
+        activeTurn.emit("error", { message });
+        return;
+      }
+
+      // Explicit isolated Skill direct execution (skips intent-routing LLM round & survives tab switch when longRunning=true)
+      if (isExplicitIsolated && explicitSkillDoc) {
+        rememberSkill(sessionId, explicitSkillDoc.manifest.id);
+        const skillRoute = resolveRole(explicitSkillDoc.manifest.modelRole || "coordinator");
+        const previousSkillReport =
+          explicitSkillDoc.manifest.id === "code-search"
+            ? [...(session.messages ?? [])]
+                .reverse()
+                .find((item) => item.role === "assistant" && item.content_md.trim())?.content_md ||
+              ""
+            : undefined;
+        recorder.emit({
+          agentId: "coordinator",
+          kind: "context_assembled",
+          title: `显式直调隔离 Skill /${explicitSkillDoc.manifest.id}（跳过主对话意图路由）`,
+          source: {
+            file: "frontend/client/agent-routes.ts",
+            fn: "POST /local/agent/sessions/:id/turns",
+          },
+          data: {
+            mode: "isolated",
+            skillId: explicitSkillDoc.manifest.id,
+            skillName: explicitSkillDoc.manifest.name,
+            modelRole: skillRoute.role,
+            modelProfileId: skillRoute.profileId,
+            model: skillRoute.settings.model,
+            longRunning: explicitSkillDoc.manifest.longRunning,
+            skillPrompt: explicitSkillDoc.prompt,
+            userMessage: effectiveContent,
+            mentions,
+            ...(previousSkillReport ? { previousSkillReport } : {}),
+          },
+        });
+        let streamedText = "";
+        const { job, promise } = startSkillChatJob({
+          skillId: explicitSkillDoc.manifest.id,
+          sessionId,
+          invocation: {
+            home,
+            apiOrigin,
+            loadState: load,
+            settings: skillRoute.settings,
+            resolveSettingsForRole: resolveRole,
+            userMessage: effectiveContent,
+            mentions,
+            ...(previousSkillReport ? { previousSkillReport } : {}),
+            ensureReleaseAudit,
+            recorder,
+          },
+          signal: controller.signal,
+          onStepStart: (step) => emit({ type: "step_start", step }),
+          onStepUpdate: (step) => emit({ type: "step_update", step }),
+          onStepDone: (step) => emit({ type: "step_done", step }),
+          onProposal: (proposal) => emit({ type: "action_card", proposal }),
+          onTextDelta: (delta) => {
+            if (!delta) return;
+            streamedText += delta;
+            emit({ type: "text_delta", delta });
+          },
+          onFinished: async (finishedJob) => {
+            try {
+              if (finishedJob.state === "succeeded") {
+                const usage: ChatAgentTurnUsage = {
+                  rounds: 1,
+                  ...(finishedJob.usageTokens
+                    ? {
+                        last_prompt_tokens: finishedJob.usageTokens,
+                        total_prompt_tokens: finishedJob.usageTokens,
+                      }
+                    : {}),
+                };
+                rememberUsage(sessionId, usage);
+                const savedAssistant = await apiJson<
+                  ChatMessageDto & { action_cards?: ActionCardDto[] }
+                >(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    role: "assistant",
+                    content_md: finishedJob.markdown,
+                    steps: sanitizeSteps(finishedJob.steps),
+                    status: "completed",
+                    action_cards: sanitizeActionCards(finishedJob.proposals),
+                  }),
+                });
+                if (!savedAssistant.ok) {
+                  const endpoint = `/api/chats/${encodeURIComponent(sessionId)}/messages`;
+                  const saveErr = extractApiError(
+                    savedAssistant.body,
+                    `保存 Skill 回复失败（HTTP ${savedAssistant.status}）`,
+                  );
+                  recorder.finish("failed", saveErr, {
+                    stage: "persist_skill_message",
+                    method: "POST",
+                    endpoint,
+                    httpStatus: savedAssistant.status,
+                    responseBody: savedAssistant.body,
+                    actionCardIntents: finishedJob.proposals.map((item) => item.intent),
+                  });
+                  activeTurn.emit("error", { message: saveErr });
+                  return;
+                }
+                if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+                recorder.finish("succeeded");
+                if (!streamedText) {
+                  activeTurn.emit("text_delta", { delta: finishedJob.markdown });
+                } else {
+                  const normalizedStreamed = streamedText.trimStart();
+                  if (finishedJob.markdown.startsWith(normalizedStreamed)) {
+                    const tail = finishedJob.markdown.slice(normalizedStreamed.length);
+                    if (tail) activeTurn.emit("text_delta", { delta: tail });
+                  }
+                }
+                activeTurn.emit("usage", { usage });
+                activeTurn.emit("persisted", {
+                  message: savedAssistant.body,
+                  title: updatedTitle || session.title,
+                });
+                activeTurn.emit("done", {
+                  content: finishedJob.markdown,
+                  steps: finishedJob.steps,
+                  proposals: finishedJob.proposals,
+                  usage,
+                });
+              } else {
+                const cancelled = finishedJob.state === "cancelled" || controller.signal.aborted;
+                const errMsg = cancelled ? "已停止本次生成" : finishedJob.error || "Skill 执行失败";
+                const savedErr = await persistErrorMessage(errMsg, finishedJob.steps);
+                if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+                recorder.finish(cancelled ? "cancelled" : "failed", errMsg);
+                activeTurn.emit("error", { message: errMsg });
+              }
+            } catch (finishErr) {
+              const errMsg = controller.signal.aborted
+                ? "已停止本次生成"
+                : finishErr instanceof Error
+                  ? finishErr.message
+                  : "保存 Skill 结果失败";
+              recorder.finish(
+                controller.signal.aborted ? "cancelled" : "failed",
+                errMsg,
+                controller.signal.aborted ? undefined : buildFailureDiagnostic(finishErr),
+              );
+              activeTurn.emit("error", { message: errMsg });
+            }
+          },
+        });
+
+        activeTurn.emit("skill_job", {
+          jobId: job.id,
+          skillId: explicitSkillDoc.manifest.id,
+          longRunning: explicitSkillDoc.manifest.longRunning,
+        });
+
+        await promise.catch(() => undefined);
+        return;
+      }
+
+      const skillSummaries = listActiveSkillSummaries(home);
+      const skillIndexPrompt = buildSkillIndexPrompt(skillSummaries);
+      const inlineSkillPrompt =
+        explicitSkillDoc && explicitSkillDoc.manifest.mode === "inline"
+          ? (() => {
+              rememberSkill(sessionId, explicitSkillDoc.manifest.id);
+              return `\n[已激活 Skill：/${explicitSkillDoc.manifest.id}（${explicitSkillDoc.manifest.name}）]\n${explicitSkillDoc.prompt}`;
+            })()
+          : "";
+      const systemParts = buildChatAgentSystemPromptParts({
+        today: todayDateString(),
+        localRoot: state.root,
+        mentionsContext: formatMentionsContext(mentions),
+        enabledSkillIds: skillSummaries.map((item) => item.id),
+      });
+      const baseSystemWithoutMemory = [
+        systemParts.systemBase,
+        systemParts.rules,
+        systemParts.mentions ? `\n${systemParts.mentions}` : "",
+        skillIndexPrompt ? `\n${skillIndexPrompt}` : "",
+        inlineSkillPrompt,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const rawSessionMessages = session.messages ?? [];
+      const preparedMessages = rawSessionMessages.map((item, idx) => {
+        const cardSummary = formatActionCardsForHistory(item.action_cards);
+        const assembledContent = cardSummary
+          ? `${item.content_md}\n\n[历史操作卡片状态]\n${cardSummary}`.trim()
+          : item.content_md;
+        return {
+          index: idx,
+          id: item.id,
+          seq: typeof item.seq === "number" && item.seq > 0 ? item.seq : idx + 1,
+          role: item.role,
+          hasActionCards: Boolean(cardSummary),
+          injectedActionCardsText: cardSummary,
+          content: assembledContent,
+          tokensEstimated: estimateTokens(assembledContent),
+        };
+      });
+
+      let activeSummaryMd = (session.summary_md || "").trim();
+      let activeSummaryUptoSeq = Math.max(0, Number(session.summary_upto_seq || 0));
+      const chatContextLimit =
+        chatRoute.contextLimitOverride || resolveModelContextLimit(chatRoute.settings.model).limit;
+
+      const autoCompactDecision = evaluateCompactionNeed({
+        messages: preparedMessages.map((m) => ({
+          id: m.id,
+          seq: m.seq,
+          role: m.role,
+          content: m.content,
+        })),
+        existingSummaryUptoSeq: activeSummaryUptoSeq,
+        contextLimit: chatContextLimit,
+        baseOverheadTokens: estimateTokens(baseSystemWithoutMemory) + 2500,
+      });
+
       try {
-        const compactable: CompactableMessage[] = (session.messages ?? []).map((item, idx) => {
-          const cardSummary = formatActionCardsForHistory(item.action_cards);
-          return {
-            id: item.id,
-            seq: typeof item.seq === "number" && item.seq > 0 ? item.seq : idx + 1,
-            role: item.role,
-            content: cardSummary
-              ? `${item.content_md}\n\n[历史操作卡片状态]\n${cardSummary}`.trim()
-              : item.content_md,
+        if (autoCompactDecision.shouldCompact) {
+          const compactStep: ChatAgentStep = {
+            id: "step-auto-compact",
+            kind: "tool",
+            title: "自动压缩早期会话上下文",
+            subtitle: `Compaction · ${compactRoute.settings.model}`,
+            tool_name: "compact_session",
+            duration_ms: 0,
+            status: "running",
+            summary: `正在折叠 ${autoCompactDecision.messagesToFold.length} 条早期消息…`,
+            detail: "",
           };
-        });
-        const chatContextLimit =
-          chatRoute.contextLimitOverride ||
-          resolveModelContextLimit(chatRoute.settings.model).limit;
-        const decision = evaluateCompactionNeed({
-          messages: compactable,
-          existingSummaryUptoSeq: session.summary_upto_seq || 0,
-          contextLimit: chatContextLimit,
-          force: true,
-        });
-        let replyMd = "";
-        let stepDone: ChatAgentStep;
-        if (!decision.shouldCompact) {
-          replyMd =
-            "当前未压缩的早期消息不足 3 条，暂无需执行上下文压缩。继续对话或消息较多后再运行 `/compact`。";
-          stepDone = {
-            ...compactStep,
-            duration_ms: Math.max(1, Date.now() - started),
-            status: "completed",
-            summary: "消息数量较少，无需压缩",
-            detail: replyMd,
-          };
-        } else {
+          const compactStarted = Date.now();
+          emit({ type: "step_start", step: compactStep });
           const compacted = await compactConversationHistory({
             settings: compactRoute.settings,
-            previousSummary: session.summary_md || "",
-            messagesToFold: decision.messagesToFold,
+            previousSummary: activeSummaryMd,
+            messagesToFold: autoCompactDecision.messagesToFold,
             signal: controller.signal,
             recorder,
           });
+          activeSummaryMd = compacted.summaryMd;
+          activeSummaryUptoSeq = compacted.uptoSeq;
           await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}`, {
             method: "PATCH",
             body: JSON.stringify({
-              summary_md: compacted.summaryMd,
-              summary_upto_seq: compacted.uptoSeq,
+              summary_md: activeSummaryMd,
+              summary_upto_seq: activeSummaryUptoSeq,
             }),
+          });
+          const compactDone: ChatAgentStep = {
+            ...compactStep,
+            duration_ms: Math.max(1, Date.now() - compactStarted),
+            status: "completed",
+            summary: `已自动折叠 ${compacted.foldedCount} 条早期消息，节省约 ${compacted.savedTokens} Tokens`,
+            detail: activeSummaryMd.slice(0, 3000),
+          };
+          emit({ type: "step_done", step: compactDone });
+          activeTurn.emit("compaction", {
+            summary_md: activeSummaryMd,
+            summary_upto_seq: activeSummaryUptoSeq,
+            folded_count: compacted.foldedCount,
+            saved_tokens: compacted.savedTokens,
           });
           const extractedMemories = extractDurableMemoriesFromCompaction(
             home,
-            compacted.summaryMd,
+            activeSummaryMd,
             sessionId,
           );
           recorder.emit({
             agentId: "main",
             kind: "memory_event",
-            durationMs: Math.max(1, Date.now() - started),
-            title: `手动会话压缩（折叠 ${compacted.foldedCount} 条，节省约 ${compacted.savedTokens} Tokens${extractedMemories.length ? `，沉淀 ${extractedMemories.length} 条长期记忆` : ""}）`,
+            durationMs: compactDone.duration_ms,
+            title: `自动会话压缩（折叠 ${compacted.foldedCount} 条，节省约 ${compacted.savedTokens} Tokens${extractedMemories.length ? `，沉淀 ${extractedMemories.length} 条长期记忆` : ""}）`,
             source: {
               file: "frontend/client/runtime/ai/compaction.ts",
               fn: "compactConversationHistory",
             },
             data: {
               phase: "compaction",
-              mode: "manual",
+              mode: "auto",
+              reason: autoCompactDecision.reason,
               model: compactRoute.settings.model,
               profileId: compactRoute.profileId,
               foldedCount: compacted.foldedCount,
-              uptoSeq: compacted.uptoSeq,
+              uptoSeq: activeSummaryUptoSeq,
               savedTokens: compacted.savedTokens,
               usedFallback: compacted.usedFallback,
               extractedMemories: extractedMemories.map((m) => ({
@@ -1309,46 +1783,235 @@ export function registerAgentRoutes(
           recorder.emit({
             agentId: "main",
             kind: "guardrail_event",
-            title: `手动触发会话压缩（折叠 ${compacted.foldedCount} 条，节省约 ${compacted.savedTokens} Tokens）`,
+            durationMs: compactDone.duration_ms,
+            title: `自动触发会话压缩（${autoCompactDecision.reason}，折叠 ${compacted.foldedCount} 条）`,
             source: {
               file: "frontend/client/agent-routes.ts",
               fn: "POST /local/agent/sessions/:id/turns",
             },
             data: {
-              rule: "P-18_manual_compaction",
+              rule: "P-18_auto_compaction",
+              reason: autoCompactDecision.reason,
               model: compactRoute.settings.model,
               profileId: compactRoute.profileId,
               foldedCount: compacted.foldedCount,
-              uptoSeq: compacted.uptoSeq,
+              uptoSeq: activeSummaryUptoSeq,
               savedTokens: compacted.savedTokens,
               usedFallback: compacted.usedFallback,
             },
           });
-          replyMd = [
-            `已完成会话上下文压缩（模型：\`${compactRoute.settings.model}\`${compacted.usedFallback ? " · 降级摘录" : ""}）：`,
-            `- 折叠范围：共压缩 **${compacted.foldedCount}** 条历史消息（覆盖至第 #${compacted.uptoSeq} 条）`,
-            `- 预计节省：约 **${compacted.savedTokens}** Tokens`,
-            "",
-            "### 当前压缩记忆",
-            "",
-            compacted.summaryMd,
-          ].join("\n");
-          stepDone = {
-            ...compactStep,
-            duration_ms: Math.max(1, Date.now() - started),
-            status: "completed",
-            summary: `已折叠 ${compacted.foldedCount} 条早期消息，节省约 ${compacted.savedTokens} Tokens`,
-            detail: compacted.summaryMd.slice(0, 3000),
-          };
-          sendSse(raw, "compaction", {
-            summary_md: compacted.summaryMd,
-            summary_upto_seq: compacted.uptoSeq,
-            folded_count: compacted.foldedCount,
-            saved_tokens: compacted.savedTokens,
+        }
+
+        const compactedMemoryBlock = formatCompactedMemoryBlock(
+          activeSummaryMd,
+          activeSummaryUptoSeq,
+        );
+        const longTermRecall = recallLongTermMemories(home, {
+          query: effectiveContent,
+          mentionLabels: mentions.map((m) => m.label),
+          limit: 5,
+          touchHitCount: true,
+        });
+        const longTermMemoryBlock = formatLongTermMemoryBlock(longTermRecall.recalled);
+        if (longTermRecall.recalled.length > 0) {
+          recorder.emit({
+            agentId: "main",
+            kind: "memory_event",
+            title: `跨会话长期记忆自动召回（命中 ${longTermRecall.recalled.length}/${longTermRecall.totalStored} 条）`,
+            source: {
+              file: "frontend/client/runtime/ai/long-term-memory.ts",
+              fn: "recallLongTermMemories",
+            },
+            data: {
+              phase: "recall",
+              query: effectiveContent.slice(0, 200),
+              totalStored: longTermRecall.totalStored,
+              recalledCount: longTermRecall.recalled.length,
+              items: longTermRecall.recalled.map((item) => ({
+                id: item.id,
+                kind: item.kind,
+                title: item.title,
+                content: item.content,
+                score: item.score,
+                matchedTerms: item.matchedTerms,
+                pinned: Boolean(item.pinned),
+              })),
+            },
           });
         }
-        emit({ type: "step_done", step: stepDone });
-        emit({ type: "text_delta", delta: replyMd });
+        const workerRoute = resolveRole("worker");
+        if (
+          !chatRoute.isFallback ||
+          !coordinatorRoute.isFallback ||
+          !workerRoute.isFallback ||
+          !compactRoute.isFallback
+        ) {
+          recorder.emit({
+            agentId: "main",
+            kind: "memory_event",
+            title: `多模型分级路由生效：chat=${chatRoute.settings.model} · coordinator=${coordinatorRoute.settings.model} · worker=${workerRoute.settings.model}`,
+            source: {
+              file: "frontend/client/runtime/ai/model-router.ts",
+              fn: "resolveAiSettingsForRole",
+            },
+            data: {
+              phase: "model_routing",
+              routes: {
+                chat: {
+                  model: chatRoute.settings.model,
+                  profileName: chatRoute.profileName,
+                  fallback: chatRoute.isFallback,
+                },
+                coordinator: {
+                  model: coordinatorRoute.settings.model,
+                  profileName: coordinatorRoute.profileName,
+                  fallback: coordinatorRoute.isFallback,
+                },
+                worker: {
+                  model: workerRoute.settings.model,
+                  profileName: workerRoute.profileName,
+                  fallback: workerRoute.isFallback,
+                },
+                compact: {
+                  model: compactRoute.settings.model,
+                  profileName: compactRoute.profileName,
+                  fallback: compactRoute.isFallback,
+                },
+              },
+            },
+          });
+        }
+        const system = [
+          baseSystemWithoutMemory,
+          longTermMemoryBlock ? `\n${longTermMemoryBlock}` : "",
+          compactedMemoryBlock ? `\n${compactedMemoryBlock}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const uncompactedPrepared = preparedMessages.filter(
+          (item) => item.seq > activeSummaryUptoSeq,
+        );
+        const activeSliceStart = Math.max(0, uncompactedPrepared.length - CHAT_HISTORY_WINDOW);
+        const activeIds = new Set(
+          uncompactedPrepared.slice(activeSliceStart).map((item) => item.id),
+        );
+
+        const historyDetailed = preparedMessages.map((item) => ({
+          index: item.index,
+          id: item.id,
+          seq: item.seq,
+          role: item.role,
+          compacted: item.seq <= activeSummaryUptoSeq,
+          inWindow: activeIds.has(item.id),
+          trimmedByWindow: item.seq > activeSummaryUptoSeq && !activeIds.has(item.id),
+          hasActionCards: item.hasActionCards,
+          injectedActionCardsText: item.injectedActionCardsText,
+          content: item.content,
+          tokensEstimated: item.tokensEstimated,
+        }));
+        const history = uncompactedPrepared.slice(activeSliceStart).map((item) => ({
+          role: item.role,
+          content: item.content,
+        }));
+        const userPrompt = mentions.length
+          ? `${effectiveContent}\n\n[引用实体]\n${formatMentionsContext(mentions)}`
+          : effectiveContent;
+        const collectedSkillProposals: ChatActionProposal[] = [];
+        const liveMcpTools = await buildMcpChatTools(state).catch(() => [] as ChatAgentTool[]);
+        const disabledToolsSet = new Set(state.disabledTools ?? []);
+        const tools = [
+          ...[
+            ...createChatAgentTools(apiOrigin, load, {
+              previewReviewNotification,
+              home,
+              sessionId,
+              recorder,
+            }),
+            ...buildSkillMetaTools({
+              sessionId,
+              mentions,
+              userMessage: effectiveContent,
+              settings: coordinatorRoute.settings,
+              signal: controller.signal,
+              recorder,
+              emitStep: (type, step) => emit({ type, step }),
+              emitProposal: (proposal) => emit({ type: "action_card", proposal }),
+              collectedProposals: collectedSkillProposals,
+            }),
+          ].filter((tool) => !disabledToolsSet.has(tool.name)),
+          ...liveMcpTools,
+        ];
+
+        recorder.emit({
+          agentId: "main",
+          kind: "context_assembled",
+          title: `上下文组装完成（窗口内 ${historyDetailed.filter((m) => m.inWindow).length}/${historyDetailed.length} 条历史 · ${tools.length} 个工具）`,
+          source: {
+            file: "frontend/client/agent-routes.ts",
+            fn: "POST /local/agent/sessions/:id/turns",
+          },
+          data: {
+            model: chatRoute.settings.model,
+            modelRole: chatRoute.role,
+            modelProfileId: chatRoute.profileId,
+            modelContextLimit: chatRoute.contextLimitOverride
+              ? { limit: chatRoute.contextLimitOverride, source: "known_model" }
+              : resolveModelContextLimit(chatRoute.settings.model),
+            historyWindow: CHAT_HISTORY_WINDOW,
+            totalHistoryMessages: historyDetailed.length,
+            compactedHistoryMessages: historyDetailed.filter((m) => m.compacted).length,
+            trimmedHistoryMessages: historyDetailed.filter((m) => m.trimmedByWindow).length,
+            ...(activeSummaryMd
+              ? {
+                  compaction: {
+                    uptoSeq: activeSummaryUptoSeq,
+                    tokensEstimated: estimateTokens(compactedMemoryBlock),
+                    summaryMd: activeSummaryMd,
+                  },
+                }
+              : {}),
+            systemParts: {
+              systemBase: systemParts.systemBase,
+              rules: systemParts.rules,
+              ruleCount: systemParts.ruleCount,
+              mentions: systemParts.mentions,
+              skillIndexPrompt,
+              inlineSkillPrompt,
+              longTermMemoryBlock,
+              compactedMemoryBlock,
+            },
+            system,
+            systemTokensEstimated: estimateTokens(system),
+            history: historyDetailed,
+            userPrompt,
+            userPromptTokensEstimated: estimateTokens(userPrompt),
+            mentions,
+            skillSummaries,
+            mcpToolsCount: liveMcpTools.length,
+            toolsCount: tools.length,
+          },
+        });
+
+        const turnThreadId = `chat-turn-${sessionId.slice(0, 8)}-${randomUUID().slice(0, 8)}`;
+        const turnCheckpointer = new LazyInterruptFileCheckpointer<ChatAgentGraphState>(home);
+        const result = await runChatAgentTurn({
+          settings: chatRoute.settings,
+          system,
+          history,
+          userMessage: userPrompt,
+          tools,
+          signal: controller.signal,
+          recorder,
+          sessionId,
+          threadId: turnThreadId,
+          checkpointer: turnCheckpointer,
+          externalProposalCount: () => collectedSkillProposals.length,
+          emit,
+        });
+        const allSteps = streamedSteps.length > 0 ? streamedSteps : result.steps;
+        const allProposals = [...collectedSkillProposals, ...result.proposals];
+
         const savedAssistant = await apiJson<ChatMessageDto & { action_cards?: ActionCardDto[] }>(
           apiOrigin,
           `/api/chats/${encodeURIComponent(sessionId)}/messages`,
@@ -1356,10 +2019,10 @@ export function registerAgentRoutes(
             method: "POST",
             body: JSON.stringify({
               role: "assistant",
-              content_md: replyMd,
-              steps: sanitizeSteps([stepDone]),
+              content_md: result.content,
+              steps: sanitizeSteps(allSteps),
               status: "completed",
-              action_cards: [],
+              action_cards: sanitizeActionCards(allProposals),
             }),
           },
         );
@@ -1368,35 +2031,52 @@ export function registerAgentRoutes(
           throw new AgentApiError(
             extractApiError(
               savedAssistant.body,
-              `保存压缩结果失败（HTTP ${savedAssistant.status}）`,
+              `保存对话回复失败（HTTP ${savedAssistant.status}）`,
             ),
             {
-              stage: "persist_compaction_message",
+              stage: "persist_assistant_message",
               method: "POST",
               endpoint,
               httpStatus: savedAssistant.status,
               responseBody: savedAssistant.body,
+              actionCardIntents: allProposals.map((item) => item.intent),
+              stepCount: allSteps.length,
             },
           );
         }
+
+        if (result.status === "interrupted" && result.threadId) {
+          bindInterruptedApprovalCards(
+            turnCheckpointer,
+            result.threadId,
+            savedAssistant.body?.id,
+            savedAssistant.body?.action_cards,
+          );
+        }
+
+        rememberUsage(sessionId, result.usage);
         if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
         recorder.finish("succeeded");
-        sendSse(raw, "persisted", {
+
+        activeTurn.emit("persisted", {
           message: savedAssistant.body,
           title: updatedTitle || session.title,
         });
-        sendSse(raw, "done", {
-          content: replyMd,
-          steps: [stepDone],
-          proposals: [],
-          usage: { rounds: 1 },
+        activeTurn.emit("done", {
+          content: result.content,
+          steps: allSteps,
+          proposals: allProposals,
+          usage: result.usage,
+          status: result.status,
+          ...(result.threadId ? { threadId: result.threadId } : {}),
+          ...(result.checkpointId ? { checkpointId: result.checkpointId } : {}),
         });
       } catch (failure) {
         const message = controller.signal.aborted
           ? "已停止本次生成"
           : failure instanceof Error
             ? failure.message
-            : "会话压缩失败";
+            : "AI 对话执行失败";
         const savedErr = await persistErrorMessage(message, streamedSteps);
         if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
         recorder.finish(
@@ -1404,659 +2084,31 @@ export function registerAgentRoutes(
           message,
           controller.signal.aborted ? undefined : buildFailureDiagnostic(failure),
         );
-        sendSse(raw, "error", { message });
-      } finally {
-        if (!raw.writableEnded) raw.end();
+        activeTurn.emit("error", { message });
       }
-      return;
-    }
+    };
 
-    if (requestedSkillId && !explicitSkillDoc) {
-      const message = `未找到 Skill：/${requestedSkillId}`;
-      recorder.finish("failed", message);
-      await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
-        method: "POST",
-        body: JSON.stringify({
-          role: "assistant",
-          content_md: "",
-          status: "error",
-          error_message: message,
-        }),
-      });
-      if (!raw.writableEnded) {
-        sendSse(raw, "error", { message });
-        raw.end();
-      }
-      return;
-    }
-
-    if (requestedSkillId && isSkillDisabled(requestedSkillId, home)) {
-      const message = `Skill「/${requestedSkillId}」已在设置中停用，可在「设置 → Skills 管理」重新启用。`;
-      recorder.finish("failed", message, {
-        stage: "skill_disabled_guard",
-        skillId: requestedSkillId,
-      });
-      await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
-        method: "POST",
-        body: JSON.stringify({
-          role: "assistant",
-          content_md: "",
-          status: "error",
-          error_message: message,
-        }),
-      });
-      if (!raw.writableEnded) {
-        sendSse(raw, "error", { message });
-        raw.end();
-      }
-      return;
-    }
-
-    // Explicit isolated Skill direct execution (skips intent-routing LLM round & survives tab switch when longRunning=true)
-    if (isExplicitIsolated && explicitSkillDoc) {
-      rememberSkill(sessionId, explicitSkillDoc.manifest.id);
-      const skillRoute = resolveRole(explicitSkillDoc.manifest.modelRole || "coordinator");
-      const previousSkillReport =
-        explicitSkillDoc.manifest.id === "code-search"
-          ? [...(session.messages ?? [])]
-              .reverse()
-              .find((item) => item.role === "assistant" && item.content_md.trim())?.content_md || ""
-          : undefined;
-      recorder.emit({
-        agentId: "coordinator",
-        kind: "context_assembled",
-        title: `显式直调隔离 Skill /${explicitSkillDoc.manifest.id}（跳过主对话意图路由）`,
-        source: {
-          file: "frontend/client/agent-routes.ts",
-          fn: "POST /local/agent/sessions/:id/turns",
-        },
-        data: {
-          mode: "isolated",
-          skillId: explicitSkillDoc.manifest.id,
-          skillName: explicitSkillDoc.manifest.name,
-          modelRole: skillRoute.role,
-          modelProfileId: skillRoute.profileId,
-          model: skillRoute.settings.model,
-          longRunning: explicitSkillDoc.manifest.longRunning,
-          skillPrompt: explicitSkillDoc.prompt,
-          userMessage: effectiveContent,
-          mentions,
-          ...(previousSkillReport ? { previousSkillReport } : {}),
-        },
-      });
-      let streamedText = "";
-      const { job, promise } = startSkillChatJob({
-        skillId: explicitSkillDoc.manifest.id,
-        sessionId,
-        invocation: {
-          home,
-          apiOrigin,
-          loadState: load,
-          settings: skillRoute.settings,
-          resolveSettingsForRole: resolveRole,
-          userMessage: effectiveContent,
-          mentions,
-          ...(previousSkillReport ? { previousSkillReport } : {}),
-          ensureReleaseAudit,
-          recorder,
-        },
-        signal: controller.signal,
-        onStepStart: (step) => emit({ type: "step_start", step }),
-        onStepUpdate: (step) => emit({ type: "step_update", step }),
-        onStepDone: (step) => emit({ type: "step_done", step }),
-        onProposal: (proposal) => emit({ type: "action_card", proposal }),
-        onTextDelta: (delta) => {
-          if (!delta) return;
-          streamedText += delta;
-          emit({ type: "text_delta", delta });
-        },
-        onFinished: async (finishedJob) => {
-          if (finishedJob.state === "succeeded") {
-            const usage: ChatAgentTurnUsage = {
-              rounds: 1,
-              ...(finishedJob.usageTokens
-                ? {
-                    last_prompt_tokens: finishedJob.usageTokens,
-                    total_prompt_tokens: finishedJob.usageTokens,
-                  }
-                : {}),
-            };
-            rememberUsage(sessionId, usage);
-            const savedAssistant = await apiJson<
-              ChatMessageDto & { action_cards?: ActionCardDto[] }
-            >(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
-              method: "POST",
-              body: JSON.stringify({
-                role: "assistant",
-                content_md: finishedJob.markdown,
-                steps: sanitizeSteps(finishedJob.steps),
-                status: "completed",
-                action_cards: sanitizeActionCards(finishedJob.proposals),
-              }),
-            });
-            if (!savedAssistant.ok) {
-              const endpoint = `/api/chats/${encodeURIComponent(sessionId)}/messages`;
-              const saveErr = extractApiError(
-                savedAssistant.body,
-                `保存 Skill 回复失败（HTTP ${savedAssistant.status}）`,
-              );
-              recorder.finish("failed", saveErr, {
-                stage: "persist_skill_message",
-                method: "POST",
-                endpoint,
-                httpStatus: savedAssistant.status,
-                responseBody: savedAssistant.body,
-                actionCardIntents: finishedJob.proposals.map((item) => item.intent),
-              });
-              sendSse(raw, "error", { message: saveErr });
-              if (!raw.writableEnded) raw.end();
-              return;
-            }
-            if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
-            recorder.finish("succeeded");
-            if (!raw.writableEnded) {
-              if (!streamedText) {
-                sendSse(raw, "text_delta", { delta: finishedJob.markdown });
-              } else {
-                const normalizedStreamed = streamedText.trimStart();
-                if (finishedJob.markdown.startsWith(normalizedStreamed)) {
-                  const tail = finishedJob.markdown.slice(normalizedStreamed.length);
-                  if (tail) sendSse(raw, "text_delta", { delta: tail });
-                }
-              }
-              sendSse(raw, "usage", { usage });
-              sendSse(raw, "persisted", {
-                message: savedAssistant.body,
-                title: updatedTitle || session.title,
-              });
-              sendSse(raw, "done", {
-                content: finishedJob.markdown,
-                steps: finishedJob.steps,
-                proposals: finishedJob.proposals,
-                usage,
-              });
-              raw.end();
-            }
-          } else {
-            const errMsg = finishedJob.error || "Skill 执行失败";
-            const savedErr = await persistErrorMessage(errMsg, finishedJob.steps);
-            if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
-            recorder.finish(finishedJob.state === "cancelled" ? "cancelled" : "failed", errMsg);
-            sendSse(raw, "error", { message: errMsg });
-            if (!raw.writableEnded) raw.end();
-          }
-        },
-      });
-
-      sendSse(raw, "skill_job", {
-        jobId: job.id,
-        skillId: explicitSkillDoc.manifest.id,
-        longRunning: explicitSkillDoc.manifest.longRunning,
-      });
-
-      if (explicitSkillDoc.manifest.longRunning) {
-        // Keep HTTP SSE stream alive until either the job finishes OR the client disconnects;
-        // on disconnect the background job keeps running and persists the final message in onFinished.
-        await Promise.race([
-          promise.catch(() => undefined),
-          new Promise<void>((resolve) => {
-            if (raw.destroyed || raw.writableEnded) resolve();
-            else raw.once("close", () => resolve());
-          }),
-        ]);
-        if (
-          !raw.writableEnded &&
-          (job.state === "succeeded" || job.state === "failed" || job.state === "cancelled")
-        ) {
-          raw.end();
+    void runDetachedTurn()
+      .catch((unexpected) => {
+        const message = controller.signal.aborted
+          ? "已停止本次生成"
+          : unexpected instanceof Error
+            ? unexpected.message
+            : "AI 对话执行失败";
+        try {
+          recorder.finish(
+            controller.signal.aborted ? "cancelled" : "failed",
+            message,
+            controller.signal.aborted ? undefined : buildFailureDiagnostic(unexpected),
+          );
+        } catch {
+          // ignore recorder error during shutdown
         }
-        return;
-      }
-
-      await promise.catch(() => undefined);
-      if (!raw.writableEnded) raw.end();
-      return;
-    }
-
-    const skillSummaries = listActiveSkillSummaries(home);
-    const skillIndexPrompt = buildSkillIndexPrompt(skillSummaries);
-    const inlineSkillPrompt =
-      explicitSkillDoc && explicitSkillDoc.manifest.mode === "inline"
-        ? (() => {
-            rememberSkill(sessionId, explicitSkillDoc.manifest.id);
-            return `\n[已激活 Skill：/${explicitSkillDoc.manifest.id}（${explicitSkillDoc.manifest.name}）]\n${explicitSkillDoc.prompt}`;
-          })()
-        : "";
-    const systemParts = buildChatAgentSystemPromptParts({
-      today: todayDateString(),
-      localRoot: state.root,
-      mentionsContext: formatMentionsContext(mentions),
-      enabledSkillIds: skillSummaries.map((item) => item.id),
-    });
-    const baseSystemWithoutMemory = [
-      systemParts.systemBase,
-      systemParts.rules,
-      systemParts.mentions ? `\n${systemParts.mentions}` : "",
-      skillIndexPrompt ? `\n${skillIndexPrompt}` : "",
-      inlineSkillPrompt,
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const rawSessionMessages = session.messages ?? [];
-    const preparedMessages = rawSessionMessages.map((item, idx) => {
-      const cardSummary = formatActionCardsForHistory(item.action_cards);
-      const assembledContent = cardSummary
-        ? `${item.content_md}\n\n[历史操作卡片状态]\n${cardSummary}`.trim()
-        : item.content_md;
-      return {
-        index: idx,
-        id: item.id,
-        seq: typeof item.seq === "number" && item.seq > 0 ? item.seq : idx + 1,
-        role: item.role,
-        hasActionCards: Boolean(cardSummary),
-        injectedActionCardsText: cardSummary,
-        content: assembledContent,
-        tokensEstimated: estimateTokens(assembledContent),
-      };
-    });
-
-    let activeSummaryMd = (session.summary_md || "").trim();
-    let activeSummaryUptoSeq = Math.max(0, Number(session.summary_upto_seq || 0));
-    const chatContextLimit =
-      chatRoute.contextLimitOverride || resolveModelContextLimit(chatRoute.settings.model).limit;
-
-    const autoCompactDecision = evaluateCompactionNeed({
-      messages: preparedMessages.map((m) => ({
-        id: m.id,
-        seq: m.seq,
-        role: m.role,
-        content: m.content,
-      })),
-      existingSummaryUptoSeq: activeSummaryUptoSeq,
-      contextLimit: chatContextLimit,
-      baseOverheadTokens: estimateTokens(baseSystemWithoutMemory) + 2500,
-    });
-
-    try {
-      if (autoCompactDecision.shouldCompact) {
-        const compactStep: ChatAgentStep = {
-          id: "step-auto-compact",
-          kind: "tool",
-          title: "自动压缩早期会话上下文",
-          subtitle: `Compaction · ${compactRoute.settings.model}`,
-          tool_name: "compact_session",
-          duration_ms: 0,
-          status: "running",
-          summary: `正在折叠 ${autoCompactDecision.messagesToFold.length} 条早期消息…`,
-          detail: "",
-        };
-        const compactStarted = Date.now();
-        emit({ type: "step_start", step: compactStep });
-        const compacted = await compactConversationHistory({
-          settings: compactRoute.settings,
-          previousSummary: activeSummaryMd,
-          messagesToFold: autoCompactDecision.messagesToFold,
-          signal: controller.signal,
-          recorder,
-        });
-        activeSummaryMd = compacted.summaryMd;
-        activeSummaryUptoSeq = compacted.uptoSeq;
-        await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            summary_md: activeSummaryMd,
-            summary_upto_seq: activeSummaryUptoSeq,
-          }),
-        });
-        const compactDone: ChatAgentStep = {
-          ...compactStep,
-          duration_ms: Math.max(1, Date.now() - compactStarted),
-          status: "completed",
-          summary: `已自动折叠 ${compacted.foldedCount} 条早期消息，节省约 ${compacted.savedTokens} Tokens`,
-          detail: activeSummaryMd.slice(0, 3000),
-        };
-        emit({ type: "step_done", step: compactDone });
-        sendSse(raw, "compaction", {
-          summary_md: activeSummaryMd,
-          summary_upto_seq: activeSummaryUptoSeq,
-          folded_count: compacted.foldedCount,
-          saved_tokens: compacted.savedTokens,
-        });
-        const extractedMemories = extractDurableMemoriesFromCompaction(
-          home,
-          activeSummaryMd,
-          sessionId,
-        );
-        recorder.emit({
-          agentId: "main",
-          kind: "memory_event",
-          durationMs: compactDone.duration_ms,
-          title: `自动会话压缩（折叠 ${compacted.foldedCount} 条，节省约 ${compacted.savedTokens} Tokens${extractedMemories.length ? `，沉淀 ${extractedMemories.length} 条长期记忆` : ""}）`,
-          source: {
-            file: "frontend/client/runtime/ai/compaction.ts",
-            fn: "compactConversationHistory",
-          },
-          data: {
-            phase: "compaction",
-            mode: "auto",
-            reason: autoCompactDecision.reason,
-            model: compactRoute.settings.model,
-            profileId: compactRoute.profileId,
-            foldedCount: compacted.foldedCount,
-            uptoSeq: activeSummaryUptoSeq,
-            savedTokens: compacted.savedTokens,
-            usedFallback: compacted.usedFallback,
-            extractedMemories: extractedMemories.map((m) => ({
-              id: m.id,
-              kind: m.kind,
-              title: m.title,
-            })),
-          },
-        });
-        recorder.emit({
-          agentId: "main",
-          kind: "guardrail_event",
-          durationMs: compactDone.duration_ms,
-          title: `自动触发会话压缩（${autoCompactDecision.reason}，折叠 ${compacted.foldedCount} 条）`,
-          source: {
-            file: "frontend/client/agent-routes.ts",
-            fn: "POST /local/agent/sessions/:id/turns",
-          },
-          data: {
-            rule: "P-18_auto_compaction",
-            reason: autoCompactDecision.reason,
-            model: compactRoute.settings.model,
-            profileId: compactRoute.profileId,
-            foldedCount: compacted.foldedCount,
-            uptoSeq: activeSummaryUptoSeq,
-            savedTokens: compacted.savedTokens,
-            usedFallback: compacted.usedFallback,
-          },
-        });
-      }
-
-      const compactedMemoryBlock = formatCompactedMemoryBlock(
-        activeSummaryMd,
-        activeSummaryUptoSeq,
-      );
-      const longTermRecall = recallLongTermMemories(home, {
-        query: effectiveContent,
-        mentionLabels: mentions.map((m) => m.label),
-        limit: 5,
-        touchHitCount: true,
+        activeTurn.emit("error", { message });
+      })
+      .finally(() => {
+        activeTurn.finish();
       });
-      const longTermMemoryBlock = formatLongTermMemoryBlock(longTermRecall.recalled);
-      if (longTermRecall.recalled.length > 0) {
-        recorder.emit({
-          agentId: "main",
-          kind: "memory_event",
-          title: `跨会话长期记忆自动召回（命中 ${longTermRecall.recalled.length}/${longTermRecall.totalStored} 条）`,
-          source: {
-            file: "frontend/client/runtime/ai/long-term-memory.ts",
-            fn: "recallLongTermMemories",
-          },
-          data: {
-            phase: "recall",
-            query: effectiveContent.slice(0, 200),
-            totalStored: longTermRecall.totalStored,
-            recalledCount: longTermRecall.recalled.length,
-            items: longTermRecall.recalled.map((item) => ({
-              id: item.id,
-              kind: item.kind,
-              title: item.title,
-              content: item.content,
-              score: item.score,
-              matchedTerms: item.matchedTerms,
-              pinned: Boolean(item.pinned),
-            })),
-          },
-        });
-      }
-      const workerRoute = resolveRole("worker");
-      if (
-        !chatRoute.isFallback ||
-        !coordinatorRoute.isFallback ||
-        !workerRoute.isFallback ||
-        !compactRoute.isFallback
-      ) {
-        recorder.emit({
-          agentId: "main",
-          kind: "memory_event",
-          title: `多模型分级路由生效：chat=${chatRoute.settings.model} · coordinator=${coordinatorRoute.settings.model} · worker=${workerRoute.settings.model}`,
-          source: {
-            file: "frontend/client/runtime/ai/model-router.ts",
-            fn: "resolveAiSettingsForRole",
-          },
-          data: {
-            phase: "model_routing",
-            routes: {
-              chat: {
-                model: chatRoute.settings.model,
-                profileName: chatRoute.profileName,
-                fallback: chatRoute.isFallback,
-              },
-              coordinator: {
-                model: coordinatorRoute.settings.model,
-                profileName: coordinatorRoute.profileName,
-                fallback: coordinatorRoute.isFallback,
-              },
-              worker: {
-                model: workerRoute.settings.model,
-                profileName: workerRoute.profileName,
-                fallback: workerRoute.isFallback,
-              },
-              compact: {
-                model: compactRoute.settings.model,
-                profileName: compactRoute.profileName,
-                fallback: compactRoute.isFallback,
-              },
-            },
-          },
-        });
-      }
-      const system = [
-        baseSystemWithoutMemory,
-        longTermMemoryBlock ? `\n${longTermMemoryBlock}` : "",
-        compactedMemoryBlock ? `\n${compactedMemoryBlock}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
-
-      const uncompactedPrepared = preparedMessages.filter(
-        (item) => item.seq > activeSummaryUptoSeq,
-      );
-      const activeSliceStart = Math.max(0, uncompactedPrepared.length - CHAT_HISTORY_WINDOW);
-      const activeIds = new Set(uncompactedPrepared.slice(activeSliceStart).map((item) => item.id));
-
-      const historyDetailed = preparedMessages.map((item) => ({
-        index: item.index,
-        id: item.id,
-        seq: item.seq,
-        role: item.role,
-        compacted: item.seq <= activeSummaryUptoSeq,
-        inWindow: activeIds.has(item.id),
-        trimmedByWindow: item.seq > activeSummaryUptoSeq && !activeIds.has(item.id),
-        hasActionCards: item.hasActionCards,
-        injectedActionCardsText: item.injectedActionCardsText,
-        content: item.content,
-        tokensEstimated: item.tokensEstimated,
-      }));
-      const history = uncompactedPrepared.slice(activeSliceStart).map((item) => ({
-        role: item.role,
-        content: item.content,
-      }));
-      const userPrompt = mentions.length
-        ? `${effectiveContent}\n\n[引用实体]\n${formatMentionsContext(mentions)}`
-        : effectiveContent;
-      const collectedSkillProposals: ChatActionProposal[] = [];
-      const liveMcpTools = await buildMcpChatTools(state).catch(() => [] as ChatAgentTool[]);
-      const disabledToolsSet = new Set(state.disabledTools ?? []);
-      const tools = [
-        ...[
-          ...createChatAgentTools(apiOrigin, load, {
-            previewReviewNotification,
-            home,
-            sessionId,
-            recorder,
-          }),
-          ...buildSkillMetaTools({
-            sessionId,
-            mentions,
-            userMessage: effectiveContent,
-            settings: coordinatorRoute.settings,
-            signal: controller.signal,
-            recorder,
-            emitStep: (type, step) => emit({ type, step }),
-            emitProposal: (proposal) => emit({ type: "action_card", proposal }),
-            collectedProposals: collectedSkillProposals,
-          }),
-        ].filter((tool) => !disabledToolsSet.has(tool.name)),
-        ...liveMcpTools,
-      ];
-
-      recorder.emit({
-        agentId: "main",
-        kind: "context_assembled",
-        title: `上下文组装完成（窗口内 ${historyDetailed.filter((m) => m.inWindow).length}/${historyDetailed.length} 条历史 · ${tools.length} 个工具）`,
-        source: {
-          file: "frontend/client/agent-routes.ts",
-          fn: "POST /local/agent/sessions/:id/turns",
-        },
-        data: {
-          model: chatRoute.settings.model,
-          modelRole: chatRoute.role,
-          modelProfileId: chatRoute.profileId,
-          modelContextLimit: chatRoute.contextLimitOverride
-            ? { limit: chatRoute.contextLimitOverride, source: "known_model" }
-            : resolveModelContextLimit(chatRoute.settings.model),
-          historyWindow: CHAT_HISTORY_WINDOW,
-          totalHistoryMessages: historyDetailed.length,
-          compactedHistoryMessages: historyDetailed.filter((m) => m.compacted).length,
-          trimmedHistoryMessages: historyDetailed.filter((m) => m.trimmedByWindow).length,
-          ...(activeSummaryMd
-            ? {
-                compaction: {
-                  uptoSeq: activeSummaryUptoSeq,
-                  tokensEstimated: estimateTokens(compactedMemoryBlock),
-                  summaryMd: activeSummaryMd,
-                },
-              }
-            : {}),
-          systemParts: {
-            systemBase: systemParts.systemBase,
-            rules: systemParts.rules,
-            ruleCount: systemParts.ruleCount,
-            mentions: systemParts.mentions,
-            skillIndexPrompt,
-            inlineSkillPrompt,
-            longTermMemoryBlock,
-            compactedMemoryBlock,
-          },
-          system,
-          systemTokensEstimated: estimateTokens(system),
-          history: historyDetailed,
-          userPrompt,
-          userPromptTokensEstimated: estimateTokens(userPrompt),
-          mentions,
-          skillSummaries,
-          mcpToolsCount: liveMcpTools.length,
-          toolsCount: tools.length,
-        },
-      });
-
-      const turnThreadId = `chat-turn-${sessionId.slice(0, 8)}-${randomUUID().slice(0, 8)}`;
-      const turnCheckpointer = new LazyInterruptFileCheckpointer<ChatAgentGraphState>(home);
-      const result = await runChatAgentTurn({
-        settings: chatRoute.settings,
-        system,
-        history,
-        userMessage: userPrompt,
-        tools,
-        signal: controller.signal,
-        recorder,
-        sessionId,
-        threadId: turnThreadId,
-        checkpointer: turnCheckpointer,
-        externalProposalCount: () => collectedSkillProposals.length,
-        emit,
-      });
-      const allSteps = streamedSteps.length > 0 ? streamedSteps : result.steps;
-      const allProposals = [...collectedSkillProposals, ...result.proposals];
-
-      const savedAssistant = await apiJson<ChatMessageDto & { action_cards?: ActionCardDto[] }>(
-        apiOrigin,
-        `/api/chats/${encodeURIComponent(sessionId)}/messages`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            role: "assistant",
-            content_md: result.content,
-            steps: sanitizeSteps(allSteps),
-            status: "completed",
-            action_cards: sanitizeActionCards(allProposals),
-          }),
-        },
-      );
-      if (!savedAssistant.ok) {
-        const endpoint = `/api/chats/${encodeURIComponent(sessionId)}/messages`;
-        throw new AgentApiError(
-          extractApiError(savedAssistant.body, `保存对话回复失败（HTTP ${savedAssistant.status}）`),
-          {
-            stage: "persist_assistant_message",
-            method: "POST",
-            endpoint,
-            httpStatus: savedAssistant.status,
-            responseBody: savedAssistant.body,
-            actionCardIntents: allProposals.map((item) => item.intent),
-            stepCount: allSteps.length,
-          },
-        );
-      }
-
-      if (result.status === "interrupted" && result.threadId) {
-        bindInterruptedApprovalCards(
-          turnCheckpointer,
-          result.threadId,
-          savedAssistant.body?.id,
-          savedAssistant.body?.action_cards,
-        );
-      }
-
-      rememberUsage(sessionId, result.usage);
-      if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
-      recorder.finish("succeeded");
-
-      sendSse(raw, "persisted", {
-        message: savedAssistant.body,
-        title: updatedTitle || session.title,
-      });
-      sendSse(raw, "done", {
-        content: result.content,
-        steps: allSteps,
-        proposals: allProposals,
-        usage: result.usage,
-        status: result.status,
-        ...(result.threadId ? { threadId: result.threadId } : {}),
-        ...(result.checkpointId ? { checkpointId: result.checkpointId } : {}),
-      });
-    } catch (failure) {
-      const message = controller.signal.aborted
-        ? "已停止本次生成"
-        : failure instanceof Error
-          ? failure.message
-          : "AI 对话执行失败";
-      const savedErr = await persistErrorMessage(message, streamedSteps);
-      if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
-      recorder.finish(
-        controller.signal.aborted ? "cancelled" : "failed",
-        message,
-        controller.signal.aborted ? undefined : buildFailureDiagnostic(failure),
-      );
-      sendSse(raw, "error", { message });
-    } finally {
-      if (!raw.writableEnded) raw.end();
-    }
   });
 
   app.post("/local/agent/sessions/:id/resume", async (request, reply) => {
@@ -2078,149 +2130,189 @@ export function registerAgentRoutes(
       });
     }
 
+    const reservation = turnManager.reserve(sessionId);
+    if (!reservation) {
+      return reply.code(409).send({
+        code: "TURN_ALREADY_RUNNING",
+        message: "当前对话正在生成中，请等待完成或先点击停止",
+      });
+    }
+
     const state = load();
     const resolveRole = createRoleSettingsResolver(load);
     const chatRoute = resolveRole("chat");
     const coordinatorRoute = resolveRole("coordinator");
-    if (!chatRoute.settings.baseUrl || !chatRoute.settings.model || !chatRoute.settings.apiKey) {
-      return reply.code(400).send({
-        code: "AI_NOT_CONFIGURED",
-        message: "请先在设置页配置并保存当前电脑的 AI 模型地址、模型名称和 API Key",
-      });
-    }
+    let diskCheckpointer: FileCheckpointer<ChatAgentGraphState>;
+    let latestCp: NonNullable<ReturnType<FileCheckpointer<ChatAgentGraphState>["latest"]>>;
+    const resolutions: ToolApprovalResolution[] = [];
+    let recorder: FlightRecorder;
+    let turn: ReturnType<AgentTurnManager["start"]>;
 
-    const diskCheckpointer = new FileCheckpointer<ChatAgentGraphState>(home);
-    const latestCp = diskCheckpointer.latest(threadId);
-    if (!latestCp) {
-      return reply.code(404).send({
-        code: "CHECKPOINT_NOT_FOUND",
-        message: `未找到检查点线程：${threadId}`,
-      });
-    }
-    if (latestCp.state.sessionId && latestCp.state.sessionId !== sessionId) {
-      return reply.code(403).send({
-        code: "CHECKPOINT_SESSION_MISMATCH",
-        message: "检查点线程不属于当前对话会话",
-      });
-    }
-    if (latestCp.status !== "interrupted") {
-      return reply.code(409).send({
-        code: "CHECKPOINT_NOT_INTERRUPTED",
-        message: `该检查点当前状态为 ${latestCp.status}，无需再次恢复`,
-      });
-    }
+    try {
+      if (!chatRoute.settings.baseUrl || !chatRoute.settings.model || !chatRoute.settings.apiKey) {
+        return reply.code(400).send({
+          code: "AI_NOT_CONFIGURED",
+          message: "请先在设置页配置并保存当前电脑的 AI 模型地址、模型名称和 API Key",
+        });
+      }
 
-    const pendingApprovals = Array.isArray(latestCp.state.pendingApprovals)
-      ? latestCp.state.pendingApprovals
-      : [];
-    if (pendingApprovals.length === 0) {
-      return reply.code(409).send({
-        code: "NO_PENDING_APPROVALS",
-        message: "该检查点没有待回填的工具审批项",
-      });
-    }
+      diskCheckpointer = new FileCheckpointer<ChatAgentGraphState>(home);
+      const loadedCp = diskCheckpointer.latest(threadId);
+      if (!loadedCp) {
+        return reply.code(404).send({
+          code: "CHECKPOINT_NOT_FOUND",
+          message: `未找到检查点线程：${threadId}`,
+        });
+      }
+      latestCp = loadedCp;
+      if (latestCp.state.sessionId && latestCp.state.sessionId !== sessionId) {
+        return reply.code(403).send({
+          code: "CHECKPOINT_SESSION_MISMATCH",
+          message: "检查点线程不属于当前对话会话",
+        });
+      }
+      if (latestCp.status !== "interrupted") {
+        return reply.code(409).send({
+          code: "CHECKPOINT_NOT_INTERRUPTED",
+          message: `该检查点当前状态为 ${latestCp.status}，无需再次恢复`,
+        });
+      }
 
-    // Fallback map from session messages if any pending approval missed bound cardId
-    let fallbackCardsByToolCallId: Map<string, ActionCardDto> | null = null;
-    const ensureFallbackCards = async () => {
-      if (fallbackCardsByToolCallId) return fallbackCardsByToolCallId;
-      fallbackCardsByToolCallId = new Map();
-      const sessionRes = await apiJson<ChatSessionDto>(
-        apiOrigin,
-        `/api/chats/${encodeURIComponent(sessionId)}`,
-      );
-      if (sessionRes.ok) {
-        for (const msg of sessionRes.body.messages ?? []) {
-          for (const card of msg.action_cards ?? []) {
-            const tcId =
-              card.preview && typeof card.preview.checkpoint_tool_call_id === "string"
-                ? card.preview.checkpoint_tool_call_id
-                : "";
-            if (tcId) fallbackCardsByToolCallId.set(tcId, card);
+      const pendingApprovals = Array.isArray(latestCp.state.pendingApprovals)
+        ? latestCp.state.pendingApprovals
+        : [];
+      if (pendingApprovals.length === 0) {
+        return reply.code(409).send({
+          code: "NO_PENDING_APPROVALS",
+          message: "该检查点没有待回填的工具审批项",
+        });
+      }
+
+      // Fallback map from session messages if any pending approval missed bound cardId
+      let fallbackCardsByToolCallId: Map<string, ActionCardDto> | null = null;
+      const ensureFallbackCards = async () => {
+        if (fallbackCardsByToolCallId) return fallbackCardsByToolCallId;
+        fallbackCardsByToolCallId = new Map();
+        const sessionRes = await apiJson<ChatSessionDto>(
+          apiOrigin,
+          `/api/chats/${encodeURIComponent(sessionId)}`,
+        );
+        if (sessionRes.ok) {
+          for (const msg of sessionRes.body.messages ?? []) {
+            for (const card of msg.action_cards ?? []) {
+              const tcId =
+                card.preview && typeof card.preview.checkpoint_tool_call_id === "string"
+                  ? card.preview.checkpoint_tool_call_id
+                  : "";
+              if (tcId) fallbackCardsByToolCallId.set(tcId, card);
+            }
           }
         }
-      }
-      return fallbackCardsByToolCallId;
-    };
+        return fallbackCardsByToolCallId;
+      };
 
-    const resolutions: ToolApprovalResolution[] = [];
-    for (const pending of pendingApprovals) {
-      let card: ActionCardDto | undefined;
-      const lookupCardId =
-        pending.cardId || (pendingApprovals.length === 1 && hintCardId ? hintCardId : "");
-      if (lookupCardId) {
-        const cardRes = await apiJson<ActionCardDto>(
-          apiOrigin,
-          `/api/chats/actions/${encodeURIComponent(lookupCardId)}`,
-        );
-        if (cardRes.ok) card = cardRes.body;
-      }
-      if (!card) {
-        const map = await ensureFallbackCards();
-        card = map.get(pending.toolCallId);
-      }
-      if (!card) continue;
+      for (const pending of pendingApprovals) {
+        let card: ActionCardDto | undefined;
+        const lookupCardId =
+          pending.cardId || (pendingApprovals.length === 1 && hintCardId ? hintCardId : "");
+        if (lookupCardId) {
+          const cardRes = await apiJson<ActionCardDto>(
+            apiOrigin,
+            `/api/chats/actions/${encodeURIComponent(lookupCardId)}`,
+          );
+          if (cardRes.ok) card = cardRes.body;
+        }
+        if (!card) {
+          const map = await ensureFallbackCards();
+          card = map.get(pending.toolCallId);
+        }
+        if (!card) continue;
 
-      if (card.status === "succeeded") {
-        const executedArgs =
-          card.payload?.arguments &&
-          typeof card.payload.arguments === "object" &&
-          !Array.isArray(card.payload.arguments)
-            ? (card.payload.arguments as Record<string, unknown>)
-            : pending.args;
-        resolutions.push({
-          toolCallId: pending.toolCallId,
-          cardId: card.id,
-          status: "succeeded",
-          executedArgs,
-          output: {
-            server: String(
-              card.result?.server_name || card.payload?.server_name || pending.serverName || "",
-            ),
-            tool: String(card.result?.tool_name || card.payload?.tool_name || pending.toolName),
-            text: typeof card.result?.text === "string" ? card.result.text : "",
-            ...(card.result?.structured !== undefined
-              ? { structured: card.result.structured }
-              : {}),
-          },
-        });
-      } else if (card.status === "failed") {
-        resolutions.push({
-          toolCallId: pending.toolCallId,
-          cardId: card.id,
-          status: "failed",
-          error: card.error_message || "MCP 工具执行失败",
-        });
-      } else if (card.status === "cancelled") {
-        resolutions.push({
-          toolCallId: pending.toolCallId,
-          cardId: card.id,
-          status: "cancelled",
+        if (card.status === "succeeded") {
+          const executedArgs =
+            card.payload?.arguments &&
+            typeof card.payload.arguments === "object" &&
+            !Array.isArray(card.payload.arguments)
+              ? (card.payload.arguments as Record<string, unknown>)
+              : pending.args;
+          resolutions.push({
+            toolCallId: pending.toolCallId,
+            cardId: card.id,
+            status: "succeeded",
+            executedArgs,
+            output: {
+              server: String(
+                card.result?.server_name || card.payload?.server_name || pending.serverName || "",
+              ),
+              tool: String(card.result?.tool_name || card.payload?.tool_name || pending.toolName),
+              text: typeof card.result?.text === "string" ? card.result.text : "",
+              ...(card.result?.structured !== undefined
+                ? { structured: card.result.structured }
+                : {}),
+            },
+          });
+        } else if (card.status === "failed") {
+          resolutions.push({
+            toolCallId: pending.toolCallId,
+            cardId: card.id,
+            status: "failed",
+            error: card.error_message || "MCP 工具执行失败",
+          });
+        } else if (card.status === "cancelled") {
+          resolutions.push({
+            toolCallId: pending.toolCallId,
+            cardId: card.id,
+            status: "cancelled",
+          });
+        }
+      }
+
+      if (resolutions.length === 0) {
+        return reply.code(409).send({
+          code: "APPROVAL_PENDING",
+          message: "关联的确认卡片尚未执行或取消，请先完成审批后再恢复断点",
         });
       }
-    }
 
-    if (resolutions.length === 0) {
-      return reply.code(409).send({
-        code: "APPROVAL_PENDING",
-        message: "关联的确认卡片尚未执行或取消，请先完成审批后再恢复断点",
+      recorder = createFlightRecorder({
+        home,
+        sessionId,
+        kind: "chat",
+        userPrompt: `断点恢复继续执行：${latestCp.state.userMessage || threadId}`,
+        model: chatRoute.settings.model,
+        source: {
+          file: "frontend/client/agent-routes.ts",
+          fn: "POST /local/agent/sessions/:id/resume",
+        },
       });
+      turn = turnManager.start(
+        {
+          sessionId,
+          runId: recorder.runId,
+          kind: "chat",
+          startedAt: new Date().toISOString(),
+          isResume: true,
+          userContent: "",
+          userMentions: [],
+        },
+        reservation,
+      );
+      if (!turn) {
+        recorder.finish("failed", "当前对话正在生成中");
+        return reply.code(409).send({
+          code: "TURN_ALREADY_RUNNING",
+          message: "当前对话正在生成中，请等待完成或先点击停止",
+        });
+      }
+      resumingThreads.add(threadId);
+    } finally {
+      reservation.release();
     }
 
-    resumingThreads.add(threadId);
+    const activeTurn = turn;
+    const controller = activeTurn.controller;
     reply.hijack();
-    const raw = reply.raw;
-    raw.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    });
-
-    const controller = new AbortController();
-    raw.on("close", () => {
-      if (!raw.writableEnded) controller.abort();
-    });
+    activeTurn.attach(reply.raw, { includeSnapshot: false });
 
     const streamedSteps: ChatAgentStep[] = [];
     const emit = (event: ChatStreamEvent) => {
@@ -2231,165 +2323,177 @@ export function registerAgentRoutes(
         if (idx >= 0) streamedSteps[idx] = event.step;
         else streamedSteps.push(event.step);
       }
-      sendSse(raw, event.type, event);
+      activeTurn.emit(event.type, event as unknown as Record<string, unknown>);
     };
-
-    const recorder = createFlightRecorder({
-      home,
-      sessionId,
-      kind: "chat",
-      userPrompt: `断点恢复继续执行：${latestCp.state.userMessage || threadId}`,
-      model: chatRoute.settings.model,
-      source: {
-        file: "frontend/client/agent-routes.ts",
-        fn: "POST /local/agent/sessions/:id/resume",
-      },
-    });
-    sendSse(raw, "xray_run", { runId: recorder.runId });
 
     const persistErrorMessage = async (errorMessage: string, steps: ChatAgentStep[] = []) => {
-      return await apiJson<ChatMessageDto>(
-        apiOrigin,
-        `/api/chats/${encodeURIComponent(sessionId)}/messages`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            role: "assistant",
-            content_md: "",
-            steps: sanitizeSteps(steps),
-            status: "error",
-            error_message: errorMessage,
-          }),
-        },
+      const finalizedSteps = sanitizeSteps(
+        steps.map((step) =>
+          step.status === "running"
+            ? { ...step, status: "error", summary: step.summary || errorMessage }
+            : step,
+        ),
       );
-    };
-
-    try {
-      const collectedSkillProposals: ChatActionProposal[] = [];
-      const liveMcpTools = await buildMcpChatTools(state).catch(() => [] as ChatAgentTool[]);
-      const disabledToolsSet = new Set(state.disabledTools ?? []);
-      const tools = [
-        ...[
-          ...createChatAgentTools(apiOrigin, load, {
-            previewReviewNotification,
-            home,
-            sessionId,
-            recorder,
-          }),
-          ...buildSkillMetaTools({
-            sessionId,
-            mentions: [],
-            userMessage: latestCp.state.userMessage || "",
-            settings: coordinatorRoute.settings,
-            signal: controller.signal,
-            recorder,
-            emitStep: (type, step) => emit({ type, step }),
-            emitProposal: (proposal) => emit({ type: "action_card", proposal }),
-            collectedProposals: collectedSkillProposals,
-          }),
-        ].filter((tool) => !disabledToolsSet.has(tool.name)),
-        ...liveMcpTools,
-      ];
-
-      const result = await runChatAgentTurn({
-        settings: chatRoute.settings,
-        system: "",
-        history: [],
-        userMessage: latestCp.state.userMessage || "",
-        tools,
-        signal: controller.signal,
-        recorder,
-        sessionId,
-        threadId,
-        checkpointer: diskCheckpointer,
-        resume: true,
-        approvalResolutions: resolutions,
-        externalProposalCount: () => collectedSkillProposals.length,
-        emit,
-      });
-
-      const allSteps = streamedSteps.length > 0 ? streamedSteps : result.steps;
-      const allProposals = [...collectedSkillProposals, ...result.proposals];
-
-      if (result.content.trim() || allSteps.length > 0 || allProposals.length > 0) {
-        const savedAssistant = await apiJson<ChatMessageDto & { action_cards?: ActionCardDto[] }>(
+      try {
+        return await apiJson<ChatMessageDto>(
           apiOrigin,
           `/api/chats/${encodeURIComponent(sessionId)}/messages`,
           {
             method: "POST",
             body: JSON.stringify({
               role: "assistant",
-              content_md: result.content,
-              steps: sanitizeSteps(allSteps),
-              status: "completed",
-              action_cards: sanitizeActionCards(allProposals),
+              content_md: "",
+              steps: finalizedSteps,
+              status: "error",
+              error_message: errorMessage,
             }),
           },
         );
-        if (!savedAssistant.ok) {
-          throw new AgentApiError(
-            extractApiError(
-              savedAssistant.body,
-              `保存断点恢复回复失败（HTTP ${savedAssistant.status}）`,
-            ),
+      } catch {
+        return { ok: false as const, status: 0, body: undefined as ChatMessageDto | undefined };
+      }
+    };
+
+    void (async () => {
+      activeTurn.emit("xray_run", { runId: recorder.runId });
+      try {
+        if (controller.signal.aborted) {
+          const message = "已停止本次断点恢复";
+          const savedErr = await persistErrorMessage(message, streamedSteps);
+          if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+          recorder.finish("cancelled", message);
+          activeTurn.emit("error", { message });
+          return;
+        }
+        const collectedSkillProposals: ChatActionProposal[] = [];
+        const liveMcpTools = await buildMcpChatTools(state).catch(() => [] as ChatAgentTool[]);
+        const disabledToolsSet = new Set(state.disabledTools ?? []);
+        const tools = [
+          ...[
+            ...createChatAgentTools(apiOrigin, load, {
+              previewReviewNotification,
+              home,
+              sessionId,
+              recorder,
+            }),
+            ...buildSkillMetaTools({
+              sessionId,
+              mentions: [],
+              userMessage: latestCp.state.userMessage || "",
+              settings: coordinatorRoute.settings,
+              signal: controller.signal,
+              recorder,
+              emitStep: (type, step) => emit({ type, step }),
+              emitProposal: (proposal) => emit({ type: "action_card", proposal }),
+              collectedProposals: collectedSkillProposals,
+            }),
+          ].filter((tool) => !disabledToolsSet.has(tool.name)),
+          ...liveMcpTools,
+        ];
+
+        const result = await runChatAgentTurn({
+          settings: chatRoute.settings,
+          system: "",
+          history: [],
+          userMessage: latestCp.state.userMessage || "",
+          tools,
+          signal: controller.signal,
+          recorder,
+          sessionId,
+          threadId,
+          checkpointer: diskCheckpointer,
+          resume: true,
+          approvalResolutions: resolutions,
+          externalProposalCount: () => collectedSkillProposals.length,
+          emit,
+        });
+
+        const allSteps = streamedSteps.length > 0 ? streamedSteps : result.steps;
+        const allProposals = [...collectedSkillProposals, ...result.proposals];
+
+        if (result.content.trim() || allSteps.length > 0 || allProposals.length > 0) {
+          const savedAssistant = await apiJson<ChatMessageDto & { action_cards?: ActionCardDto[] }>(
+            apiOrigin,
+            `/api/chats/${encodeURIComponent(sessionId)}/messages`,
             {
-              stage: "persist_resumed_assistant_message",
               method: "POST",
-              endpoint: `/api/chats/${encodeURIComponent(sessionId)}/messages`,
-              httpStatus: savedAssistant.status,
-              responseBody: savedAssistant.body,
-              threadId,
+              body: JSON.stringify({
+                role: "assistant",
+                content_md: result.content,
+                steps: sanitizeSteps(allSteps),
+                status: "completed",
+                action_cards: sanitizeActionCards(allProposals),
+              }),
             },
           );
+          if (!savedAssistant.ok) {
+            throw new AgentApiError(
+              extractApiError(
+                savedAssistant.body,
+                `保存断点恢复回复失败（HTTP ${savedAssistant.status}）`,
+              ),
+              {
+                stage: "persist_resumed_assistant_message",
+                method: "POST",
+                endpoint: `/api/chats/${encodeURIComponent(sessionId)}/messages`,
+                httpStatus: savedAssistant.status,
+                responseBody: savedAssistant.body,
+                threadId,
+              },
+            );
+          }
+
+          if (result.status === "interrupted" && result.threadId) {
+            bindInterruptedApprovalCards(
+              diskCheckpointer,
+              result.threadId,
+              savedAssistant.body?.id,
+              savedAssistant.body?.action_cards,
+            );
+          }
+
+          if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+          activeTurn.emit("persisted", {
+            message: savedAssistant.body,
+          });
         }
 
-        if (result.status === "interrupted" && result.threadId) {
-          bindInterruptedApprovalCards(
-            diskCheckpointer,
-            result.threadId,
-            savedAssistant.body?.id,
-            savedAssistant.body?.action_cards,
-          );
-        }
-
-        if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
-        sendSse(raw, "persisted", {
-          message: savedAssistant.body,
+        rememberUsage(sessionId, result.usage);
+        recorder.finish("succeeded");
+        activeTurn.emit("done", {
+          content: result.content,
+          steps: allSteps,
+          proposals: allProposals,
+          usage: result.usage,
+          status: result.status,
+          threadId,
+          ...(result.checkpointId ? { checkpointId: result.checkpointId } : {}),
+          ...(result.resumedFromCheckpointId
+            ? { resumedFromCheckpointId: result.resumedFromCheckpointId }
+            : {}),
         });
+      } catch (failure) {
+        const message = controller.signal.aborted
+          ? "已停止本次断点恢复"
+          : failure instanceof Error
+            ? failure.message
+            : "断点恢复执行失败";
+        const savedErr = await persistErrorMessage(message, streamedSteps);
+        if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+        recorder.finish(
+          controller.signal.aborted ? "cancelled" : "failed",
+          message,
+          controller.signal.aborted ? undefined : buildFailureDiagnostic(failure),
+        );
+        activeTurn.emit("error", { message });
+      } finally {
+        resumingThreads.delete(threadId);
+        activeTurn.finish();
       }
-
-      rememberUsage(sessionId, result.usage);
-      recorder.finish("succeeded");
-      sendSse(raw, "done", {
-        content: result.content,
-        steps: allSteps,
-        proposals: allProposals,
-        usage: result.usage,
-        status: result.status,
-        threadId,
-        ...(result.checkpointId ? { checkpointId: result.checkpointId } : {}),
-        ...(result.resumedFromCheckpointId
-          ? { resumedFromCheckpointId: result.resumedFromCheckpointId }
-          : {}),
-      });
-    } catch (failure) {
-      const message = controller.signal.aborted
-        ? "已停止本次断点恢复"
-        : failure instanceof Error
-          ? failure.message
-          : "断点恢复执行失败";
-      const savedErr = await persistErrorMessage(message, streamedSteps);
-      if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
-      recorder.finish(
-        controller.signal.aborted ? "cancelled" : "failed",
-        message,
-        controller.signal.aborted ? undefined : buildFailureDiagnostic(failure),
-      );
-      sendSse(raw, "error", { message });
-    } finally {
+    })().catch(() => {
       resumingThreads.delete(threadId);
-      if (!raw.writableEnded) raw.end();
-    }
+      activeTurn.finish();
+    });
   });
 
   app.post("/local/agent/actions/:cardId/cancel", async (request, reply) => {
