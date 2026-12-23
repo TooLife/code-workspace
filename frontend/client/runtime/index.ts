@@ -1,16 +1,40 @@
 export {
   completeChat,
+  extractChatMessageText,
+  isVisionUnsupportedError,
   listAvailableModels,
   streamChatCompletion,
+  VisionNotSupportedError,
   type AiSettings,
   type AvailableAiModel,
   type ChatCompletion,
+  type ChatImageDetail,
   type ChatMessage,
+  type ChatMessageContent,
+  type ChatMessageContentPart,
   type ChatToolCall,
   type LlmWireRequest,
   type LlmWireResponse,
   type StreamChatOptions,
 } from "./ai/llm-client.ts";
+export {
+  ATTACHMENT_URL_PREFIX,
+  buildUserMultimodalContent,
+  DEFAULT_IMAGE_ONLY_PROMPT,
+  extractFoldedAttachmentId,
+  foldMessagesImagesForPersistence,
+  formatAttachmentPlaceholder,
+  formatAttachmentVisionText,
+  hydrateFoldedMessages,
+  isLikelyTextOnlyModel,
+  lookupImageMetaByUrl,
+  MAX_VISION_SUMMARY_CHARS,
+  registerImageMetaForDataUrl,
+  type ChatAttachmentMeta,
+  type FoldedImageMeta,
+  type HydratedImageAttachment,
+} from "./ai/attachments.ts";
+export { analyzeImageAttachment } from "./ai/vision-analyzer.ts";
 export {
   formatSchemaValidationError,
   validateToolArgsAgainstSchema,
@@ -132,6 +156,9 @@ export {
 } from "./ai/compaction.ts";
 export {
   CHAT_HISTORY_WINDOW,
+  estimateChatMessageContentTokens,
+  estimateChatRequestBodyTokens,
+  estimateImageTokens,
   estimateTokens,
   resolveModelContextLimit,
   type ContextLimitInfo,

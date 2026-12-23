@@ -43,13 +43,43 @@ export type AvailableAiModel = {
 };
 
 /**
- * OpenAI Chat Completions 标准对话消息结构（含 Function Calling 工具调用与观测回传字段）。
+ * OpenAI Vision 图片清晰度档位（`"low"` 固定 85 Tokens；`"auto"` / `"high"` 按分辨率分片计费）。
+ */
+export type ChatImageDetail = "auto" | "low" | "high";
+
+/**
+ * OpenAI Chat Completions 多模态消息内容片段（文本或图片 URL / Data URL）。
+ */
+export type ChatMessageContentPart =
+  | {
+      /** 文本片段标识。 */
+      type: "text";
+      /** 文本正文内容。 */
+      text: string;
+    }
+  | {
+      /** 图片片段标识。 */
+      type: "image_url";
+      /** 图片地址与清晰度配置（`url` 通常为 `data:image/...;base64,...`，落盘折叠态可为 `attachment://<id>`）。 */
+      image_url: {
+        url: string;
+        detail?: ChatImageDetail;
+      };
+    };
+
+/**
+ * 对话消息的 `content` 类型：纯文本消息保持 `string`（保证精简网关 100% 兼容），含图消息使用多模态数组。
+ */
+export type ChatMessageContent = string | ChatMessageContentPart[];
+
+/**
+ * OpenAI Chat Completions 标准对话消息结构（含多模态图片与 Function Calling 工具调用字段）。
  */
 export type ChatMessage = {
   /** 消息角色：`system`（系统指令）、`user`（用户输入）、`assistant`（模型回复或工具呼叫）、`tool`（工具执行结果回注）。 */
   role: "system" | "user" | "assistant" | "tool";
-  /** 消息文本内容（`tool` 角色通常为序列化 JSON 字符串；发工具调用的 `assistant` 消息可能为空串）。 */
-  content: string;
+  /** 消息内容（纯文本为字符串，多模态用户消息为 `ChatMessageContentPart[]`）。 */
+  content: ChatMessageContent;
   /** 仅 `role: "tool"` 使用，必须严格匹配前一条 `assistant.tool_calls[].id`。 */
   tool_call_id?: string;
   /** 仅 `role: "assistant"` 发起工具调用时携带，与后续 `role: "tool"` 消息一一对应。 */
@@ -62,6 +92,59 @@ export type ChatMessage = {
     function: { name: string; arguments: string };
   }>;
 };
+
+/**
+ * 从字符串或多模态数组消息中提取纯文本内容（用于日志、标题与纯文本摘要场景）。
+ */
+export function extractChatMessageText(content: ChatMessageContent): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part): part is { type: "text"; text: string } => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
+
+/**
+ * 模型网关明确拒绝多模态图片输入时抛出的专用错误，便于上层产出清晰的中文排障与设置引导（对应 `[P-23]`）。
+ */
+export class VisionNotSupportedError extends Error {
+  readonly status: number;
+  readonly model: string;
+  readonly rawDetail: string;
+
+  constructor(model: string, status: number, rawDetail: string) {
+    super(
+      `当前模型「${model}」不支持图片输入。请在「设置 → AI 模型」切换为支持视觉的模型（如 GPT-4o / Claude / Gemini / Qwen-VL），或在「设置 → 多模型分级路由」中单独配置「图片理解（vision）」模型后重试。`,
+    );
+    this.name = "VisionNotSupportedError";
+    this.status = status;
+    this.model = model;
+    this.rawDetail = rawDetail;
+  }
+}
+
+const VISION_UNSUPPORTED_RE =
+  /image_url|unknown variant\s*[`'"]?image_url|expected\s*[`'"]?text[`'"]?|does not support image|does not support vision|not a multimodal|multimodal.*not supported|vision.*not supported|invalid content type.*image|image input.*not supported|cannot read image|unsupported.*image/i;
+
+/**
+ * 判断一次非 2xx 模型网关报错是否源于「当前模型不支持图片 / 多模态输入」。
+ */
+export function isVisionUnsupportedError(
+  status: number,
+  detail: string,
+  hasImageParts: boolean,
+): boolean {
+  if (!hasImageParts) return false;
+  if (status !== 400 && status !== 422 && status !== 404) return false;
+  return VISION_UNSUPPORTED_RE.test(detail || "");
+}
+
+function messagesContainImages(messages: ChatMessage[]): boolean {
+  return messages.some(
+    (msg) => Array.isArray(msg.content) && msg.content.some((part) => part.type === "image_url"),
+  );
+}
 
 /**
  * 内部归一化后的单次模型工具调用结构（由非流式响应或 SSE 增量分片重组得到）。
@@ -442,8 +525,17 @@ async function sendChatRequest(params: {
       const contentType = response.headers.get("content-type") || "";
       if (!response.ok) {
         const snippet = await readErrorSnippet(response);
+        const visionUnsupported = isVisionUnsupportedError(
+          response.status,
+          snippet,
+          messagesContainImages(params.messages),
+        );
         const baseMsg = `模型网关请求失败（HTTP ${response.status}），请检查地址、密钥与模型权限是否兼容 Chat Completions 协议`;
-        const errMsg = snippet ? `${baseMsg}：${snippet}` : baseMsg;
+        const errMsg = visionUnsupported
+          ? new VisionNotSupportedError(settings.model, response.status, snippet).message
+          : snippet
+            ? `${baseMsg}：${snippet}`
+            : baseMsg;
         params.onWireResponse?.({
           ok: false,
           status: response.status,
@@ -452,6 +544,9 @@ async function sendChatRequest(params: {
           durationMs: Math.max(1, Date.now() - started),
           error: errMsg,
         });
+        if (visionUnsupported) {
+          throw new VisionNotSupportedError(settings.model, response.status, snippet);
+        }
         // 仅对 408 / 429 / 5xx 抛出 RetryableHttpError 进入指数退避重试，其余 4xx 立即终止
         if (isRetryableHttpStatus(response.status)) {
           throw new RetryableHttpError(

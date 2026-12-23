@@ -1,5 +1,30 @@
-import type { AgentLoopStepEvent, ChatAgentStep } from "../../runtime/index.ts";
-import type { SkillStepEmitter } from "../types.ts";
+import {
+  buildUserMultimodalContent,
+  type AgentLoopStepEvent,
+  type ChatAgentStep,
+  type ChatMessageContent,
+} from "../../runtime/index.ts";
+import type { SkillChatInvocation, SkillStepEmitter } from "../types.ts";
+
+/**
+ * 为隔离 Skill 协调器组装多模态或带视觉解析文本的 `user` 输入：
+ * - 若已有前置 `vision` 角色解析出的 `imageContextText`，直接拼接到文本提示词，保持纯文本兼容所有代码推理模型；
+ * - 否则若存在直传的 `attachments`，通过 `buildUserMultimodalContent()` 构造多模态数组；
+ * - 无图片时原样返回字符串。
+ */
+export function composeSkillUserContent(
+  userPrompt: string,
+  ctx: Pick<SkillChatInvocation, "attachments" | "imageContextText">,
+): ChatMessageContent {
+  const visionText = (ctx.imageContextText || "").trim();
+  if (visionText) {
+    return `${userPrompt}\n\n[用户附带图片解析]\n${visionText}`;
+  }
+  if (ctx.attachments?.length) {
+    return buildUserMultimodalContent(userPrompt, ctx.attachments);
+  }
+  return userPrompt;
+}
 
 export interface LoopStepForwarderOptions {
   idPrefix: string;

@@ -101,7 +101,9 @@
   --color-ctx-traces: #0284c7;
   --color-ctx-trimmed: #dc2626;
   --color-ctx-conversation: #c2410c;
+  --color-ctx-images: #0891b2;
   --color-ctx-track: #eceff4;
+  --color-lightbox-backdrop: rgba(15, 23, 42, 0.82);
   --color-chat-skill-bg: #ecfdf5;
   --color-chat-skill-ink: #0f766e;
   --color-chat-skill-border: #a7f3d0;

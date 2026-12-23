@@ -20,7 +20,10 @@ import {
 } from "../../../runtime/index.ts";
 import { getBuiltinSkillDocument } from "../../registry.ts";
 import { createCoordinatorSearchTools } from "../../shared-tools/code-search-tools.ts";
-import { createLoopStepForwarder } from "../../shared-tools/loop-helpers.ts";
+import {
+  composeSkillUserContent,
+  createLoopStepForwarder,
+} from "../../shared-tools/loop-helpers.ts";
 import { buildReadonlyMcpTools } from "../../shared-tools/readonly-mcp-tools.ts";
 import { resolveCodeSearchScope } from "../../shared-tools/target-resolver.ts";
 import type {
@@ -242,7 +245,7 @@ export const thinkSkillHandler: RegisteredSkillHandler = {
           const outcome = await runAgentLoop({
             settings: coordinatorSettings,
             system: doc.prompt || getBuiltinSkillDocument("think").prompt,
-            user: userPrompt,
+            user: composeSkillUserContent(userPrompt, ctx),
             tools,
             budget,
             trace: trace.write,

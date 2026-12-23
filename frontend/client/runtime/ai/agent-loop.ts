@@ -17,14 +17,21 @@
  * - `[P-20]`：LLM 请求退避重试自动打点 `P-20_llm_backoff_retry`；
  * - `[P-21]`：可选开启跨轮 `DoomLoopDetector`（`warning` 注入纠偏，`break` 触发下一轮强制无工具收口）。
  */
-import { estimateTokens } from "./context-usage.ts";
+import { lookupImageMetaByUrl } from "./attachments.ts";
+import {
+  estimateChatMessageContentTokens,
+  estimateChatRequestBodyTokens,
+  estimateTokens,
+} from "./context-usage.ts";
 import { DoomLoopDetector } from "./doom-loop.ts";
 import type { AgentXRaySource, FlightRecorder } from "./flight-recorder.ts";
 import {
   completeChat,
+  extractChatMessageText,
   streamChatCompletion,
   type AiSettings,
   type ChatMessage,
+  type ChatMessageContent,
 } from "./llm-client.ts";
 import type { RetryContext } from "./retry.ts";
 import { formatSchemaValidationError, validateToolArgsAgainstSchema } from "./schema-validator.ts";
@@ -221,8 +228,8 @@ export async function runAgentLoop(options: {
   settings: AiSettings;
   /** 子循环系统提示词。 */
   system: string;
-  /** 子循环初始用户任务提示词（常为结构化 JSON 或调研问题）。 */
-  user: string;
+  /** 子循环初始用户任务提示词（纯文本或多模态 `ChatMessageContentPart[]`）。 */
+  user: ChatMessageContent;
   /** 本子循环可调用的受控工具清单。 */
   tools: AgentTool[];
   /** 共享可变四维预算账本。 */
@@ -261,13 +268,15 @@ export async function runAgentLoop(options: {
     { role: "user", content: options.user },
   ];
   const schemas = toToolSchemas(options.tools);
-  // 将初始 System + User 提示词的估算 Token 预先计入预算账本
-  options.budget.tokens += estimateTokens(options.system) + estimateTokens(options.user);
+  // 将初始 System + User 提示词的估算 Token 预先计入预算账本（多模态图片按视觉 Tile 估算）
+  options.budget.tokens +=
+    estimateTokens(options.system) +
+    estimateChatMessageContentTokens(options.user, lookupImageMetaByUrl);
   options.trace({
     type: "prompt",
     model: options.settings.model,
     system: options.system,
-    user: options.user,
+    user: extractChatMessageText(options.user),
     tokensIn: options.budget.tokens,
     systemHash: systemHash(options.system),
   });
@@ -479,9 +488,10 @@ export async function runAgentLoop(options: {
       });
     }
 
-    // 累加本轮输入与输出 Token：优先采用网关实测 usage，缺失时使用尾部 4000 字符的近似估算兜底
+    // 累加本轮输入与输出 Token：优先采用网关实测 usage，缺失时使用视觉安全估算兜底
     options.budget.tokens +=
-      completion.tokensIn ?? estimateTokens(JSON.stringify(messages).slice(-4000));
+      completion.tokensIn ??
+      estimateChatRequestBodyTokens({ messages: messages.slice(-6) }, lookupImageMetaByUrl);
     options.budget.tokens += completion.tokensOut ?? estimateTokens(completion.content);
     content = completion.content;
     if (completion.thinking?.trim()) {

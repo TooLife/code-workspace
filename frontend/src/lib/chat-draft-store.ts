@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ChatMention } from "../api/chat.ts";
+import type { ChatAttachment, ChatMention } from "../api/chat.ts";
 
 export const NEW_CHAT_DRAFT_KEY = "__new__";
 const STORAGE_KEY = "cwm.chat.workspace.v1";
@@ -7,6 +7,7 @@ const STORAGE_KEY = "cwm.chat.workspace.v1";
 export type ChatComposerDraft = {
   input: string;
   mentions: ChatMention[];
+  attachments: ChatAttachment[];
   skillId: string;
 };
 
@@ -19,12 +20,18 @@ export type ChatWorkspaceStoreState = {
 export const EMPTY_CHAT_DRAFT: ChatComposerDraft = {
   input: "",
   mentions: [],
+  attachments: [],
   skillId: "",
 };
 
 export function hasDraftContent(draft?: ChatComposerDraft | null): boolean {
   if (!draft) return false;
-  return Boolean(draft.input.trim() || draft.mentions.length > 0 || draft.skillId.trim());
+  return Boolean(
+    draft.input.trim() ||
+    draft.mentions.length > 0 ||
+    (draft.attachments?.length ?? 0) > 0 ||
+    draft.skillId.trim(),
+  );
 }
 
 function sanitizeDraft(raw: unknown): ChatComposerDraft {
@@ -42,7 +49,17 @@ function sanitizeDraft(raw: unknown): ChatComposerDraft {
           typeof (item as ChatMention).type === "string",
       )
     : [];
-  return { input, mentions, skillId };
+  const attachments = Array.isArray(record.attachments)
+    ? record.attachments.filter(
+        (item): item is ChatAttachment =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as ChatAttachment).id === "string" &&
+          typeof (item as ChatAttachment).url === "string" &&
+          typeof (item as ChatAttachment).filename === "string",
+      )
+    : [];
+  return { input, mentions, attachments, skillId };
 }
 
 function readInitialState(): ChatWorkspaceStoreState {

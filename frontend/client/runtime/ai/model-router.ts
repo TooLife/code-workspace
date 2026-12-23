@@ -17,16 +17,17 @@
 import type { AiSettings } from "./llm-client.ts";
 
 /**
- * 本机客户端分层调度的 4 类 Agent 模型角色：
+ * 本机客户端分层调度的 5 类 Agent 模型角色：
  * - `"chat"`：主交互式对话 Agent（`runChatAgentTurn`）
  * - `"coordinator"`：重型隔离 Skill 主协调器（如 `code-search`、`staging-review`、`repo-summary`、`impact-analysis`）
  * - `"worker"`：并发单仓 Sub-Agent、反思评审（Critic）及结构化信息抽取任务
  * - `"compact"`：长会话自动/手动历史摘要压缩（`compaction.ts`）与其他轻量辅助任务
+ * - `"vision"`：图片理解与前置视觉解析（可选；未配置时跟随默认主模型，配置后可将纯文本主模型与多模态视觉模型解耦协作）
  */
-export type AiModelRole = "chat" | "coordinator" | "worker" | "compact";
+export type AiModelRole = "chat" | "coordinator" | "worker" | "compact" | "vision";
 
 /** 全部受支持的模型角色有序列表，用于设置页渲染、接口参数校验与遍历。 */
-export const AI_MODEL_ROLES: AiModelRole[] = ["chat", "coordinator", "worker", "compact"];
+export const AI_MODEL_ROLES: AiModelRole[] = ["chat", "coordinator", "worker", "compact", "vision"];
 
 /**
  * 「复用主网关配置、仅覆盖模型 ID」路由目标的字符串前缀约定。
@@ -111,6 +112,11 @@ export type ResolvedAiRoute = {
   /** 当命中带自定义上限的独立档案时透传的上下文 Token 上限覆写值。 */
   contextLimitOverride?: number;
   /**
+   * 是否命中了用户显式配置的非默认路由（如 `primary:<modelId>` 或有效独立档案）。
+   * 典型用途：判断 `vision` 角色是否显式绑定了专用视觉模型。
+   */
+  isExplicit: boolean;
+  /**
    * 是否发生了异常回退：
    * - `false`：未配置覆写（正常使用默认主模型），或配置的覆写路由成功命中；
    * - `true`：用户为该角色指定了非默认路由 ID，但对应档案已删除或字段残缺，系统自动回退到了主配置。
@@ -122,10 +128,16 @@ export type ResolvedAiRoute = {
  * 运行时类型守卫：校验未知值是否为合法的 `AiModelRole`。
  *
  * @param value - 来自 HTTP 请求体或状态文件的待校验值。
- * @returns 是否属于 4 个受支持角色之一。
+ * @returns 是否属于 5 个受支持角色之一。
  */
 export function isValidAiModelRole(value: unknown): value is AiModelRole {
-  return value === "chat" || value === "coordinator" || value === "worker" || value === "compact";
+  return (
+    value === "chat" ||
+    value === "coordinator" ||
+    value === "worker" ||
+    value === "compact" ||
+    value === "vision"
+  );
 }
 
 /**
@@ -175,6 +187,7 @@ export function resolveAiSettingsForRole(
           model: primaryModelOverride,
           apiKey: state.ai?.apiKey || "",
         },
+        isExplicit: true,
         isFallback: false,
       };
     }
@@ -195,6 +208,7 @@ export function resolveAiSettingsForRole(
         ...(typeof profile.contextLimit === "number" && profile.contextLimit > 0
           ? { contextLimitOverride: profile.contextLimit }
           : {}),
+        isExplicit: true,
         isFallback: false,
       };
     }
@@ -211,6 +225,7 @@ export function resolveAiSettingsForRole(
     profileId: "default",
     profileName: primary.model || "默认主模型",
     settings: primary,
+    isExplicit: false,
     // 只有用户配置了非 default 路由却没命中时才记为回退，正常使用默认配置时 isFallback 为 false
     isFallback: Boolean(routedId && routedId !== "default"),
   };

@@ -546,3 +546,163 @@ async def test_chat_action_cards_accept_upsert_mcp_server_intent(client):
     cards = msg.json()["action_cards"]
     assert len(cards) == 1
     assert cards[0]["intent"] == "upsert_mcp_server"
+
+
+def _make_minimal_png(width: int = 320, height: int = 200) -> bytes:
+    import struct
+    import zlib
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IEND", b"")
+
+
+def _make_minimal_gif(width: int = 64, height: int = 48) -> bytes:
+    import struct
+
+    return b"GIF89a" + struct.pack("<HH", width, height) + b"\x00\x00\x00;"
+
+
+@pytest.mark.anyio
+async def test_chat_attachment_lifecycle_vision_summary_and_security(client, session_maker):
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from app.infra.db.base import utcnow
+    from app.modules.chats.models import ChatAttachmentModel
+
+    png_bytes = _make_minimal_png(1440, 900)
+    # 1. 新对话未创建 session 前先上传草稿图
+    uploaded = await client.post(
+        "/api/chats/attachments?filename=报错截图.png",
+        content=png_bytes,
+        headers={"Content-Type": "image/png"},
+    )
+    assert uploaded.status_code == 201
+    att = uploaded.json()
+    assert att["mime_type"] == "image/png"
+    assert att["width"] == 1440
+    assert att["height"] == 900
+    assert att["size_bytes"] == len(png_bytes)
+    assert att["filename"] == "报错截图.png"
+    assert att["vision_summary"] == ""
+    assert att["url"] == f"/api/chats/attachments/{att['id']}"
+
+    # 2. 原图下载、安全头与 ETag 304
+    downloaded = await client.get(att["url"])
+    assert downloaded.status_code == 200
+    assert downloaded.content == png_bytes
+    assert downloaded.headers["content-type"] == "image/png"
+    assert downloaded.headers["x-content-type-options"] == "nosniff"
+    assert "immutable" in downloaded.headers["cache-control"]
+    etag = downloaded.headers["etag"]
+    not_modified = await client.get(att["url"], headers={"If-None-Match": etag})
+    assert not_modified.status_code == 304
+
+    # 3. 拒绝伪装 SVG 与超限 5MB
+    svg_rejected = await client.post(
+        "/api/chats/attachments?filename=evil.png",
+        content=b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+        headers={"Content-Type": "image/png"},
+    )
+    assert svg_rejected.status_code == 400
+    assert svg_rejected.json()["code"] == "UNSUPPORTED_IMAGE_FORMAT"
+
+    too_big = await client.post(
+        "/api/chats/attachments?filename=huge.png",
+        content=b"\x89PNG\r\n\x1a\n" + b"\x00" * (5 * 1024 * 1024 + 1),
+        headers={"Content-Type": "image/png"},
+    )
+    assert too_big.status_code == 413
+    assert too_big.json()["code"] == "ATTACHMENT_TOO_LARGE"
+
+    # 4. 创建会话并以纯图片（无文字）绑定消息
+    session_id = (await client.post("/api/chats", json={"title": "图片排查"})).json()["id"]
+    msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={"role": "user", "content_md": "", "attachment_ids": [att["id"]]},
+    )
+    assert msg.status_code == 201
+    msg_data = msg.json()
+    assert msg_data["content_md"] == ""
+    assert len(msg_data["attachments"]) == 1
+    assert msg_data["attachments"][0]["id"] == att["id"]
+    assert "data" not in msg_data["attachments"][0]
+
+    # 5. 已绑定历史图不可重复绑定也不可单独删除
+    dup_bind = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={"role": "user", "content_md": "重复绑定", "attachment_ids": [att["id"]]},
+    )
+    assert dup_bind.status_code == 409
+    assert dup_bind.json()["code"] == "CHAT_ATTACHMENT_ALREADY_BOUND"
+
+    del_bound = await client.delete(f"/api/chats/attachments/{att['id']}")
+    assert del_bound.status_code == 409
+    assert del_bound.json()["code"] == "CHAT_ATTACHMENT_BOUND"
+
+    # 6. 写回 vision_summary 并在会话详情中返回
+    patched = await client.patch(
+        f"/api/chats/attachments/{att['id']}",
+        json={
+            "vision_summary": "Java NullPointerException 堆栈位于 OrderPriceService.java:142",
+            "vision_model": "qwen-vl-max",
+        },
+    )
+    assert patched.status_code == 200
+    assert patched.json()["vision_summary"].startswith("Java NullPointerException")
+    assert patched.json()["vision_model"] == "qwen-vl-max"
+    assert patched.json()["vision_analyzed_at"] is not None
+
+    detail = (await client.get(f"/api/chats/{session_id}")).json()
+    assert detail["messages"][0]["attachments"][0]["vision_summary"].startswith(
+        "Java NullPointerException"
+    )
+
+    # 7. 未绑定草稿图支持主动删除，且 >24h 孤儿在下次上传时惰性清理
+    draft_gif = await client.post(
+        "/api/chats/attachments?filename=temp.gif",
+        content=_make_minimal_gif(64, 48),
+        headers={"Content-Type": "image/gif"},
+    )
+    assert draft_gif.status_code == 201
+    draft_id = draft_gif.json()["id"]
+    assert draft_gif.json()["width"] == 64
+    assert draft_gif.json()["height"] == 48
+    assert (await client.delete(f"/api/chats/attachments/{draft_id}")).status_code == 204
+    assert (await client.get(f"/api/chats/attachments/{draft_id}")).status_code == 404
+
+    orphan = (
+        await client.post(
+            "/api/chats/attachments?filename=stale.png",
+            content=_make_minimal_png(10, 10),
+            headers={"Content-Type": "image/png"},
+        )
+    ).json()
+    import uuid as uuid_mod
+
+    async with session_maker() as db:
+        await db.execute(
+            update(ChatAttachmentModel)
+            .where(ChatAttachmentModel.id == uuid_mod.UUID(orphan["id"]))
+            .values(created_at=utcnow() - timedelta(hours=30))
+        )
+        await db.commit()
+
+    trigger_gc = await client.post(
+        "/api/chats/attachments?filename=fresh.png",
+        content=_make_minimal_png(20, 20),
+        headers={"Content-Type": "image/png"},
+    )
+    assert trigger_gc.status_code == 201
+    assert (await client.get(f"/api/chats/attachments/{orphan['id']}")).status_code == 404
+
+    # 8. 删除会话级联清理已绑定附件
+    assert (await client.delete(f"/api/chats/{session_id}")).status_code == 204
+    assert (await client.get(f"/api/chats/attachments/{att['id']}")).status_code == 404
+

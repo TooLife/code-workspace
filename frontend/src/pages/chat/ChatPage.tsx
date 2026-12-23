@@ -20,9 +20,11 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   attachAgentTurnStream,
   cancelAgentTurn,
+  deleteChatAttachment,
   startAgentTurnDetached,
   streamAgentTurn,
   streamResumeAgentTurn,
+  uploadChatAttachment,
   useAgentContextMeta,
   useAgentSkills,
   useChatSession,
@@ -33,6 +35,7 @@ import {
   useRenameChatSession,
   type AgentSkillSummary,
   type ChatActionCard,
+  type ChatAttachment,
   type ChatMention,
   type ChatMessage,
   type ChatStep,
@@ -42,6 +45,7 @@ import {
 import { ApiClientError } from "../../api/client.ts";
 import { useLocalSettings } from "../../api/local.ts";
 import { useAgentCheckpoints } from "../../api/xray.ts";
+import { notify } from "../../components/Ui.tsx";
 import type { ChatHandoffState } from "../../lib/agent-handoff.ts";
 import {
   clearChatDraft,
@@ -57,6 +61,11 @@ import {
   transferRunningSession,
   useChatWorkspaceState,
 } from "../../lib/chat-draft-store.ts";
+import {
+  extractImagesFromClipboard,
+  MAX_CHAT_IMAGES,
+  prepareImageForUpload,
+} from "../../lib/chat-image-upload.ts";
 import { AppShell } from "../../components/AppShell.tsx";
 import {
   SessionRunningSpinner,
@@ -64,12 +73,14 @@ import {
 } from "../../components/SessionRunningIndicator.tsx";
 import { buildContextUsageSnapshot } from "../../lib/context-usage.ts";
 import { ChatActionCardView, type CheckpointResumeRequest } from "./ChatActionCard.tsx";
+import { MessageAttachmentGallery, type ComposerAttachmentItem } from "./ChatAttachmentStrip.tsx";
 import { ChatComposer } from "./ChatComposer.tsx";
 import {
   ChatContextUsageCard,
   ContextUsageReportModal,
   ContextUsageTrigger,
 } from "./ChatContextUsage.tsx";
+import { ChatImageLightbox } from "./ChatImageLightbox.tsx";
 import { ChatMarkdown, CopyMessageButton } from "./ChatMarkdown.tsx";
 import { ChatStepTimeline } from "./ChatStepTimeline.tsx";
 import { AgentXRayDrawer } from "./xray/AgentXRayDrawer.tsx";
@@ -131,6 +142,7 @@ type LiveDraft = {
   userMessageId?: string;
   userContent: string;
   userMentions: ChatMention[];
+  userAttachments: ChatAttachment[];
   assistantContent: string;
   steps: ChatStep[];
   pendingProposals: Array<{
@@ -141,6 +153,23 @@ type LiveDraft = {
   }>;
   error: string;
 };
+
+type PendingImageUpload =
+  | {
+      key: string;
+      status: "uploading";
+      previewUrl: string;
+      filename: string;
+      file: File;
+    }
+  | {
+      key: string;
+      status: "error";
+      previewUrl: string;
+      filename: string;
+      error: string;
+      file: File;
+    };
 
 export function ChatPage() {
   const { id: paramId = "" } = useParams();
@@ -165,10 +194,47 @@ export function ChatPage() {
   const openTabs = workspaceState.openTabs;
   const input = activeDraft.input;
   const mentions = activeDraft.mentions;
+  const draftAttachments = activeDraft.attachments ?? [];
   const selectedSkill: AgentSkillSummary | null = useMemo(() => {
     if (!activeDraft.skillId) return null;
     return (skillsQuery.data?.items ?? []).find((item) => item.id === activeDraft.skillId) ?? null;
   }, [activeDraft.skillId, skillsQuery.data]);
+  const [pendingUploadsByDraft, setPendingUploadsByDraft] = useState<
+    Record<string, PendingImageUpload[]>
+  >({});
+  const [lightbox, setLightbox] = useState<{ images: ChatAttachment[]; index: number } | null>(
+    null,
+  );
+  const uploadSeqRef = useRef(0);
+  const objectUrlsRef = useRef(new Set<string>());
+  const pendingUploads = pendingUploadsByDraft[draftKey] ?? [];
+  const composerAttachments = useMemo<ComposerAttachmentItem[]>(
+    () => [
+      ...draftAttachments.map((attachment) => ({
+        key: attachment.id,
+        status: "ready" as const,
+        attachment,
+      })),
+      ...pendingUploads.map((item) =>
+        item.status === "uploading"
+          ? {
+              key: item.key,
+              status: "uploading" as const,
+              previewUrl: item.previewUrl,
+              filename: item.filename,
+            }
+          : {
+              key: item.key,
+              status: "error" as const,
+              previewUrl: item.previewUrl,
+              filename: item.filename,
+              error: item.error,
+              file: item.file,
+            },
+      ),
+    ],
+    [draftAttachments, pendingUploads],
+  );
   const [streaming, setStreaming] = useState(false);
   const [live, setLive] = useState<LiveDraft | null>(null);
   const [liveSkillJob, setLiveSkillJob] = useState<{
@@ -249,6 +315,176 @@ export function ChatPage() {
     setChatDraft(draftKey, (prev) => ({ ...prev, skillId: skill?.id || "" }));
   }
 
+  const revokePreviewUrl = useCallback((url: string) => {
+    if (!url || !objectUrlsRef.current.has(url)) return;
+    objectUrlsRef.current.delete(url);
+    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }, []);
+
+  const runSingleImageUpload = useCallback(
+    async (
+      targetKey: string,
+      uploadKey: string,
+      file: File,
+      previewUrl: string,
+      targetSessionId: string,
+    ) => {
+      try {
+        const prepared = await prepareImageForUpload(file);
+        const uploaded = await uploadChatAttachment(prepared.blob, {
+          filename: prepared.filename,
+          mimeType: prepared.mimeType,
+          sessionId: targetSessionId || undefined,
+        });
+        revokePreviewUrl(previewUrl);
+        if (!isMountedRef.current) return;
+        setPendingUploadsByDraft((prev) => {
+          const list = prev[targetKey] ?? [];
+          const nextList = list.filter((entry) => entry.key !== uploadKey);
+          if (nextList.length === list.length) return prev;
+          return { ...prev, [targetKey]: nextList };
+        });
+        setChatDraft(targetKey, (prev) => {
+          const current = prev.attachments ?? [];
+          if (current.some((att) => att.id === uploaded.id)) return prev;
+          return { ...prev, attachments: [...current, uploaded].slice(0, MAX_CHAT_IMAGES) };
+        });
+      } catch (failure) {
+        if (!isMountedRef.current) return;
+        const message =
+          failure instanceof ApiClientError
+            ? failure.message
+            : failure instanceof Error
+              ? failure.message
+              : "图片上传失败";
+        setPendingUploadsByDraft((prev) => ({
+          ...prev,
+          [targetKey]: (prev[targetKey] ?? []).map((entry) =>
+            entry.key === uploadKey
+              ? {
+                  key: entry.key,
+                  status: "error" as const,
+                  previewUrl: entry.previewUrl,
+                  filename: entry.filename,
+                  error: message,
+                  file: entry.file,
+                }
+              : entry,
+          ),
+        }));
+      }
+    },
+    [revokePreviewUrl],
+  );
+
+  const handleAddFiles = useCallback(
+    (files: File[], rejectedCount = 0) => {
+      if (rejectedCount > 0) {
+        notify(
+          "仅支持 PNG、JPEG、WebP、GIF 格式图片，已忽略不支持的文件",
+          "warning",
+          "chat-img-type",
+        );
+      }
+      if (!files.length) return;
+      const existingCount = draftAttachments.length + pendingUploads.length;
+      const remaining = Math.max(0, MAX_CHAT_IMAGES - existingCount);
+      if (remaining === 0) {
+        notify(`单条消息最多附加 ${MAX_CHAT_IMAGES} 张图片`, "warning", "chat-img-limit");
+        return;
+      }
+      if (files.length > remaining) {
+        notify(
+          `单条消息最多附加 ${MAX_CHAT_IMAGES} 张图片，已忽略超出部分`,
+          "warning",
+          "chat-img-limit",
+        );
+      }
+      const accepted = files.slice(0, remaining);
+      const targetKey = draftKey;
+      const targetSessionId = paramId;
+      const newPending: PendingImageUpload[] = accepted.map((file) => {
+        uploadSeqRef.current += 1;
+        const previewUrl =
+          typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+            ? URL.createObjectURL(file)
+            : "";
+        if (previewUrl) objectUrlsRef.current.add(previewUrl);
+        return {
+          key: `pending-${uploadSeqRef.current}`,
+          status: "uploading" as const,
+          previewUrl,
+          filename: file.name || "screenshot.png",
+          file,
+        };
+      });
+      setPendingUploadsByDraft((prev) => ({
+        ...prev,
+        [targetKey]: [...(prev[targetKey] ?? []), ...newPending],
+      }));
+      for (const item of newPending) {
+        void runSingleImageUpload(targetKey, item.key, item.file, item.previewUrl, targetSessionId);
+      }
+    },
+    [draftAttachments.length, draftKey, paramId, pendingUploads.length, runSingleImageUpload],
+  );
+
+  const handleRemoveAttachment = useCallback(
+    (key: string) => {
+      const pendingHit = pendingUploads.find((item) => item.key === key);
+      if (pendingHit) {
+        revokePreviewUrl(pendingHit.previewUrl);
+        setPendingUploadsByDraft((prev) => ({
+          ...prev,
+          [draftKey]: (prev[draftKey] ?? []).filter((item) => item.key !== key),
+        }));
+        return;
+      }
+      setChatDraft(draftKey, (prev) => ({
+        ...prev,
+        attachments: (prev.attachments ?? []).filter((item) => item.id !== key),
+      }));
+      void deleteChatAttachment(key).catch(() => undefined);
+    },
+    [draftKey, pendingUploads, revokePreviewUrl],
+  );
+
+  const handleRetryAttachment = useCallback(
+    (key: string) => {
+      const failedItem = pendingUploads.find((item) => item.key === key && item.status === "error");
+      if (!failedItem) return;
+      setPendingUploadsByDraft((prev) => ({
+        ...prev,
+        [draftKey]: (prev[draftKey] ?? []).map((entry) =>
+          entry.key === key
+            ? {
+                key: entry.key,
+                status: "uploading" as const,
+                previewUrl: entry.previewUrl,
+                filename: entry.filename,
+                file: entry.file,
+              }
+            : entry,
+        ),
+      }));
+      void runSingleImageUpload(
+        draftKey,
+        failedItem.key,
+        failedItem.file,
+        failedItem.previewUrl,
+        paramId,
+      );
+    },
+    [draftKey, paramId, pendingUploads, runSingleImageUpload],
+  );
+
+  const handlePreviewAttachment = useCallback((images: ChatAttachment[], index: number) => {
+    if (!images.length) return;
+    setLightbox({ images, index });
+  }, []);
+
   useEffect(() => {
     if (paramId) {
       ensureChatTab(paramId);
@@ -302,6 +538,7 @@ export function ChatPage() {
 
   useEffect(() => {
     isMountedRef.current = true;
+    const urls = objectUrlsRef.current;
     return () => {
       isMountedRef.current = false;
       streamTokenRef.current += 1;
@@ -309,8 +546,47 @@ export function ChatPage() {
       abortRef.current = null;
       streamSessionRef.current = "";
       attachedKeyRef.current = "";
+      for (const url of urls) {
+        if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(url);
+        }
+      }
+      urls.clear();
     };
   }, []);
+
+  useEffect(() => {
+    if (reportOpen || lightbox) return;
+    const isEditableElement = (el: HTMLElement | null) =>
+      Boolean(
+        el &&
+        (el.tagName === "TEXTAREA" ||
+          el.tagName === "INPUT" ||
+          el.isContentEditable ||
+          el.closest("textarea, input, [contenteditable]")),
+      );
+    const onWindowPaste = (event: globalThis.ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (isEditableElement(target) || isEditableElement(activeEl)) {
+        return;
+      }
+      const { files, rejectedCount, shouldPreventDefaultText } = extractImagesFromClipboard(
+        event.clipboardData,
+      );
+      if (files.length > 0) {
+        if (shouldPreventDefaultText) event.preventDefault();
+        handleAddFiles(files, rejectedCount);
+        const composerTextarea =
+          document.querySelector<HTMLTextAreaElement>("#chat-composer textarea");
+        composerTextarea?.focus();
+      } else if (rejectedCount > 0) {
+        handleAddFiles([], rejectedCount);
+      }
+    };
+    window.addEventListener("paste", onWindowPaste);
+    return () => window.removeEventListener("paste", onWindowPaste);
+  }, [handleAddFiles, lightbox, reportOpen]);
 
   useEffect(() => {
     if (!historyOpen && !menuOpen) return;
@@ -360,6 +636,7 @@ export function ChatPage() {
     setChatDraft(draftKey, (prev) => ({
       input: handoff.prefillInput !== undefined ? handoff.prefillInput : prev.input,
       mentions: nextMentions ?? prev.mentions,
+      attachments: prev.attachments ?? [],
       skillId: handoff.prefillSkillId || prev.skillId,
     }));
     navigate(location.pathname, { replace: true, state: null });
@@ -433,6 +710,7 @@ export function ChatPage() {
         live: activeLive,
         draftInput: input,
         draftMentions: mentions,
+        draftAttachments,
         liveUsage,
       }),
     [
@@ -444,6 +722,7 @@ export function ChatPage() {
       activeLive,
       input,
       mentions,
+      draftAttachments,
       liveUsage,
     ],
   );
@@ -497,6 +776,7 @@ export function ChatPage() {
           ...(snapshot.userMessageId ? { userMessageId: snapshot.userMessageId } : {}),
           userContent: snapshot.userContent,
           userMentions: snapshot.userMentions,
+          userAttachments: snapshot.userAttachments ?? [],
           assistantContent: snapshot.assistantContent,
           steps: snapshot.steps,
           pendingProposals: snapshot.pendingProposals,
@@ -707,6 +987,7 @@ export function ChatPage() {
       isResume: true,
       userContent: "",
       userMentions: [],
+      userAttachments: [],
       assistantContent: "",
       steps: [],
       pendingProposals: [],
@@ -773,7 +1054,24 @@ export function ChatPage() {
         : overrideText !== undefined
           ? ""
           : (selectedSkill?.id ?? "");
-    if ((!rawContent && !activeSkillId) || isSessionBusy || createSession.isPending) return;
+    const currentAttachments = overrideText !== undefined ? [] : draftAttachments;
+    if (overrideText === undefined) {
+      if (pendingUploads.some((item) => item.status === "uploading")) {
+        notify("图片上传中，请稍候片刻再发送", "warning", "chat-image-uploading");
+        return;
+      }
+      if (pendingUploads.some((item) => item.status === "error")) {
+        notify("存在上传失败的图片，请重试或移除后再发送", "warning", "chat-image-upload-error");
+        return;
+      }
+    }
+    if (
+      (!rawContent && !activeSkillId && currentAttachments.length === 0) ||
+      isSessionBusy ||
+      createSession.isPending
+    ) {
+      return;
+    }
     const content = activeSkillId
       ? rawContent.startsWith(`/${activeSkillId}`)
         ? rawContent
@@ -797,6 +1095,7 @@ export function ChatPage() {
       sessionId: draftKey,
       userContent: content,
       userMentions: currentMentions,
+      userAttachments: currentAttachments,
       assistantContent: "",
       steps: [],
       pendingProposals: [],
@@ -812,6 +1111,9 @@ export function ChatPage() {
     const turnBody = {
       content,
       mentions: currentMentions,
+      ...(currentAttachments.length
+        ? { attachment_ids: currentAttachments.map((item) => item.id) }
+        : {}),
       ...(activeSkillId ? { skill: { id: activeSkillId } } : {}),
     };
     try {
@@ -1288,7 +1590,11 @@ export function ChatPage() {
                             ))}
                           </div>
                         ) : null}
-                        <p>{msg.content_md}</p>
+                        <MessageAttachmentGallery
+                          attachments={msg.attachments}
+                          onPreview={handlePreviewAttachment}
+                        />
+                        {msg.content_md ? <p>{msg.content_md}</p> : null}
                       </div>
                     ) : (
                       <div className="chat-assistant-block">
@@ -1377,7 +1683,7 @@ export function ChatPage() {
                 {activeLive ? (
                   <>
                     {!activeLive.isResume &&
-                    activeLive.userContent &&
+                    (activeLive.userContent || activeLive.userAttachments.length > 0) &&
                     !(
                       activeLive.userMessageId &&
                       messages.some((msg) => msg.id === activeLive.userMessageId)
@@ -1396,7 +1702,11 @@ export function ChatPage() {
                               ))}
                             </div>
                           ) : null}
-                          <p>{activeLive.userContent}</p>
+                          <MessageAttachmentGallery
+                            attachments={activeLive.userAttachments}
+                            onPreview={handlePreviewAttachment}
+                          />
+                          {activeLive.userContent ? <p>{activeLive.userContent}</p> : null}
                         </div>
                       </div>
                     ) : null}
@@ -1442,6 +1752,12 @@ export function ChatPage() {
               <ChatComposer
                 value={input}
                 mentions={mentions}
+                attachments={composerAttachments}
+                visionWarningModel={
+                  contextMeta.data?.vision_hint?.likely_text_only
+                    ? contextMeta.data.vision_hint.model
+                    : ""
+                }
                 selectedSkill={selectedSkill}
                 streaming={isSessionBusy}
                 disabled={createSession.isPending}
@@ -1468,6 +1784,10 @@ export function ChatPage() {
                 }
                 onChange={setInput}
                 onMentionsChange={setMentions}
+                onAddFiles={handleAddFiles}
+                onRemoveAttachment={handleRemoveAttachment}
+                onRetryAttachment={handleRetryAttachment}
+                onPreviewAttachment={handlePreviewAttachment}
                 onSkillChange={setSelectedSkill}
                 onQuickAction={({ text, skillId, skill }) =>
                   void handleSend(text, { preserveMentions: true, skillId, skill })
@@ -1498,6 +1818,16 @@ export function ChatPage() {
           onCompact={paramId ? () => compactSession.mutate(paramId) : undefined}
           compacting={compactSession.isPending}
         />
+        {lightbox ? (
+          <ChatImageLightbox
+            images={lightbox.images}
+            activeIndex={lightbox.index}
+            onClose={() => setLightbox(null)}
+            onNavigate={(nextIndex) =>
+              setLightbox((prev) => (prev ? { ...prev, index: nextIndex } : null))
+            }
+          />
+        ) : null}
       </section>
     </AppShell>
   );

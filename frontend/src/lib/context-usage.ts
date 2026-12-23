@@ -2,6 +2,7 @@ import type {
   AgentContextMeta,
   AgentContextSkillMeta,
   AgentContextToolMeta,
+  ChatAttachment,
   ChatMention,
   ChatMessage,
   ChatStep,
@@ -15,6 +16,7 @@ export type ContextCategoryId =
   | "skills"
   | "compacted"
   | "mentions"
+  | "images"
   | "mcp"
   | "traces"
   | "trimmed"
@@ -94,6 +96,40 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(cjk * 0.85 + other / 3.7 + whitespace / 4.5));
 }
 
+export function estimateImageTokens(
+  width?: number,
+  height?: number,
+  detail: "auto" | "low" | "high" = "auto",
+): number {
+  if (detail === "low") return 85;
+  const w = typeof width === "number" && Number.isFinite(width) && width > 0 ? width : 0;
+  const h = typeof height === "number" && Number.isFinite(height) && height > 0 ? height : 0;
+  if (!w || !h) return 765;
+  let scaledW = w;
+  let scaledH = h;
+  if (scaledW > 2048 || scaledH > 2048) {
+    const ratio = 2048 / Math.max(scaledW, scaledH);
+    scaledW *= ratio;
+    scaledH *= ratio;
+  }
+  const shortSide = Math.min(scaledW, scaledH);
+  if (shortSide > 768) {
+    const ratio = 768 / shortSide;
+    scaledW *= ratio;
+    scaledH *= ratio;
+  }
+  const tiles = Math.max(1, Math.ceil(scaledW / 512) * Math.ceil(scaledH / 512));
+  return tiles * 170 + 85;
+}
+
+function estimateAttachmentTokens(att: ChatAttachment, isHistory: boolean): number {
+  const summary = (att.vision_summary || "").trim();
+  if (summary) {
+    return estimateTokens(`[图片：${att.filename}]\n${summary}`);
+  }
+  return estimateImageTokens(att.width, att.height, isHistory ? "low" : "auto");
+}
+
 export function formatTokenCount(tokens: number): string {
   const safe = Math.max(0, Math.round(tokens));
   if (safe < 1000) return String(safe);
@@ -158,11 +194,13 @@ export function buildContextUsageSnapshot(options: {
   live?: {
     userContent: string;
     userMentions: ChatMention[];
+    userAttachments?: ChatAttachment[];
     assistantContent: string;
     steps: ChatStep[];
   } | null;
   draftInput?: string;
   draftMentions?: ChatMention[];
+  draftAttachments?: ChatAttachment[];
   liveUsage?: ChatTurnUsage | null;
 }): ContextUsageSnapshot {
   const meta =
@@ -188,6 +226,7 @@ export function buildContextUsageSnapshot(options: {
     role: "user" | "assistant";
     content: string;
     mentions: ChatMention[];
+    attachments: ChatAttachment[];
     steps: ChatStep[];
     cardChars: string;
     isLive?: boolean;
@@ -197,6 +236,7 @@ export function buildContextUsageSnapshot(options: {
     role: msg.role,
     content: msg.content_md || "",
     mentions: msg.mentions || [],
+    attachments: msg.attachments || [],
     steps: msg.steps || [],
     cardChars: (msg.action_cards || [])
       .map((card) =>
@@ -207,13 +247,14 @@ export function buildContextUsageSnapshot(options: {
 
   if (options.live) {
     const baseSeq = allEntries.length;
-    if (options.live.userContent.trim()) {
+    if (options.live.userContent.trim() || (options.live.userAttachments?.length ?? 0) > 0) {
       allEntries.push({
         id: "live-user",
         seq: baseSeq + 1,
         role: "user",
         content: options.live.userContent,
         mentions: options.live.userMentions || [],
+        attachments: options.live.userAttachments || [],
         steps: [],
         cardChars: "",
         isLive: true,
@@ -226,6 +267,7 @@ export function buildContextUsageSnapshot(options: {
         role: "assistant",
         content: options.live.assistantContent,
         mentions: [],
+        attachments: [],
         steps: options.live.steps || [],
         cardChars: "",
         isLive: true,
@@ -252,6 +294,8 @@ export function buildContextUsageSnapshot(options: {
   let conversationTokens = 0;
   let mentionTokens = 0;
   let mentionItemCount = 0;
+  let imageTokens = 0;
+  let imageItemCount = 0;
   let toolTraceTokens = 0;
   let toolTraceCount = 0;
   let mcpTraceTokens = 0;
@@ -266,9 +310,13 @@ export function buildContextUsageSnapshot(options: {
     const contentTokens = estimateTokens(entry.content);
     const entryMentionsTokens =
       estimateTokens(serializeMentions(entry.mentions)) + estimateTokens(entry.cardChars);
+    const entryImagesTokens = entry.attachments.reduce(
+      (sum, att) => sum + estimateAttachmentTokens(att, !entry.isLive),
+      0,
+    );
     const stepStats = estimateStepsTokens(entry.steps);
     const entryTraceTokens = stepStats.toolTraceTokens + stepStats.mcpTraceTokens;
-    const totalTokens = contentTokens + entryMentionsTokens + entryTraceTokens;
+    const totalTokens = contentTokens + entryMentionsTokens + entryImagesTokens + entryTraceTokens;
 
     messageRows.push({
       id: entry.id,
@@ -276,11 +324,14 @@ export function buildContextUsageSnapshot(options: {
       role: entry.role,
       inWindow,
       compacted: isCompacted,
-      contentTokens,
+      contentTokens: contentTokens + entryImagesTokens,
       traceTokens: entryTraceTokens,
       mentionTokens: entryMentionsTokens,
       totalTokens,
-      snippet: makeSnippet(entry.content),
+      snippet:
+        entry.content.trim() || !entry.attachments.length
+          ? makeSnippet(entry.content)
+          : `[图片 ×${entry.attachments.length}] ${entry.attachments[0]?.filename || ""}`.trim(),
       isLive: entry.isLive,
     });
 
@@ -288,6 +339,8 @@ export function buildContextUsageSnapshot(options: {
       conversationTokens += contentTokens;
       mentionTokens += entryMentionsTokens;
       mentionItemCount += entry.mentions.length + (entry.cardChars ? 1 : 0);
+      imageTokens += entryImagesTokens;
+      imageItemCount += entry.attachments.length;
       toolTraceTokens += stepStats.toolTraceTokens;
       toolTraceCount += stepStats.toolStepCount;
       mcpTraceTokens += stepStats.mcpTraceTokens;
@@ -302,10 +355,17 @@ export function buildContextUsageSnapshot(options: {
   const draftTextTokens = estimateTokens(draftText);
   const draftMentionList = options.draftMentions || [];
   const draftMentionsTokens = estimateTokens(serializeMentions(draftMentionList));
-  const draftTokens = draftTextTokens + draftMentionsTokens;
+  const draftAttachmentList = options.draftAttachments || [];
+  const draftImagesTokens = draftAttachmentList.reduce(
+    (sum, att) => sum + estimateAttachmentTokens(att, false),
+    0,
+  );
+  const draftTokens = draftTextTokens + draftMentionsTokens + draftImagesTokens;
   conversationTokens += draftTextTokens;
   mentionTokens += draftMentionsTokens;
   mentionItemCount += draftMentionList.length;
+  imageTokens += draftImagesTokens;
+  imageItemCount += draftAttachmentList.length;
 
   const mcpTotalTokens = mcpDefTokens + mcpTraceTokens;
   const mcpItemCount = (meta?.mcp_tools.count ?? 0) + mcpTraceCount;
@@ -370,6 +430,18 @@ export function buildContextUsageSnapshot(options: {
       itemCount: mentionItemCount,
       inWindow: true,
     },
+    ...(imageTokens > 0 || imageItemCount > 0
+      ? [
+          {
+            id: "images" as const,
+            label: "Images & vision",
+            description: "当前窗口内关联图片（含已落库视觉解析复用与待发草稿图片估算）",
+            tokens: imageTokens,
+            itemCount: imageItemCount,
+            inWindow: true,
+          },
+        ]
+      : []),
     {
       id: "mcp",
       label: "MCP & dynamic tools",

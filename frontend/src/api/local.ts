@@ -10,7 +10,7 @@ export type PublicAiModelProfile = {
   contextLimit?: number;
 };
 
-export type AiModelRole = "chat" | "coordinator" | "worker" | "compact";
+export type AiModelRole = "chat" | "coordinator" | "worker" | "compact" | "vision";
 
 export type AvailableAiModel = {
   id: string;

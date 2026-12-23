@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.deps import chat_service
 from app.core.exceptions import LocalExecutionRequired
+from app.modules.chats.image_utils import build_content_disposition
 from app.modules.chats.schemas import (
     ChatActionCardResponse,
+    ChatAttachmentResponse,
     ChatMessageResponse,
     ChatMessageSearchResponse,
     ChatSessionDetailResponse,
@@ -16,11 +18,13 @@ from app.modules.chats.schemas import (
     CreateChatSessionRequest,
     PaginatedChatSessionsResponse,
     UpdateActionCardRequest,
+    UpdateChatAttachmentRequest,
     UpdateChatSessionRequest,
 )
 from app.modules.chats.service import (
     ChatService,
     present_action_card,
+    present_attachment,
     present_message,
     present_session_detail,
     present_session_summary,
@@ -63,6 +67,57 @@ async def search_messages(
 ) -> ChatMessageSearchResponse:
     items, total = await service.search_messages(q, session_id=session_id, limit=limit)
     return ChatMessageSearchResponse(query=q.strip(), items=items, total=total)
+
+
+@router.post("/attachments", response_model=ChatAttachmentResponse, status_code=201)
+async def upload_attachment(
+    request: Request,
+    filename: str | None = Query(default=None, max_length=255),
+    session_id: uuid.UUID | None = Query(default=None),
+    service: ChatService = Depends(chat_service),
+) -> ChatAttachmentResponse:
+    raw = await request.body()
+    row = await service.create_attachment(raw, filename=filename, session_id=session_id)
+    return present_attachment(row)
+
+
+@router.get("/attachments/{attachment_id}")
+async def download_attachment(
+    attachment_id: uuid.UUID,
+    request: Request,
+    service: ChatService = Depends(chat_service),
+) -> Response:
+    row = await service.get_attachment(attachment_id)
+    etag = f'"{row.sha256}"'
+    headers = {
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "ETag": etag,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": build_content_disposition(row.filename),
+    }
+    if_none_match = (request.headers.get("if-none-match") or "").strip()
+    if if_none_match == etag or if_none_match == f"W/{etag}":
+        return Response(status_code=304, headers=headers)
+    return Response(content=row.data, media_type=row.mime_type, headers=headers)
+
+
+@router.patch("/attachments/{attachment_id}", response_model=ChatAttachmentResponse)
+async def update_attachment_vision(
+    attachment_id: uuid.UUID,
+    body: UpdateChatAttachmentRequest,
+    service: ChatService = Depends(chat_service),
+) -> ChatAttachmentResponse:
+    row = await service.update_attachment_vision(attachment_id, body)
+    return present_attachment(row)
+
+
+@router.delete("/attachments/{attachment_id}", status_code=204)
+async def delete_attachment(
+    attachment_id: uuid.UUID,
+    service: ChatService = Depends(chat_service),
+) -> Response:
+    await service.delete_unbound_attachment(attachment_id)
+    return Response(status_code=204)
 
 
 @router.get("/actions/{card_id}", response_model=ChatActionCardResponse)

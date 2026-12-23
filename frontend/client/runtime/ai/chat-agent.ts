@@ -40,13 +40,23 @@
  * - `[P-22]`：接入 `StateGraph` + `LazyInterruptFileCheckpointer`，支持多步 SQL 连续断点、跨重启恢复、用户改参感知与并行多卡分步审批。
  */
 import { randomUUID } from "node:crypto";
+import {
+  foldMessagesImagesForPersistence,
+  hydrateFoldedMessages,
+  type ChatAttachmentMeta,
+  type HydratedImageAttachment,
+} from "./attachments.ts";
 import { CHAT_HISTORY_WINDOW } from "./context-usage.ts";
 import { DoomLoopDetector, type DoomLoopSnapshot } from "./doom-loop.ts";
 import type { AgentXRaySource, FlightRecorder } from "./flight-recorder.ts";
 import {
+  extractChatMessageText,
   streamChatCompletion,
+  VisionNotSupportedError,
   type AiSettings,
+  type ChatImageDetail,
   type ChatMessage,
+  type ChatMessageContent,
   type ChatToolCall,
 } from "./llm-client.ts";
 import type { RetryContext } from "./retry.ts";
@@ -539,9 +549,16 @@ export async function runChatAgentTurn(options: {
   /** 组装完成的系统提示词（包含基础角色、准则、Skill 索引、滚动压缩记忆与召回的长期记忆）。 */
   system: string;
   /** 未压缩的历史问答记录（内部仍按 `CHAT_HISTORY_WINDOW` 末尾截取作为安全护栏）。 */
-  history: Array<{ role: "user" | "assistant"; content: string }>;
-  /** 当前轮用户输入文本（含 `@mention` 上下文）。 */
-  userMessage: string;
+  history: Array<{ role: "user" | "assistant"; content: ChatMessageContent }>;
+  /** 当前轮用户输入（纯文本或多模态 `ChatMessageContentPart[]`，推荐折叠为 `attachment://<id>` 并配合 `hydrateImageById`）。 */
+  userMessage: ChatMessageContent;
+  /** 可选，附件元信息索引（用于状态图检查点折叠保留尺寸与文件名）。 */
+  imageMetaById?: Map<string, ChatAttachmentMeta>;
+  /** 可选，按附件 ID 水合图片为 `data:` URL 的回调（跨轮内存缓存，并在 HITL `/resume` 恢复时按需拉取）。 */
+  hydrateImageById?: (
+    attachmentId: string,
+    detail: ChatImageDetail,
+  ) => Promise<HydratedImageAttachment | null>;
   /** 当前会话可用的全部工具列表（内置工具 + Skill 元工具 + 本机 MCP 桥接工具）。 */
   tools: ChatAgentTool[];
   /** 可选，外部取消信号（前端中止生成或关闭 SSE 时立即联动中止上游 LLM 请求）。 */
@@ -606,6 +623,21 @@ export async function runChatAgentTurn(options: {
   const llmSource: AgentXRaySource = {
     file: "frontend/client/runtime/ai/llm-client.ts",
     fn: "streamChatCompletion",
+  };
+
+  // 回合内内存水合缓存：避免多轮 ReAct 重复拉取同一张附件字节，同时保持状态图 state.messages 为轻量折叠态（防 64KB 截断）
+  const turnHydratedCache = new Map<string, HydratedImageAttachment | null>();
+  const resolveMessagesForLlm = async (messages: ChatMessage[]): Promise<ChatMessage[]> => {
+    if (!options.hydrateImageById) return messages;
+    return hydrateFoldedMessages(messages, async (attId, detail) => {
+      const cacheKey = `${attId}:${detail}`;
+      if (turnHydratedCache.has(cacheKey)) {
+        return turnHydratedCache.get(cacheKey) ?? null;
+      }
+      const loaded = await options.hydrateImageById!(attId, detail);
+      turnHydratedCache.set(cacheKey, loaded);
+      return loaded;
+    });
   };
 
   /** 从状态图状态对象提取对外暴露的 `ChatAgentTurnUsage` 结构。 */
@@ -699,7 +731,8 @@ export async function runChatAgentTurn(options: {
 
         let completion;
         try {
-          completion = await streamChatCompletion(options.settings, requestMessages, {
+          const llmRequestMessages = await resolveMessagesForLlm(requestMessages);
+          completion = await streamChatCompletion(options.settings, llmRequestMessages, {
             signal: ctx.signal,
             temperature: 0.2,
             tools: forceAnswer ? undefined : toolSchemas,
@@ -776,6 +809,21 @@ export async function runChatAgentTurn(options: {
           });
         } catch (failure) {
           finishThinking("error");
+          if (failure instanceof VisionNotSupportedError) {
+            recorder?.emit({
+              agentId,
+              round: roundNumber,
+              source: { file: "frontend/client/runtime/ai/chat-agent.ts", fn: "runChatAgentTurn" },
+              kind: "guardrail_event",
+              title: `模型 ${failure.model} 不支持图片输入（HTTP ${failure.status}），已转为中文配置引导`,
+              data: {
+                rule: "P-23_vision_model_unsupported",
+                model: failure.model,
+                status: failure.status,
+                rawDetail: failure.rawDetail,
+              },
+            });
+          }
           throw failure;
         }
 
@@ -875,46 +923,46 @@ export async function runChatAgentTurn(options: {
               },
             });
             let synthesisText = "";
-            const synthesis = await streamChatCompletion(
-              options.settings,
-              [...state.messages, { role: "system", content: synthesisPrompt }],
-              {
-                signal: ctx.signal,
-                temperature: 0.2,
-                onWireRequest: (req) =>
-                  emitLlmWireRequest(
-                    recorder,
-                    {
-                      agentId,
-                      round: roundNumber + 1,
-                      source: llmSource,
-                      title: "LLM 请求 · 空回复兜底合成（无工具）",
-                      extraData: { forceAnswer: true, synthesis: true },
-                    },
-                    req,
-                  ),
-                onWireResponse: (res) =>
-                  emitLlmWireResponse(
-                    recorder,
-                    {
-                      agentId,
-                      round: roundNumber + 1,
-                      source: llmSource,
-                      title: `LLM 响应 · 空回复兜底合成（HTTP ${res.status}）`,
-                    },
-                    res,
-                  ),
-                onContentDelta: (delta) => {
-                  if (!synthesisText && segmentContent.trim()) {
-                    segmentContent += "\n\n";
-                    options.emit({ type: "text_delta", delta: "\n\n" });
-                  }
-                  synthesisText += delta;
-                  segmentContent += delta;
-                  options.emit({ type: "text_delta", delta });
-                },
+            const synthesisMessages = await resolveMessagesForLlm([
+              ...state.messages,
+              { role: "system", content: synthesisPrompt },
+            ]);
+            const synthesis = await streamChatCompletion(options.settings, synthesisMessages, {
+              signal: ctx.signal,
+              temperature: 0.2,
+              onWireRequest: (req) =>
+                emitLlmWireRequest(
+                  recorder,
+                  {
+                    agentId,
+                    round: roundNumber + 1,
+                    source: llmSource,
+                    title: "LLM 请求 · 空回复兜底合成（无工具）",
+                    extraData: { forceAnswer: true, synthesis: true },
+                  },
+                  req,
+                ),
+              onWireResponse: (res) =>
+                emitLlmWireResponse(
+                  recorder,
+                  {
+                    agentId,
+                    round: roundNumber + 1,
+                    source: llmSource,
+                    title: `LLM 响应 · 空回复兜底合成（HTTP ${res.status}）`,
+                  },
+                  res,
+                ),
+              onContentDelta: (delta) => {
+                if (!synthesisText && segmentContent.trim()) {
+                  segmentContent += "\n\n";
+                  options.emit({ type: "text_delta", delta: "\n\n" });
+                }
+                synthesisText += delta;
+                segmentContent += delta;
+                options.emit({ type: "text_delta", delta });
               },
-            );
+            });
             applyUsage(synthesis.tokensIn, synthesis.tokensOut, true);
             // 兼容极端网关未走 delta 回调但 `synthesis.content` 非空的情况
             if (!synthesisText.trim() && synthesis.content.trim()) {
@@ -1511,7 +1559,8 @@ export async function runChatAgentTurn(options: {
     );
 
   // 组装初始对话消息窗口（仅在全新发起时生效；resume 模式下 StateGraph 会用检查点保存的完整 messages 覆盖之）
-  const initialMessages: ChatMessage[] = [
+  // 当传入 hydrateImageById 时折叠为 attachment:// 轻量指针存入 state，防止 Checkpointer 64KB 截断与遥测膨胀
+  const rawInitialMessages: ChatMessage[] = [
     { role: "system", content: options.system },
     ...options.history.slice(-CHAT_HISTORY_WINDOW).map((item) => ({
       role: item.role,
@@ -1519,10 +1568,13 @@ export async function runChatAgentTurn(options: {
     })),
     { role: "user", content: options.userMessage },
   ];
+  const initialMessages = options.hydrateImageById
+    ? foldMessagesImagesForPersistence(rawInitialMessages, options.imageMetaById)
+    : rawInitialMessages;
 
   const initialState: ChatAgentGraphState = {
     sessionId: options.sessionId || "",
-    userMessage: options.userMessage,
+    userMessage: extractChatMessageText(options.userMessage),
     messages: initialMessages,
     round: 0,
     toolRoundsExecuted: 0,

@@ -1,4 +1,9 @@
-import type { ChatActionProposal, ChatAgentStep, ChatAgentTurnUsage } from "./runtime/index.ts";
+import type {
+  ChatActionProposal,
+  ChatAgentStep,
+  ChatAgentTurnUsage,
+  ChatAttachmentMeta,
+} from "./runtime/index.ts";
 
 export type ActiveTurnKind = "chat" | "skill";
 
@@ -24,6 +29,7 @@ export type ActiveTurnSnapshot = {
   userMessageId?: string;
   userContent: string;
   userMentions: ActiveTurnMention[];
+  userAttachments: ChatAttachmentMeta[];
   title?: string;
   assistantContent: string;
   steps: ChatAgentStep[];
@@ -52,6 +58,7 @@ export type StartAgentTurnOptions = {
   userMessageId?: string;
   userContent: string;
   userMentions: ActiveTurnMention[];
+  userAttachments?: ChatAttachmentMeta[];
 };
 
 export type SseResponseLike = NodeJS.WritableStream & {
@@ -152,6 +159,7 @@ export class AgentTurnHandle {
       ...(options.userMessageId ? { userMessageId: options.userMessageId } : {}),
       userContent: options.userContent,
       userMentions: options.userMentions.map((item) => ({ ...item })),
+      userAttachments: (options.userAttachments ?? []).map((item) => ({ ...item })),
       assistantContent: "",
       steps: [],
       pendingProposals: [],
@@ -174,6 +182,7 @@ export class AgentTurnHandle {
     return {
       ...this.snapshot,
       userMentions: this.snapshot.userMentions.map((item) => ({ ...item })),
+      userAttachments: this.snapshot.userAttachments.map((item) => ({ ...item })),
       steps: this.snapshot.steps.map((step) => ({ ...step })),
       pendingProposals: this.snapshot.pendingProposals.map((item) => ({ ...item })),
       usage: this.snapshot.usage ? { ...this.snapshot.usage } : null,

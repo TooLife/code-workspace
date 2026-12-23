@@ -22,7 +22,10 @@ import {
 } from "../../../runtime/index.ts";
 import { getBuiltinSkillDocument } from "../../registry.ts";
 import { createCoordinatorSearchTools } from "../../shared-tools/code-search-tools.ts";
-import { createLoopStepForwarder } from "../../shared-tools/loop-helpers.ts";
+import {
+  composeSkillUserContent,
+  createLoopStepForwarder,
+} from "../../shared-tools/loop-helpers.ts";
 import {
   resolveCodeSearchScope,
   type ResolvedCodeSearchScope,
@@ -533,7 +536,7 @@ export const codeSearchSkillHandler: RegisteredSkillHandler = {
           const outcome = await runAgentLoop({
             settings: coordinatorSettings,
             system: systemPrompt,
-            user: userPrompt,
+            user: composeSkillUserContent(userPrompt, ctx),
             tools: coordinatorTools,
             budget,
             trace: trace.write,

@@ -13,7 +13,8 @@
  *   然后从落盘的 `body` 中剥离重复的 `tools` 数组并用 `toolsRef: "<agentId>:agent_start"` 指向该 Agent 启动事件中保存的唯一一份完整 Schema，
  *   既保证前端透视台能还原 100% 原始工具定义，又避免单次运行 JSONL 文件膨胀 10 倍。
  */
-import { estimateTokens } from "./context-usage.ts";
+import { foldMessagesImagesForPersistence, lookupImageMetaByUrl } from "./attachments.ts";
+import { estimateChatRequestBodyTokens, estimateTokens } from "./context-usage.ts";
 import type { AgentXRaySource, FlightRecorder } from "./flight-recorder.ts";
 import type { ChatMessage, ChatToolCall, LlmWireRequest, LlmWireResponse } from "./llm-client.ts";
 
@@ -141,10 +142,12 @@ export function emitLlmWireRequest(
   req: LlmWireRequest,
 ) {
   if (!recorder) return;
-  const reqMessages = Array.isArray(req.body.messages) ? req.body.messages : [];
-  // 拷贝请求体并把跨轮不变的 `tools` 数组替换为轻量指针，避免每轮重复写入数十 KB Schema
+  const reqMessages = Array.isArray(req.body.messages) ? (req.body.messages as ChatMessage[]) : [];
+  const estimatedPromptTokens = estimateChatRequestBodyTokens(req.body, lookupImageMetaByUrl);
+  // 拷贝请求体：剥离跨轮不变的 `tools` 数组并用 `toolsRef` 引用，同时将多模态 base64 折叠为 `attachment://<id>`（对应 [P-17] / [P-23]）
   const bodyWithoutDupTools: Record<string, unknown> = {
     ...req.body,
+    messages: foldMessagesImagesForPersistence(reqMessages),
     ...(Array.isArray(req.body.tools)
       ? { toolsCount: req.body.tools.length, toolsRef: `${meta.agentId}:agent_start` }
       : { toolsCount: 0 }),
@@ -165,8 +168,8 @@ export function emitLlmWireRequest(
       timeoutMs: req.timeoutMs,
       ...(meta.extraData ?? {}),
       messageCount: reqMessages.length,
-      // 注意：必须在剥离 tools 前基于完整 `req.body` 估算 Token，否则会严重低估工具定义消耗的上下文
-      estimatedPromptTokens: estimateTokens(JSON.stringify(req.body)),
+      // 注意：必须在剥离 tools 前基于完整 `req.body` 估算 Token（且按视觉 Tile 估算图片而非 base64 字符数）
+      estimatedPromptTokens,
       body: bodyWithoutDupTools,
     },
   });

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  buildUserMultimodalContent,
   CHAT_HISTORY_WINDOW,
   compactConversationHistory,
   createFlightRecorder,
@@ -9,8 +10,10 @@ import {
   evaluateCompactionNeed,
   extractDurableMemoriesFromCompaction,
   FileCheckpointer,
+  formatAttachmentVisionText,
   formatCompactedMemoryBlock,
   formatLongTermMemoryBlock,
+  isLikelyTextOnlyModel,
   LazyInterruptFileCheckpointer,
   loadLongTermMemories,
   recallLongTermMemories,
@@ -23,13 +26,23 @@ import {
   type ChatAgentStep,
   type ChatAgentTool,
   type ChatAgentTurnUsage,
+  type ChatAttachmentMeta,
+  type ChatMessageContent,
   type ChatStreamEvent,
   type CompactableMessage,
   type FlightRecorder,
+  type HydratedImageAttachment,
   type LongTermMemoryKind,
   type ToolApprovalResolution,
 } from "./runtime/index.ts";
 import type { FastifyInstance } from "fastify";
+import {
+  AttachmentVisionCoordinator,
+  fetchAttachmentAsDataUrl,
+  fetchAttachmentByIdAsDataUrl,
+  isDistinctVisionRoute,
+  sanitizeAttachmentIds,
+} from "./agent-attachments.ts";
 import { buildChatAgentSystemPromptParts, createChatAgentTools } from "./agent-tools.ts";
 import { createAgentTurnManager, type AgentTurnManager } from "./agent-turn-runner.ts";
 import {
@@ -67,6 +80,7 @@ type ChatMessageDto = {
   role: "user" | "assistant";
   content_md: string;
   action_cards?: ActionCardDto[];
+  attachments?: ChatAttachmentMeta[];
 };
 
 type ChatSessionDto = {
@@ -86,9 +100,16 @@ function todayDateString(): string {
   return `${y}-${m}-${d}`;
 }
 
-function deriveSessionTitle(content: string): string {
+function deriveSessionTitle(content: string, attachments: ChatAttachmentMeta[] = []): string {
   const clean = content.replace(/\s+/g, " ").trim();
-  if (!clean) return "新对话";
+  if (!clean) {
+    if (attachments.length > 0) {
+      const firstName = (attachments[0]?.filename || "").replace(/\.[^.]+$/, "").trim();
+      const raw = firstName ? `图片对话 · ${firstName}` : "图片对话";
+      return raw.length > 26 ? raw.slice(0, 26) + "…" : raw;
+    }
+    return "新对话";
+  }
   return clean.length > 26 ? clean.slice(0, 26) + "…" : clean;
 }
 
@@ -238,6 +259,8 @@ export function registerAgentRoutes(
       }),
     }));
   };
+
+  const visionCoordinator = new AttachmentVisionCoordinator(apiOrigin);
 
   const previewReviewNotification = async (releaseId: string) => {
     const res = await app.inject({
@@ -528,6 +551,7 @@ export function registerAgentRoutes(
     const coordinatorRoute = resolveAiSettingsForRole(state, "coordinator");
     const workerRoute = resolveAiSettingsForRole(state, "worker");
     const compactRoute = resolveAiSettingsForRole(state, "compact");
+    const visionRoute = resolveAiSettingsForRole(state, "vision");
     const model = chatRoute.settings.model || "";
     const baseLimitInfo = resolveModelContextLimit(model);
     const limitInfo = chatRoute.contextLimitOverride
@@ -708,7 +732,17 @@ export function registerAgentRoutes(
           profile_name: compactRoute.profileName,
           model: compactRoute.settings.model,
         },
+        vision: {
+          profile_id: visionRoute.profileId,
+          profile_name: visionRoute.profileName,
+          model: visionRoute.settings.model,
+          explicit: visionRoute.isExplicit,
+        },
       },
+      vision_hint:
+        isLikelyTextOnlyModel(chatRoute.settings.model) && !visionRoute.isExplicit
+          ? { likely_text_only: true, model: chatRoute.settings.model }
+          : null,
       last_turn_usage: sessionId ? (sessionUsage.get(sessionId) ?? null) : null,
     };
   });
@@ -937,13 +971,22 @@ export function registerAgentRoutes(
     const session = sessionRes.body;
     const compactable: CompactableMessage[] = (session.messages ?? []).map((item, idx) => {
       const cardSummary = formatActionCardsForHistory(item.action_cards);
+      const imageSummary = formatAttachmentVisionText(item.attachments ?? [], {
+        maxCharsPerImage: 600,
+        label: "历史图片",
+      });
+      const merged = [
+        item.content_md,
+        imageSummary,
+        cardSummary ? `[历史操作卡片状态]\n${cardSummary}` : "",
+      ]
+        .filter((part) => Boolean(part && part.trim()))
+        .join("\n\n");
       return {
         id: item.id,
         seq: typeof item.seq === "number" && item.seq > 0 ? item.seq : idx + 1,
         role: item.role,
-        content: cardSummary
-          ? `${item.content_md}\n\n[历史操作卡片状态]\n${cardSummary}`.trim()
-          : item.content_md,
+        content: merged,
       };
     });
     const chatRoute = resolveAiSettingsForRole(state, "chat");
@@ -1081,10 +1124,12 @@ export function registerAgentRoutes(
     const body = (request.body ?? {}) as {
       content?: string;
       mentions?: MentionInput[];
+      attachment_ids?: string[];
       skill?: { id?: string } | null;
     };
     const content = String(body.content || "").trim();
     const mentions = sanitizeMentions(Array.isArray(body.mentions) ? body.mentions : []);
+    const attachmentIds = sanitizeAttachmentIds(body.attachment_ids);
     const isManualCompactCommand = /^\/compact(?:\s|$)/i.test(content);
     const requestedSkillId = (() => {
       if (isManualCompactCommand) return "";
@@ -1094,16 +1139,17 @@ export function registerAgentRoutes(
       if (slash && getSkillDocument(slash[1], home)) return slash[1];
       return "";
     })();
-    if (!content && !requestedSkillId) {
-      return reply.code(400).send({ code: "EMPTY_MESSAGE", message: "请输入对话内容" });
+    if (!content && !requestedSkillId && attachmentIds.length === 0) {
+      return reply.code(400).send({ code: "EMPTY_MESSAGE", message: "请输入对话内容或附加图片" });
     }
-    const effectiveContent = content || `/${requestedSkillId}`;
+    const effectiveContent = content || (requestedSkillId ? `/${requestedSkillId}` : "");
 
     const state = load();
     const resolveRole = createRoleSettingsResolver(load);
     const chatRoute = resolveRole("chat");
     const coordinatorRoute = resolveRole("coordinator");
     const compactRoute = resolveRole("compact");
+    const visionRoute = resolveRole("vision");
     if (!chatRoute.settings.baseUrl || !chatRoute.settings.model || !chatRoute.settings.apiKey) {
       return reply.code(400).send({
         code: "AI_NOT_CONFIGURED",
@@ -1121,6 +1167,7 @@ export function registerAgentRoutes(
 
     let session: ChatSessionDto;
     let userMsgId = "";
+    let userAttachments: ChatAttachmentMeta[] = [];
     let recorder: FlightRecorder;
     let turn: ReturnType<AgentTurnManager["start"]>;
     const explicitSkillDoc = requestedSkillId ? getSkillDocument(requestedSkillId, home) : null;
@@ -1148,20 +1195,29 @@ export function registerAgentRoutes(
         `/api/chats/${encodeURIComponent(sessionId)}/messages`,
         {
           method: "POST",
-          body: JSON.stringify({ role: "user", content_md: effectiveContent, mentions }),
+          body: JSON.stringify({
+            role: "user",
+            content_md: effectiveContent,
+            mentions,
+            ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
+          }),
         },
       );
       if (!userMsgRes.ok) {
         return reply.code(userMsgRes.status).send(userMsgRes.body);
       }
       userMsgId = userMsgRes.body?.id ? String(userMsgRes.body.id) : "";
+      userAttachments = Array.isArray(userMsgRes.body?.attachments)
+        ? userMsgRes.body.attachments
+        : [];
 
       recorder = createFlightRecorder({
         home,
         sessionId,
         kind: isExplicitIsolated ? "skill" : "chat",
         ...(explicitSkillDoc ? { skillId: explicitSkillDoc.manifest.id } : {}),
-        userPrompt: effectiveContent,
+        userPrompt:
+          effectiveContent || (userAttachments.length ? `[图片 ×${userAttachments.length}]` : ""),
         model: activeTurnModel,
         source: {
           file: "frontend/client/agent-routes.ts",
@@ -1180,6 +1236,7 @@ export function registerAgentRoutes(
           ...(userMsgId ? { userMessageId: userMsgId } : {}),
           userContent: effectiveContent,
           userMentions: mentions,
+          userAttachments,
         },
         reservation,
       );
@@ -1202,7 +1259,7 @@ export function registerAgentRoutes(
     const runDetachedTurn = async () => {
       let updatedTitle = "";
       if (session.title === "新对话" && (session.messages ?? []).length === 0) {
-        const candidateTitle = deriveSessionTitle(effectiveContent);
+        const candidateTitle = deriveSessionTitle(effectiveContent, userAttachments);
         const titleRes = await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}`, {
           method: "PATCH",
           body: JSON.stringify({ title: candidateTitle }),
@@ -1290,13 +1347,22 @@ export function registerAgentRoutes(
         try {
           const compactable: CompactableMessage[] = (session.messages ?? []).map((item, idx) => {
             const cardSummary = formatActionCardsForHistory(item.action_cards);
+            const imageSummary = formatAttachmentVisionText(item.attachments ?? [], {
+              maxCharsPerImage: 600,
+              label: "历史图片",
+            });
+            const merged = [
+              item.content_md,
+              imageSummary,
+              cardSummary ? `[历史操作卡片状态]\n${cardSummary}` : "",
+            ]
+              .filter((part) => Boolean(part && part.trim()))
+              .join("\n\n");
             return {
               id: item.id,
               seq: typeof item.seq === "number" && item.seq > 0 ? item.seq : idx + 1,
               role: item.role,
-              content: cardSummary
-                ? `${item.content_md}\n\n[历史操作卡片状态]\n${cardSummary}`.trim()
-                : item.content_md,
+              content: merged,
             };
           });
           const chatContextLimit =
@@ -1491,6 +1557,57 @@ export function registerAgentRoutes(
       if (isExplicitIsolated && explicitSkillDoc) {
         rememberSkill(sessionId, explicitSkillDoc.manifest.id);
         const skillRoute = resolveRole(explicitSkillDoc.manifest.modelRole || "coordinator");
+        let skillAttachments: HydratedImageAttachment[] | undefined;
+        let skillImageContextText = "";
+        let scheduleSkillBgVision = false;
+        if (userAttachments.length > 0) {
+          try {
+            if (isDistinctVisionRoute(visionRoute, skillRoute)) {
+              const analyzed = await visionCoordinator.analyzeAndPersistSync({
+                attachments: userAttachments,
+                settings: visionRoute.settings,
+                signal: controller.signal,
+                recorder,
+                emitStep: (type, step) => emit({ type, step }),
+                agentId: "vision",
+              });
+              skillImageContextText = formatAttachmentVisionText(analyzed, {
+                label: "用户附带图片",
+              });
+            } else {
+              const hydrated: HydratedImageAttachment[] = [];
+              for (const att of userAttachments) {
+                const loaded = await fetchAttachmentAsDataUrl(
+                  apiOrigin,
+                  att,
+                  "auto",
+                  controller.signal,
+                );
+                if (!loaded) {
+                  throw new Error(`读取上传的图片「${att.filename}」失败，请重新粘贴后再试`);
+                }
+                hydrated.push(loaded);
+              }
+              skillAttachments = hydrated;
+              scheduleSkillBgVision = true;
+            }
+          } catch (visionErr) {
+            const errMsg = controller.signal.aborted
+              ? "已停止本次生成"
+              : visionErr instanceof Error
+                ? visionErr.message
+                : "解析附带图片失败";
+            const savedErr = await persistErrorMessage(errMsg, streamedSteps);
+            if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+            recorder.finish(
+              controller.signal.aborted ? "cancelled" : "failed",
+              errMsg,
+              controller.signal.aborted ? undefined : buildFailureDiagnostic(visionErr),
+            );
+            activeTurn.emit("error", { message: errMsg });
+            return;
+          }
+        }
         const previousSkillReport =
           explicitSkillDoc.manifest.id === "code-search"
             ? [...(session.messages ?? [])]
@@ -1517,6 +1634,8 @@ export function registerAgentRoutes(
             skillPrompt: explicitSkillDoc.prompt,
             userMessage: effectiveContent,
             mentions,
+            ...(userAttachments.length ? { userAttachments } : {}),
+            ...(skillImageContextText ? { skillImageContextText } : {}),
             ...(previousSkillReport ? { previousSkillReport } : {}),
           },
         });
@@ -1532,6 +1651,8 @@ export function registerAgentRoutes(
             resolveSettingsForRole: resolveRole,
             userMessage: effectiveContent,
             mentions,
+            ...(skillAttachments?.length ? { attachments: skillAttachments } : {}),
+            ...(skillImageContextText ? { imageContextText: skillImageContextText } : {}),
             ...(previousSkillReport ? { previousSkillReport } : {}),
             ensureReleaseAudit,
             recorder,
@@ -1589,6 +1710,12 @@ export function registerAgentRoutes(
                   return;
                 }
                 if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+                if (scheduleSkillBgVision && userAttachments.length > 0) {
+                  visionCoordinator.scheduleBackgroundAnalysis({
+                    attachments: userAttachments,
+                    settings: skillRoute.settings,
+                  });
+                }
                 recorder.finish("succeeded");
                 if (!streamedText) {
                   activeTurn.emit("text_delta", { delta: finishedJob.markdown });
@@ -1672,18 +1799,28 @@ export function registerAgentRoutes(
       const rawSessionMessages = session.messages ?? [];
       const preparedMessages = rawSessionMessages.map((item, idx) => {
         const cardSummary = formatActionCardsForHistory(item.action_cards);
+        const attachments = Array.isArray(item.attachments) ? item.attachments : [];
         const assembledContent = cardSummary
           ? `${item.content_md}\n\n[历史操作卡片状态]\n${cardSummary}`.trim()
           : item.content_md;
+        const compactVisionBlock = formatAttachmentVisionText(attachments, {
+          maxCharsPerImage: 600,
+          label: "历史图片",
+        });
+        const contentForCompaction = [assembledContent, compactVisionBlock]
+          .filter((part) => Boolean(part && part.trim()))
+          .join("\n\n");
         return {
           index: idx,
           id: item.id,
           seq: typeof item.seq === "number" && item.seq > 0 ? item.seq : idx + 1,
           role: item.role,
+          attachments,
           hasActionCards: Boolean(cardSummary),
           injectedActionCardsText: cardSummary,
           content: assembledContent,
-          tokensEstimated: estimateTokens(assembledContent),
+          contentForCompaction,
+          tokensEstimated: estimateTokens(contentForCompaction),
         };
       });
 
@@ -1697,7 +1834,7 @@ export function registerAgentRoutes(
           id: m.id,
           seq: m.seq,
           role: m.role,
-          content: m.content,
+          content: m.contentForCompaction,
         })),
         existingSummaryUptoSeq: activeSummaryUptoSeq,
         contextLimit: chatContextLimit,
@@ -1877,6 +2014,12 @@ export function registerAgentRoutes(
                   profileName: compactRoute.profileName,
                   fallback: compactRoute.isFallback,
                 },
+                vision: {
+                  model: visionRoute.settings.model,
+                  profileName: visionRoute.profileName,
+                  explicit: visionRoute.isExplicit,
+                  fallback: visionRoute.isFallback,
+                },
               },
             },
           });
@@ -1893,10 +2036,28 @@ export function registerAgentRoutes(
           (item) => item.seq > activeSummaryUptoSeq,
         );
         const activeSliceStart = Math.max(0, uncompactedPrepared.length - CHAT_HISTORY_WINDOW);
-        const activeIds = new Set(
-          uncompactedPrepared.slice(activeSliceStart).map((item) => item.id),
-        );
+        const activeWindowItems = uncompactedPrepared.slice(activeSliceStart);
+        const activeIds = new Set(activeWindowItems.map((item) => item.id));
 
+        const imageMetaById = new Map<string, ChatAttachmentMeta>();
+        for (const att of userAttachments) imageMetaById.set(att.id, att);
+
+        const preparedHistory = await visionCoordinator.prepareHistoryMessages({
+          messages: activeWindowItems.map((item) => ({
+            id: item.id,
+            role: item.role,
+            content: item.content,
+            attachments: item.attachments,
+          })),
+          visionRoute,
+          chatRoute,
+          metaById: imageMetaById,
+          signal: controller.signal,
+          recorder,
+        });
+        const historyModeById = new Map(
+          activeWindowItems.map((item, idx) => [item.id, preparedHistory[idx]?.attachmentMode]),
+        );
         const historyDetailed = preparedMessages.map((item) => ({
           index: item.index,
           id: item.id,
@@ -1907,16 +2068,63 @@ export function registerAgentRoutes(
           trimmedByWindow: item.seq > activeSummaryUptoSeq && !activeIds.has(item.id),
           hasActionCards: item.hasActionCards,
           injectedActionCardsText: item.injectedActionCardsText,
-          content: item.content,
+          attachmentCount: item.attachments.length,
+          ...(item.attachments.length
+            ? { attachmentMode: historyModeById.get(item.id) || "none" }
+            : {}),
+          content: item.contentForCompaction,
           tokensEstimated: item.tokensEstimated,
         }));
-        const history = uncompactedPrepared.slice(activeSliceStart).map((item) => ({
+        const history = preparedHistory.map((item) => ({
           role: item.role,
           content: item.content,
         }));
-        const userPrompt = mentions.length
-          ? `${effectiveContent}\n\n[引用实体]\n${formatMentionsContext(mentions)}`
+
+        const baseUserPrompt = mentions.length
+          ? `${effectiveContent}\n\n[引用实体]\n${formatMentionsContext(mentions)}`.trim()
           : effectiveContent;
+        let userTurnContent: ChatMessageContent = baseUserPrompt;
+        let currentTurnVisionMode: "none" | "vision_role_bridge" | "direct_multimodal" = "none";
+        let shouldScheduleBgVision = false;
+
+        if (userAttachments.length > 0) {
+          if (isDistinctVisionRoute(visionRoute, chatRoute)) {
+            const analyzedCurrent = await visionCoordinator.analyzeAndPersistSync({
+              attachments: userAttachments,
+              settings: visionRoute.settings,
+              signal: controller.signal,
+              recorder,
+              emitStep: (type, step) => emit({ type, step }),
+              agentId: "vision",
+            });
+            for (const att of analyzedCurrent) imageMetaById.set(att.id, att);
+            const visionBlock = formatAttachmentVisionText(analyzedCurrent, {
+              label: "用户附带图片",
+            });
+            userTurnContent = [baseUserPrompt, visionBlock].filter(Boolean).join("\n\n");
+            currentTurnVisionMode = "vision_role_bridge";
+          } else {
+            const hydratedCurrent: HydratedImageAttachment[] = [];
+            for (const att of userAttachments) {
+              const loaded = await fetchAttachmentAsDataUrl(
+                apiOrigin,
+                att,
+                "auto",
+                controller.signal,
+              );
+              if (!loaded) {
+                throw new Error(`读取上传的图片「${att.filename}」失败，请重新粘贴后再试`);
+              }
+              hydratedCurrent.push(loaded);
+            }
+            userTurnContent = buildUserMultimodalContent(baseUserPrompt, hydratedCurrent, {
+              foldToAttachmentRef: true,
+            });
+            currentTurnVisionMode = "direct_multimodal";
+            shouldScheduleBgVision = true;
+          }
+        }
+        const userPrompt = baseUserPrompt;
         const collectedSkillProposals: ChatActionProposal[] = [];
         const liveMcpTools = await buildMcpChatTools(state).catch(() => [] as ChatAgentTool[]);
         const disabledToolsSet = new Set(state.disabledTools ?? []);
@@ -1986,6 +2194,16 @@ export function registerAgentRoutes(
             history: historyDetailed,
             userPrompt,
             userPromptTokensEstimated: estimateTokens(userPrompt),
+            userAttachments,
+            currentTurnVisionMode,
+            historyReusedVisionSummaryCount: preparedHistory.reduce(
+              (sum, item) => sum + item.reusedSummaryCount,
+              0,
+            ),
+            historyFallbackImageCount: preparedHistory.reduce(
+              (sum, item) => sum + item.fallbackImageCount,
+              0,
+            ),
             mentions,
             skillSummaries,
             mcpToolsCount: liveMcpTools.length,
@@ -1999,7 +2217,16 @@ export function registerAgentRoutes(
           settings: chatRoute.settings,
           system,
           history,
-          userMessage: userPrompt,
+          userMessage: userTurnContent,
+          imageMetaById,
+          hydrateImageById: (attId, detail) =>
+            fetchAttachmentByIdAsDataUrl(
+              apiOrigin,
+              attId,
+              detail,
+              imageMetaById,
+              controller.signal,
+            ),
           tools,
           signal: controller.signal,
           recorder,
@@ -2056,6 +2283,12 @@ export function registerAgentRoutes(
 
         rememberUsage(sessionId, result.usage);
         if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+        if (shouldScheduleBgVision && userAttachments.length > 0) {
+          visionCoordinator.scheduleBackgroundAnalysis({
+            attachments: userAttachments,
+            settings: chatRoute.settings,
+          });
+        }
         recorder.finish("succeeded");
 
         activeTurn.emit("persisted", {
@@ -2396,6 +2629,8 @@ export function registerAgentRoutes(
           system: "",
           history: [],
           userMessage: latestCp.state.userMessage || "",
+          hydrateImageById: (attId, detail) =>
+            fetchAttachmentByIdAsDataUrl(apiOrigin, attId, detail, undefined, controller.signal),
           tools,
           signal: controller.signal,
           recorder,

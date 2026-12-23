@@ -12,6 +12,8 @@
  * - 当 LLM 网关返回真实 `usage` 时由调用方优先采用实测值；缺失 `usage` 或请求发送前预估时统一回退到本模块的 `estimateTokens()`。
  */
 
+import type { ChatImageDetail, ChatMessageContent } from "./llm-client.ts";
+
 /**
  * 主对话最近保留的原始消息滑动窗口条数（单位：消息条数，包含 user 与 assistant 消息）。
  *
@@ -142,4 +144,86 @@ export function estimateTokens(text: string): number {
   }
   // 向上取整并保证任何非空文本至少计 1 token，防止短文本被估算为 0 干扰预算累计
   return Math.max(1, Math.ceil(cjk * 0.85 + other / 3.7 + whitespace / 4.5));
+}
+
+/**
+ * 按 OpenAI Vision 分片计费模型估算单张图片消耗的 Token 数（对应 `[P-23]`，避免误把 base64 字符串当文本算成数十万 Token）。
+ *
+ * 规则：
+ * - `detail === "low"`：固定 `85` tokens；
+ * - `detail === "auto" | "high"`：若提供有效宽高，先等比缩放到 `2048×2048` 内、再将短边缩至 `<= 768`，
+ *   按 `512×512` tile 计 `tiles * 170 + 85`；未知尺寸保守估算 `765` tokens（约 2×2 tile）。
+ */
+export function estimateImageTokens(
+  width?: number,
+  height?: number,
+  detail: ChatImageDetail = "auto",
+): number {
+  if (detail === "low") return 85;
+  const w = typeof width === "number" && Number.isFinite(width) && width > 0 ? width : 0;
+  const h = typeof height === "number" && Number.isFinite(height) && height > 0 ? height : 0;
+  if (!w || !h) return 765;
+  let scaledW = w;
+  let scaledH = h;
+  if (scaledW > 2048 || scaledH > 2048) {
+    const ratio = 2048 / Math.max(scaledW, scaledH);
+    scaledW *= ratio;
+    scaledH *= ratio;
+  }
+  const shortSide = Math.min(scaledW, scaledH);
+  if (shortSide > 768) {
+    const ratio = 768 / shortSide;
+    scaledW *= ratio;
+    scaledH *= ratio;
+  }
+  const tiles = Math.max(1, Math.ceil(scaledW / 512) * Math.ceil(scaledH / 512));
+  return tiles * 170 + 85;
+}
+
+/**
+ * 估算单条消息 `content`（纯文本或多模态 `ChatMessageContentPart[]`）消耗的近似 Token 数。
+ */
+export function estimateChatMessageContentTokens(
+  content: ChatMessageContent,
+  metaLookup?: (url: string) => { width?: number; height?: number } | undefined,
+): number {
+  if (typeof content === "string") return estimateTokens(content);
+  if (!Array.isArray(content)) return 0;
+  let total = 0;
+  for (const part of content) {
+    if (part.type === "text") {
+      total += estimateTokens(part.text);
+    } else if (part.type === "image_url") {
+      const detail = part.image_url?.detail ?? "auto";
+      const meta =
+        (part.image_url as { _meta?: { width?: number; height?: number } })._meta ??
+        metaLookup?.(part.image_url?.url || "");
+      total += estimateImageTokens(meta?.width, meta?.height, detail);
+    }
+  }
+  return total;
+}
+
+/**
+ * 估算发往 `/v1/chat/completions` 的完整请求体 Token 数（含 `tools` 与多模态图片），
+ * 防止把 `data:image/...;base64,...` 误当成普通字符统计。
+ */
+export function estimateChatRequestBodyTokens(
+  body: Record<string, unknown>,
+  metaLookup?: (url: string) => { width?: number; height?: number } | undefined,
+): number {
+  const { messages, ...rest } = body;
+  let total = estimateTokens(JSON.stringify(rest));
+  if (Array.isArray(messages)) {
+    for (const rawMsg of messages) {
+      if (!rawMsg || typeof rawMsg !== "object") continue;
+      const msg = rawMsg as { content?: unknown; [k: string]: unknown };
+      const { content, ...msgRest } = msg;
+      total += estimateTokens(JSON.stringify(msgRest));
+      if (typeof content === "string" || Array.isArray(content)) {
+        total += estimateChatMessageContentTokens(content as ChatMessageContent, metaLookup);
+      }
+    }
+  }
+  return total;
 }

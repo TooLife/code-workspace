@@ -39,6 +39,11 @@ const ROLE_DESCRIPTIONS: Array<{ role: AiModelRole; label: string; hint: string 
     label: "会话压缩与摘要",
     hint: "会话自动 Compaction、/compact 历史记忆压缩",
   },
+  {
+    role: "vision",
+    label: "图片理解与视觉解析",
+    hint: "含图对话与带图 Skill 的前置视觉解析（主模型为纯文本推理模型时可单独指定多模态模型，解析结果持久化复用）",
+  },
 ];
 
 export function AiRoutingPanel({

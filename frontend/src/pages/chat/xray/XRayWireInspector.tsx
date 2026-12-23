@@ -1,17 +1,78 @@
-import { Check, ChevronDown, ChevronRight, Copy, Loader2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Image as ImageIcon, Loader2 } from "lucide-react";
 import { useMemo, useState } from "react";
+import type { ChatAttachment } from "../../../api/chat.ts";
 import type { AgentXRayEvent } from "../../../api/xray.ts";
+import { ChatImageLightbox } from "../ChatImageLightbox.tsx";
 import { XRaySourceBadge } from "./XRayJsonTree.tsx";
+
+type WireImageMeta = {
+  attachmentId?: string;
+  filename?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  sizeBytes?: number;
+  base64Chars?: number;
+};
+
+type WireContentPart =
+  | { type: "text"; text?: string }
+  | {
+      type: "image_url";
+      image_url?: {
+        url?: string;
+        detail?: string;
+        _meta?: WireImageMeta;
+      };
+    };
 
 type WireMessage = {
   role: string;
-  content: string;
+  content: string | WireContentPart[];
   tool_call_id?: string;
   tool_calls?: Array<{
     id?: string;
     type?: string;
     function?: { name?: string; arguments?: string };
   }>;
+};
+
+function resolveWireImageSrc(url?: string, meta?: WireImageMeta): string {
+  const raw = (url || "").trim();
+  if (raw.startsWith("attachment://")) {
+    const id = raw.slice("attachment://".length).trim();
+    if (id) return `/api/chats/attachments/${encodeURIComponent(id)}`;
+  }
+  if (meta?.attachmentId) {
+    return `/api/chats/attachments/${encodeURIComponent(meta.attachmentId)}`;
+  }
+  if (raw.startsWith("data:image/") || raw.startsWith("/api/chats/attachments/")) {
+    return raw;
+  }
+  return "";
+}
+
+function summarizeWireMessageChars(msg: WireMessage): number {
+  const base =
+    typeof msg.content === "string"
+      ? msg.content.length
+      : Array.isArray(msg.content)
+        ? msg.content.reduce(
+            (sum, part) => sum + (part.type === "text" ? (part.text || "").length : 0),
+            0,
+          )
+        : 0;
+  const toolsChars = msg.tool_calls?.length
+    ? JSON.stringify({ tool_calls: msg.tool_calls }).length
+    : 0;
+  return base + toolsChars;
+}
+
+const ATTACHMENT_MODE_LABEL: Record<string, string> = {
+  vision_summary_reused: "复用落库视觉解析（0 重复解析）",
+  vision_backfilled: "历史补解析并落库",
+  image_low_fallback: "历史原图低清兜底",
+  placeholder_only: "历史图片元信息占位",
 };
 
 type WireRoundGroup = {
@@ -116,6 +177,9 @@ export function XRayWireInspector({
   const [expandedContexts, setExpandedContexts] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedRounds, setExpandedRounds] = useState<Record<string, boolean>>({});
+  const [lightbox, setLightbox] = useState<{ images: ChatAttachment[]; index: number } | null>(
+    null,
+  );
 
   const contextEvents = useMemo(
     () => events.filter((item) => item.kind === "context_assembled"),
@@ -137,6 +201,8 @@ export function XRayWireInspector({
               trimmedByWindow: boolean;
               hasActionCards: boolean;
               injectedActionCardsText?: string;
+              attachmentCount?: number;
+              attachmentMode?: string;
               content: string;
               tokensEstimated?: number;
             }>)
@@ -283,6 +349,15 @@ export function XRayWireInspector({
                                 </span>
                                 {item.hasActionCards ? (
                                   <span className="xray-badge is-accent">含隐藏卡片状态回写</span>
+                                ) : null}
+                                {item.attachmentCount && item.attachmentCount > 0 ? (
+                                  <span className="xray-badge">
+                                    图片 ×{item.attachmentCount}
+                                    {item.attachmentMode &&
+                                    ATTACHMENT_MODE_LABEL[item.attachmentMode]
+                                      ? ` · ${ATTACHMENT_MODE_LABEL[item.attachmentMode]}`
+                                      : ""}
+                                  </span>
                                 ) : null}
                                 {typeof item.tokensEstimated === "number" ? (
                                   <span className="xray-meta-inline">
@@ -469,11 +544,39 @@ export function XRayWireInspector({
                             <div className="xray-msg-stack">
                               {messages.map((msg, msgIdx) => {
                                 const isNew = msgIdx >= group.prevMessageCount;
+                                const parts = Array.isArray(msg.content) ? msg.content : null;
+                                const textBlocks = parts
+                                  ? parts
+                                      .filter(
+                                        (part): part is { type: "text"; text?: string } =>
+                                          part.type === "text",
+                                      )
+                                      .map((part) => part.text || "")
+                                      .join("\n")
+                                  : typeof msg.content === "string"
+                                    ? msg.content
+                                    : "";
+                                const imageParts = parts
+                                  ? parts.filter(
+                                      (
+                                        part,
+                                      ): part is {
+                                        type: "image_url";
+                                        image_url?: {
+                                          url?: string;
+                                          detail?: string;
+                                          _meta?: WireImageMeta;
+                                        };
+                                      } => part.type === "image_url",
+                                    )
+                                  : [];
                                 const msgText =
-                                  msg.content +
+                                  textBlocks +
                                   (msg.tool_calls?.length
-                                    ? "\n" + JSON.stringify({ tool_calls: msg.tool_calls }, null, 2)
+                                    ? (textBlocks ? "\n" : "") +
+                                      JSON.stringify({ tool_calls: msg.tool_calls }, null, 2)
                                     : "");
+                                const charCount = summarizeWireMessageChars(msg);
                                 return (
                                   <div
                                     key={msgIdx}
@@ -493,11 +596,82 @@ export function XRayWireInspector({
                                       ) : (
                                         <span className="xray-badge">沿用上轮重发</span>
                                       )}
-                                      <span className="xray-meta-inline">
-                                        {msgText.length} 字符
-                                      </span>
+                                      {imageParts.length > 0 ? (
+                                        <span className="xray-badge">
+                                          多模态图片 ×{imageParts.length}
+                                        </span>
+                                      ) : null}
+                                      <span className="xray-meta-inline">{charCount} 字符</span>
                                     </div>
-                                    <pre>{msgText || "（空字符串）"}</pre>
+                                    {imageParts.length > 0 ? (
+                                      <div className="xray-wire-images">
+                                        {imageParts.map((part, imgIdx) => {
+                                          const meta = part.image_url?._meta;
+                                          const src = resolveWireImageSrc(
+                                            part.image_url?.url,
+                                            meta,
+                                          );
+                                          const filename =
+                                            meta?.filename ||
+                                            (meta?.attachmentId
+                                              ? `attachment-${meta.attachmentId.slice(0, 8)}`
+                                              : `image-${imgIdx + 1}`);
+                                          const detailTag = part.image_url?.detail || "auto";
+                                          const dims =
+                                            meta?.width && meta?.height
+                                              ? `${meta.width}×${meta.height}`
+                                              : "";
+                                          return (
+                                            <div key={imgIdx} className="xray-wire-image-item">
+                                              {src ? (
+                                                <button
+                                                  type="button"
+                                                  className="xray-wire-image-thumb"
+                                                  aria-label={`预览报文图片 ${filename}`}
+                                                  onClick={() =>
+                                                    setLightbox({
+                                                      images: [
+                                                        {
+                                                          id:
+                                                            meta?.attachmentId || `wire-${imgIdx}`,
+                                                          filename,
+                                                          mime_type: meta?.mimeType || "image/png",
+                                                          size_bytes: meta?.sizeBytes || 0,
+                                                          width: meta?.width || 0,
+                                                          height: meta?.height || 0,
+                                                          url: src,
+                                                        },
+                                                      ],
+                                                      index: 0,
+                                                    })
+                                                  }
+                                                >
+                                                  <img src={src} alt={filename} />
+                                                </button>
+                                              ) : (
+                                                <span className="xray-wire-image-thumb is-empty">
+                                                  <ImageIcon size={16} />
+                                                </span>
+                                              )}
+                                              <div className="xray-wire-image-meta">
+                                                <strong>{filename}</strong>
+                                                <span>
+                                                  detail={detailTag}
+                                                  {dims ? ` · ${dims}` : ""}
+                                                  {meta?.sizeBytes
+                                                    ? ` · ${formatBytes(meta.sizeBytes)}`
+                                                    : ""}
+                                                </span>
+                                                <code>{part.image_url?.url || ""}</code>
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : null}
+                                    {msgText || imageParts.length === 0 ? (
+                                      <pre>{msgText || "（空字符串）"}</pre>
+                                    ) : null}
                                   </div>
                                 );
                               })}
@@ -622,6 +796,16 @@ export function XRayWireInspector({
           );
         })
       )}
+      {lightbox ? (
+        <ChatImageLightbox
+          images={lightbox.images}
+          activeIndex={lightbox.index}
+          onClose={() => setLightbox(null)}
+          onNavigate={(nextIndex) =>
+            setLightbox((prev) => (prev ? { ...prev, index: nextIndex } : null))
+          }
+        />
+      ) : null}
     </div>
   );
 }

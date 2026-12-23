@@ -9,6 +9,22 @@ export type ChatMention = {
   label: string;
 };
 
+export type ChatAttachment = {
+  id: string;
+  session_id?: string | null;
+  message_id?: string | null;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  width: number;
+  height: number;
+  vision_summary?: string;
+  vision_model?: string;
+  vision_analyzed_at?: string | null;
+  url: string;
+  created_at?: string;
+};
+
 export type ChatStep = {
   id: string;
   kind: "thinking" | "tool" | "mcp";
@@ -91,6 +107,7 @@ export type ChatMessage = {
   status: "completed" | "streaming" | "error";
   error_message: string;
   action_cards: ChatActionCard[];
+  attachments?: ChatAttachment[];
   created_at: string;
   updated_at: string;
 };
@@ -193,7 +210,11 @@ export type AgentContextMeta = {
     compacted_at: string | null;
     tokens: number;
   } | null;
-  routed_models?: Record<string, { profile_id: string; profile_name: string; model: string }>;
+  routed_models?: Record<
+    string,
+    { profile_id: string; profile_name: string; model: string; explicit?: boolean }
+  >;
+  vision_hint?: { likely_text_only: boolean; model: string } | null;
   last_turn_usage: ChatTurnUsage | null;
 };
 
@@ -439,6 +460,7 @@ export type TurnStreamSnapshot = {
   userMessageId?: string;
   userContent: string;
   userMentions: ChatMention[];
+  userAttachments?: ChatAttachment[];
   title?: string;
   assistantContent: string;
   steps: ChatStep[];
@@ -573,9 +595,53 @@ async function consumeAgentTurnSse(
   });
 }
 
+export async function uploadChatAttachment(
+  file: Blob,
+  options: { filename: string; mimeType?: string; sessionId?: string; signal?: AbortSignal },
+): Promise<ChatAttachment> {
+  const params = new URLSearchParams();
+  if (options.filename.trim()) params.set("filename", options.filename.trim());
+  if (options.sessionId?.trim()) params.set("session_id", options.sessionId.trim());
+  const qs = params.toString();
+  const response = await fetch(`/api/chats/attachments${qs ? `?${qs}` : ""}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": options.mimeType || file.type || "image/png",
+    },
+    body: file,
+    signal: options.signal,
+  });
+  const contentType = response.headers.get("content-type") || "";
+  const payload = contentType.includes("application/json")
+    ? await response.json()
+    : await response.text();
+  if (!response.ok) {
+    const body = typeof payload === "object" && payload ? payload : {};
+    const message =
+      (body as { message?: string; error?: string }).message ||
+      (body as { error?: string }).error ||
+      (typeof payload === "string" && payload.trim()
+        ? payload.trim().slice(0, 140)
+        : `上传图片失败（HTTP ${response.status}）`);
+    throw new ApiClientError(message, response.status, (body as { code?: string }).code);
+  }
+  return payload as ChatAttachment;
+}
+
+export async function deleteChatAttachment(attachmentId: string): Promise<void> {
+  await apiFetch<void>(`/api/chats/attachments/${encodeURIComponent(attachmentId)}`, {
+    method: "DELETE",
+  });
+}
+
 export async function streamAgentTurn(
   sessionId: string,
-  body: { content: string; mentions: ChatMention[]; skill?: { id: string } | null },
+  body: {
+    content: string;
+    mentions: ChatMention[];
+    attachment_ids?: string[];
+    skill?: { id: string } | null;
+  },
   handlers: StreamTurnHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -640,7 +706,12 @@ export async function attachAgentTurnStream(
 
 export async function startAgentTurnDetached(
   sessionId: string,
-  body: { content: string; mentions: ChatMention[]; skill?: { id: string } | null },
+  body: {
+    content: string;
+    mentions: ChatMention[];
+    attachment_ids?: string[];
+    skill?: { id: string } | null;
+  },
 ): Promise<void> {
   const response = await fetch(
     "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/turns",

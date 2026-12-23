@@ -3,6 +3,7 @@ import {
   AtSign,
   FileText,
   GitBranch,
+  ImagePlus,
   LayoutGrid,
   Sparkles,
   Square,
@@ -16,13 +17,28 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { Link } from "react-router-dom";
-import { useAgentSkills, type AgentSkillSummary, type ChatMention } from "../../api/chat.ts";
+import {
+  useAgentSkills,
+  type AgentSkillSummary,
+  type ChatAttachment,
+  type ChatMention,
+} from "../../api/chat.ts";
 import { useReleases, useRepositories, useRequirements, useWorkspaces } from "../../api/hooks.ts";
 import { effectiveWorkspaceKind, useLocalMounts } from "../../api/local.ts";
+import { notify } from "../../components/Ui.tsx";
+import {
+  ACCEPTED_IMAGE_INPUT,
+  extractImagesFromClipboard,
+  isAcceptedImageFile,
+  MAX_CHAT_IMAGES,
+} from "../../lib/chat-image-upload.ts";
+import { ComposerAttachmentStrip, type ComposerAttachmentItem } from "./ChatAttachmentStrip.tsx";
 
 export const COMPOSER_MIN_HEIGHT = 48;
 export const COMPOSER_MAX_HEIGHT = 240;
@@ -171,6 +187,8 @@ function MentionIcon({ type }: { type: ChatMention["type"] }) {
 export function ChatComposer({
   value,
   mentions,
+  attachments = [],
+  visionWarningModel = "",
   selectedSkill,
   streaming,
   disabled,
@@ -179,6 +197,10 @@ export function ChatComposer({
   onDismissContext,
   onChange,
   onMentionsChange,
+  onAddFiles,
+  onRemoveAttachment,
+  onRetryAttachment,
+  onPreviewAttachment,
   onSkillChange,
   onQuickAction,
   onSend,
@@ -186,6 +208,8 @@ export function ChatComposer({
 }: {
   value: string;
   mentions: ChatMention[];
+  attachments?: ComposerAttachmentItem[];
+  visionWarningModel?: string;
   selectedSkill?: AgentSkillSummary | null;
   streaming: boolean;
   disabled: boolean;
@@ -194,6 +218,10 @@ export function ChatComposer({
   onDismissContext?: () => void;
   onChange: (next: string) => void;
   onMentionsChange: (next: ChatMention[]) => void;
+  onAddFiles?: (files: File[], rejectedCount?: number) => void;
+  onRemoveAttachment?: (key: string) => void;
+  onRetryAttachment?: (key: string) => void;
+  onPreviewAttachment?: (attachments: ChatAttachment[], index: number) => void;
   onSkillChange?: (next: AgentSkillSummary | null) => void;
   onQuickAction?: (action: {
     text: string;
@@ -211,6 +239,8 @@ export function ChatComposer({
   const skillsQuery = useAgentSkills();
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
   const menuPopoverRef = useRef<HTMLDivElement | null>(null);
   const contextPopoverRef = useRef<HTMLDivElement | null>(null);
   const contextTriggerRef = useRef<HTMLDivElement | null>(null);
@@ -220,6 +250,7 @@ export function ChatComposer({
   const [skillStart, setSkillStart] = useState(-1);
   const [activeIndex, setActiveIndex] = useState(0);
   const [scrollable, setScrollable] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
 
   useEffect(() => {
     if (!onDismissContext) return;
@@ -505,8 +536,68 @@ export function ChatComposer({
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (!streaming && !disabled && (value.trim() || selectedSkill)) onSend();
+      if (hasUploading) {
+        notify("图片上传中，请稍候片刻再发送", "warning", "chat-image-uploading");
+        return;
+      }
+      if (hasUploadError) {
+        notify("存在上传失败的图片，请重试或移除后再发送", "warning", "chat-image-upload-error");
+        return;
+      }
+      if (!streaming && !disabled && (value.trim() || selectedSkill || readyAttachmentCount > 0)) {
+        onSend();
+      }
     }
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (!onAddFiles) return;
+    const { files, rejectedCount, shouldPreventDefaultText } = extractImagesFromClipboard(
+      event.clipboardData,
+    );
+    if (files.length > 0) {
+      if (shouldPreventDefaultText) {
+        event.preventDefault();
+      }
+      onAddFiles(files, rejectedCount);
+    } else if (rejectedCount > 0) {
+      onAddFiles([], rejectedCount);
+    }
+  }
+
+  function handleDragEnter(event: DragEvent<HTMLDivElement>) {
+    if (!onAddFiles) return;
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragOver(true);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLDivElement>) {
+    if (!onAddFiles) return;
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLDivElement>) {
+    if (!onAddFiles) return;
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragOver(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    if (!onAddFiles) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDragOver(false);
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (!dropped.length) return;
+    const accepted = dropped.filter(isAcceptedImageFile);
+    const rejectedCount = dropped.length - accepted.length;
+    onAddFiles(accepted, rejectedCount);
   }
 
   function triggerComposerMenu(char: "@" | "/") {
@@ -541,10 +632,24 @@ export function ChatComposer({
     selectedSkill &&
     selectedSkill.targetEntity !== "none" &&
     !mentions.some((item) => item.type === selectedSkill.targetEntity);
-  const canSend = !disabled && Boolean(value.trim() || selectedSkill);
+  const hasUploading = attachments.some((item) => item.status === "uploading");
+  const hasUploadError = attachments.some((item) => item.status === "error");
+  const readyAttachmentCount = attachments.filter((item) => item.status === "ready").length;
+  const reachedImageLimit = attachments.length >= MAX_CHAT_IMAGES;
+  const canSend =
+    !disabled &&
+    !hasUploading &&
+    !hasUploadError &&
+    Boolean(value.trim() || selectedSkill || readyAttachmentCount > 0);
 
   return (
-    <div className="chat-composer-wrap">
+    <div
+      className={"chat-composer-wrap" + (dragOver ? " is-drag-over" : "")}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       {skillQuery !== null ? (
         <div
           ref={menuPopoverRef}
@@ -704,11 +809,19 @@ export function ChatComposer({
       <div
         className={
           "chat-composer" +
-          (value || selectedSkill ? " has-value" : "") +
-          (scrollable ? " is-scrollable" : "")
+          (value || selectedSkill || attachments.length > 0 ? " has-value" : "") +
+          (scrollable ? " is-scrollable" : "") +
+          (dragOver ? " is-drag-over" : "")
         }
         id="chat-composer"
       >
+        {dragOver ? (
+          <div className="chat-composer-drop-overlay" aria-live="polite">
+            <ImagePlus size={18} />
+            <span>松开即可添加图片（最多 {MAX_CHAT_IMAGES} 张）</span>
+          </div>
+        ) : null}
+
         {selectedSkill || mentions.length > 0 ? (
           <div className="chat-composer-mentions">
             {selectedSkill ? (
@@ -752,6 +865,19 @@ export function ChatComposer({
           </div>
         ) : null}
 
+        {attachments.length > 0 &&
+        onRemoveAttachment &&
+        onRetryAttachment &&
+        onPreviewAttachment ? (
+          <ComposerAttachmentStrip
+            items={attachments}
+            visionWarningModel={visionWarningModel}
+            onRemove={onRemoveAttachment}
+            onRetry={onRetryAttachment}
+            onPreview={onPreviewAttachment}
+          />
+        ) : null}
+
         <textarea
           ref={textareaRef}
           aria-label="对话输入框"
@@ -761,7 +887,7 @@ export function ChatComposer({
           placeholder={
             selectedSkill
               ? `已选 /${selectedSkill.id}，${needsTargetHint ? `输入 @ ${TARGET_HINT[selectedSkill.targetEntity]} 或直接补充说明…` : "补充要求或按 Enter 直接执行…"}`
-              : "描述你想做的事，输入 / 调用 Skills，或输入 @ 引用需求、仓库、Workspace、版本"
+              : "描述你想做的事，可直接粘贴截图，输入 / 调用 Skills，或 @ 引用实体"
           }
           onChange={(event) => {
             const next = event.target.value;
@@ -774,6 +900,7 @@ export function ChatComposer({
               detectTriggers(target.value, target.selectionStart ?? target.value.length);
             }
           }}
+          onPaste={handlePaste}
           onKeyDown={handleKeyDown}
         />
 
@@ -799,7 +926,42 @@ export function ChatComposer({
               <AtSign size={14} />
               <span>引用实体</span>
             </button>
-            <small className="chat-composer-hint">Enter 发送 · Shift+Enter 换行</small>
+            {onAddFiles ? (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={ACCEPTED_IMAGE_INPUT}
+                  multiple
+                  className="chat-file-input-hidden"
+                  aria-label="选择图片文件"
+                  onChange={(event) => {
+                    const picked = Array.from(event.target.files ?? []);
+                    event.target.value = "";
+                    if (!picked.length) return;
+                    const accepted = picked.filter(isAcceptedImageFile);
+                    onAddFiles(accepted, picked.length - accepted.length);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="chat-composer-at"
+                  disabled={disabled || reachedImageLimit}
+                  title={
+                    reachedImageLimit
+                      ? `单条消息最多附加 ${MAX_CHAT_IMAGES} 张图片`
+                      : "添加图片（支持直接粘贴截图或拖入图片）"
+                  }
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <ImagePlus size={14} />
+                  <span>图片</span>
+                </button>
+              </>
+            ) : null}
+            <small className="chat-composer-hint">
+              Enter 发送 · Shift+Enter 换行 · 支持粘贴截图
+            </small>
           </div>
           <div className="chat-composer-right">
             {contextTrigger ? (

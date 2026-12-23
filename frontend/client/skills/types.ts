@@ -4,6 +4,7 @@ import type {
   ChatActionProposal,
   ChatAgentStep,
   FlightRecorder,
+  HydratedImageAttachment,
   ResolvedAiRoute,
 } from "../runtime/index.ts";
 import type { ClientState } from "../state.ts";
@@ -61,6 +62,10 @@ export type SkillChatInvocation = {
   resolveSettingsForRole?: (role: AiModelRole) => ResolvedAiRoute;
   userMessage: string;
   mentions: Array<{ type: string; id: string; label: string }>;
+  /** 可选，原生多模态模式下直传给隔离 Skill 协调器的已水合图片列表。 */
+  attachments?: HydratedImageAttachment[];
+  /** 可选，已由独立 `vision` 模型前置解析落库的图文描述块（纯文本注入协调器与子仓）。 */
+  imageContextText?: string;
   params?: Record<string, unknown>;
   previousSkillReport?: string;
   ensureReleaseAudit?: (releaseId: string) => Promise<{

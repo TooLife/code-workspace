@@ -84,6 +84,27 @@ class UpdateActionCardRequest(BaseModel):
     error_message: str | None = None
 
 
+class ChatAttachmentResponse(BaseModel):
+    id: uuid.UUID
+    session_id: uuid.UUID | None = None
+    message_id: uuid.UUID | None = None
+    filename: str
+    mime_type: str
+    size_bytes: int
+    width: int = 0
+    height: int = 0
+    vision_summary: str = ""
+    vision_model: str = ""
+    vision_analyzed_at: datetime | None = None
+    url: str
+    created_at: datetime
+
+
+class UpdateChatAttachmentRequest(BaseModel):
+    vision_summary: str = Field(min_length=1, max_length=4000)
+    vision_model: str = Field(default="", max_length=120)
+
+
 class CreateChatMessageRequest(BaseModel):
     role: ChatRole
     content_md: str = ""
@@ -92,6 +113,7 @@ class CreateChatMessageRequest(BaseModel):
     status: ChatMessageStatus = "completed"
     error_message: str = ""
     action_cards: list[CreateActionCardInput] = Field(default_factory=list)
+    attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
 
 
 class ChatMessageResponse(BaseModel):
@@ -105,6 +127,7 @@ class ChatMessageResponse(BaseModel):
     status: str
     error_message: str
     action_cards: list[ChatActionCardResponse] = Field(default_factory=list)
+    attachments: list[ChatAttachmentResponse] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

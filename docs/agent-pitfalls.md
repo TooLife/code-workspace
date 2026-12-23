@@ -234,6 +234,14 @@
 - **正确模式**：主对话 `runChatAgentTurn` 以 `StateGraph("chat-agent-loop")`（`planner → execute_tools → interruptBefore(apply_approval) → planner`）编排并配以 `LazyInterruptFileCheckpointer`（正常对话零磁盘开销，遇 HITL 工具审批中断即原子刷盘完整消息/预算/死循环快照）；通过 `ChatAgentTool.prepareApproval` 区分可恢复工具审批与终态 `propose_*` 卡片，在卡片 `preview` 绑定 `checkpoint_thread_id` 与 `checkpoint_tool_call_id`；新增 `POST /local/agent/sessions/:id/resume` 按真实卡片状态（含用户编辑参数、并行多卡齐备校验与取消/失败回填）恢复同一 `threadId` 续跑，前端在卡片确认成功后自动流式续跑并保留断连/刷新兜底恢复按钮；同时在 `formatActionCardsForHistory()` 中保留 `call_mcp_tool` 参数与输出摘要。
 - **护栏落地**：`[已落地][代码]` `frontend/client/runtime/ai/{state-graph,chat-agent,doom-loop}.ts`、`frontend/client/{mcp-routes,agent-routes,agent-action-executor}.ts`、`frontend/src/api/chat.ts`、`frontend/src/pages/chat/{ChatActionCard,ChatPage}.tsx`；`[已落地][单测]` `frontend/tests/client/chat-checkpoint-resume.test.ts`（双断点连续 SQL 推理、跨进程重启持久化恢复、用户改参回填、并行双卡分步审批与取消卡片）、`frontend/tests/client/agent-extensions.test.ts`、`frontend/tests/web/chat.test.tsx`。
 
+#### [P-23] 多模态图片 base64 撑爆 Token 估算/X-Ray/检查点、历史重复视觉解析，以及纯文本模型遇 `image_url` 报错锁死会话
+
+- **分类**：上下文与 Token 治理 / 长任务与生命周期 / 架构边界与设备隔离
+- **踩坑现象 / 风险**：在对话中引入 `image_url`（`data:image/...;base64,...`）后，直接对 `req.body` 做 `JSON.stringify` 会把 1MB PNG 的 base64 误估成 ~36 万 Token 并错误触发自动 Compaction；多轮 ReAct 每次将 base64 写入 FlightRecorder JSONL 会迅速撑爆磁盘；StateGraph `safeCloneJson()` 对超 64KB 字符串的截断会直接撕裂 base64 破坏 HITL 断点恢复；每轮追问反复重发历史图片像素既浪费 Token 又会在切回纯文本模型（如 `deepseek-chat`）时引发 HTTP 400 锁死整条会话。
+- **根因**：把巨型二进制 base64 当成普通文本透传进 Token 统计、日志落盘、检查点状态与多轮历史，且缺少视觉解析结果的持久化复用层与非视觉模型识别兜底。
+- **正确模式**：图片二进制与解析摘要 `vision_summary` / `vision_model` 统一持久化于后端独立表 `chat_attachments`（`defer(data)` 避免列表/会话详情加载大对象）；Token 估算改用 `estimateImageTokens()`（按分辨率 Tile 计费）与 `estimateChatRequestBodyTokens()`；FlightRecorder 落盘与 `ChatAgentGraphState` 统一调用 `foldMessagesImagesForPersistence()` 将 base64 折叠为轻量 `attachment://<id>` 指针（仅在请求 LLM 前通过 `hydrateFoldedMessages()` 内存缓存还原）；支持独立可选 `vision` 角色前置同步解析落库（主纯文本推理模型只收文字解析），原生多模态主模型回合后异步静默落库 `vision_summary`（`inFlight` 去重），后续追问与 Compaction 常态直接复用已落库 `vision_summary` 零重复解析；遇网关拒图 400/422 通过 `VisionNotSupportedError` 转为中文配置引导并记录 `P-23_vision_model_unsupported`。
+- **护栏落地**：`[已落地][代码]` `backend/app/modules/chats/{models,schemas,service,router,image_utils}.py`、`frontend/client/proxy.ts`、`frontend/client/agent-attachments.ts`、`frontend/client/runtime/ai/{attachments,vision-analyzer,llm-client,context-usage,wire-helpers,chat-agent,model-router,agent-loop}.ts`、`frontend/src/lib/{chat-image-upload,context-usage}.ts`、`frontend/src/pages/chat/{ChatImageLightbox,ChatAttachmentStrip,ChatComposer,ChatPage}.tsx`、`frontend/src/pages/chat/xray/XRayWireInspector.tsx`；`[已落地][单测]` `backend/tests/api/test_chats.py`、`frontend/tests/client/chat-images.test.ts`、`frontend/tests/web/chat-images.test.tsx`。
+
 ---
 
 ## 新增记录模板
