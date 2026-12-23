@@ -1,4 +1,5 @@
 import {
+  ArrowUpCircle,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -20,7 +21,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useChatSessions, useDeleteChatSession, useRenameChatSession } from "../api/chat.ts";
 import { useReleases, useRepositories, useRequirements, useWorkspaces } from "../api/hooks.ts";
-import { useLocalSettings } from "../api/local.ts";
+import { isUpdateJobActive, useLocalSettings, useSystemUpdateStatus } from "../api/local.ts";
 import type { Release, WorkspaceDefinition } from "../api/types.ts";
 import {
   hasDraftContent,
@@ -33,6 +34,7 @@ import {
   SessionRunningSpinner,
   useRunningChatSessions,
 } from "./SessionRunningIndicator.tsx";
+import { SystemUpdateDialog } from "./SystemUpdateDialog.tsx";
 import { ToastViewport } from "./Ui.tsx";
 
 const SIDEBAR_STORAGE_KEY = "cwm.sidebar.collapsed";
@@ -67,9 +69,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const repositories = useRepositories(100);
   const releases = useReleases(100);
   const localSettings = useLocalSettings();
+  const updateStatus = useSystemUpdateStatus();
 
   const [collapsed, setCollapsed] = useState(initialCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [chatsExpanded, setChatsExpanded] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
@@ -135,6 +139,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const aiReady = Boolean(localSettings.data?.ai?.model && localSettings.data?.ai?.apiKeySet);
   const sessions = chatSessions.data?.items ?? [];
+  const updateData = updateStatus.data;
+  const updateJobRunning = isUpdateJobActive(updateData?.job);
+  const showUpdateTrigger = Boolean(updateData && (updateData.hasUpdate || updateJobRunning));
+  const updateTargetLabel =
+    updateData?.job && updateJobRunning
+      ? `正在更新 ${updateData.job.targetTag}`
+      : updateData?.latestRelease?.tagName || "";
 
   return (
     <div className={"app-shell sidebar-shell" + (collapsed ? " is-collapsed" : "")}>
@@ -151,14 +162,30 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span className="brand-mark">CW</span>
           <span>Code Workspace</span>
         </Link>
-        <button
-          type="button"
-          className="sidebar-icon-btn"
-          aria-label="新建对话"
-          onClick={() => navigate("/chat", { state: { fresh: Date.now() } })}
-        >
-          <SquarePen size={17} />
-        </button>
+        <div className="mobile-bar-actions">
+          {showUpdateTrigger ? (
+            <button
+              type="button"
+              className="sidebar-icon-btn sidebar-update-mobile-btn"
+              aria-label={`发现新版本 ${updateTargetLabel}`}
+              title={
+                updateJobRunning ? updateTargetLabel : `发现新版本 ${updateTargetLabel} · 点击更新`
+              }
+              onClick={() => setUpdateDialogOpen(true)}
+            >
+              <ArrowUpCircle size={17} />
+              <i className="sidebar-update-dot" aria-hidden="true" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="sidebar-icon-btn"
+            aria-label="新建对话"
+            onClick={() => navigate("/chat", { state: { fresh: Date.now() } })}
+          >
+            <SquarePen size={17} />
+          </button>
+        </div>
       </header>
 
       {mobileOpen ? (
@@ -391,6 +418,35 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
 
         <div className="sidebar-footer">
+          {showUpdateTrigger ? (
+            <button
+              type="button"
+              className="sidebar-nav-item sidebar-update-trigger"
+              aria-label={
+                updateJobRunning
+                  ? updateTargetLabel
+                  : `发现新版本 ${updateTargetLabel}，点击自动安装并重启`
+              }
+              title={
+                updateJobRunning
+                  ? updateTargetLabel
+                  : `发现新版本 ${updateTargetLabel} · 点击自动安装并重启`
+              }
+              onClick={() => setUpdateDialogOpen(true)}
+            >
+              <ArrowUpCircle size={16} />
+              {!collapsed ? (
+                <>
+                  <span>{updateJobRunning ? "正在更新" : "发现新版本"}</span>
+                  <span className="sidebar-update-pill">
+                    {updateJobRunning ? updateData?.job?.targetTag || "进行中" : updateTargetLabel}
+                  </span>
+                </>
+              ) : (
+                <i className="sidebar-update-dot" aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
           <NavLink
             to="/settings"
             className={({ isActive }) =>
@@ -414,6 +470,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       <main className={"app-main" + (onChat ? " is-chat-view" : "")}>{children}</main>
+      {updateData ? (
+        <SystemUpdateDialog
+          open={updateDialogOpen}
+          status={updateData}
+          onClose={() => setUpdateDialogOpen(false)}
+        />
+      ) : null}
       <ToastViewport />
     </div>
   );

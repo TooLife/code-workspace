@@ -1171,3 +1171,254 @@ export function useRecognizeWorkspace() {
     },
   });
 }
+
+export type SystemReleaseInfo = {
+  tagName: string;
+  version: string;
+  name: string;
+  body: string;
+  htmlUrl: string;
+  publishedAt: string;
+  targetCommitish: string;
+};
+
+export type SchemaMigrationPreviewItem = {
+  file: string;
+  revision: string;
+  summary: string;
+  destructiveOps: string[];
+  riskLevel: "normal" | "destructive";
+};
+
+export type SystemUpdateDiffSummary = {
+  targetTag: string;
+  targetCommit: string;
+  changedFilesCount: number;
+  lockfileChanged: boolean;
+  backendChanged: boolean;
+  uvLockChanged: boolean;
+  migrations: SchemaMigrationPreviewItem[];
+  hasDestructiveMigration: boolean;
+};
+
+export type SystemUpdateIssue = {
+  code: string;
+  message: string;
+  details?: string[];
+};
+
+export type SystemUpdateStage =
+  | "idle"
+  | "preflight"
+  | "fetching"
+  | "checking_changes"
+  | "updating_code"
+  | "installing_deps"
+  | "building_frontend"
+  | "syncing_backend"
+  | "restarting"
+  | "completed"
+  | "rolled_back"
+  | "failed";
+
+export type SystemUpdateJobLog = {
+  at: string;
+  stage: SystemUpdateStage;
+  level: "info" | "warn" | "error";
+  message: string;
+};
+
+export type SystemUpdateJob = {
+  jobId: string;
+  stage: SystemUpdateStage;
+  targetTag: string;
+  targetVersion: string;
+  fromVersion: string;
+  previousHead: string;
+  previousBranch: string | null;
+  targetCommit: string;
+  startedAt: string;
+  finishedAt?: string;
+  error: string;
+  rolledBack: boolean;
+  rollbackError?: string;
+  syncBackend: boolean;
+  needsOfflineHandoff: boolean;
+  backupPath?: string;
+  appliedMigrations: string[];
+  diffSummary?: SystemUpdateDiffSummary | null;
+  actionCardId?: string;
+  previousBootId: string;
+  logs: SystemUpdateJobLog[];
+};
+
+export type SystemBackendVersionStatus = {
+  reachable: boolean;
+  mode: "local_source" | "docker_local" | "remote" | "unknown";
+  version: string | null;
+  commit: string | null;
+  pid: number | null;
+  repoRoot: string;
+  startedAt: string | null;
+  alembicCurrent: string | null;
+  alembicHead: string | null;
+  schemaStatus: "up_to_date" | "pending_migration" | "unknown";
+  versionMismatch: boolean;
+  willSyncBackend: boolean;
+  upgradeHint: string;
+};
+
+export type SystemUpdateStatus = {
+  bootId: string;
+  repo: string;
+  currentVersion: string;
+  currentCommit: string;
+  currentBranch: string | null;
+  checkState: "idle" | "checking" | "available" | "up_to_date" | "error";
+  hasUpdate: boolean;
+  noReleases: boolean;
+  lastCheckedAt?: string;
+  checkError: string;
+  latestRelease: SystemReleaseInfo | null;
+  preflight: {
+    canAutoUpdate: boolean;
+    isGitRepo: boolean;
+    repoRoot: string;
+    currentVersion: string;
+    currentCommit: string;
+    currentBranch: string | null;
+    gitRemote: string;
+    gitRemoteUrl: string;
+    restartMode: "launcher" | "launchd" | "detached" | "dev_watch";
+    blockers: SystemUpdateIssue[];
+    warnings: SystemUpdateIssue[];
+  };
+  activeTasks: {
+    chatTurns: number;
+    skillJobs: number;
+    managedCliRuns: number;
+    total: number;
+  };
+  backend: SystemBackendVersionStatus;
+  job: SystemUpdateJob | null;
+  settings: {
+    autoCheck: boolean;
+    checkIntervalMinutes: number;
+    ignoredVersion: string;
+  };
+};
+
+export type SystemUpdatePlan = {
+  targetTag: string;
+  targetVersion: string;
+  currentVersion: string;
+  currentCommit: string;
+  release: SystemReleaseInfo | null;
+  preflight: SystemUpdateStatus["preflight"];
+  backend: SystemBackendVersionStatus;
+  activeTasks: SystemUpdateStatus["activeTasks"];
+  diff: SystemUpdateDiffSummary | null;
+  branchDiverged: boolean;
+  needsOfflineHandoff: boolean;
+  canProceed: boolean;
+  blockers: SystemUpdateIssue[];
+  warnings: SystemUpdateIssue[];
+};
+
+const ACTIVE_UPDATE_STAGES = new Set<SystemUpdateStage>([
+  "preflight",
+  "fetching",
+  "checking_changes",
+  "updating_code",
+  "installing_deps",
+  "building_frontend",
+  "syncing_backend",
+  "restarting",
+]);
+
+export function isUpdateJobActive(job?: SystemUpdateJob | null): boolean {
+  return Boolean(job && ACTIVE_UPDATE_STAGES.has(job.stage));
+}
+
+function normalizeSystemUpdateStatus(raw: unknown): SystemUpdateStatus | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Partial<SystemUpdateStatus>;
+  if (typeof obj.bootId !== "string" || typeof obj.currentVersion !== "string") {
+    return null;
+  }
+  return obj as SystemUpdateStatus;
+}
+
+export function useSystemUpdateStatus() {
+  return useQuery({
+    queryKey: ["system-update-status"],
+    queryFn: async () => {
+      const raw = await apiFetch<unknown>("/local/update/status");
+      return normalizeSystemUpdateStatus(raw);
+    },
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    retry: false,
+  });
+}
+
+export function useCheckSystemUpdate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<SystemUpdateStatus>("/local/update/check", {
+        method: "POST",
+        body: "{}",
+      }),
+    onSuccess: (data) => {
+      client.setQueryData(["system-update-status"], normalizeSystemUpdateStatus(data));
+    },
+  });
+}
+
+export function useSystemUpdatePlan() {
+  return useMutation({
+    mutationFn: (targetTag?: string) =>
+      apiFetch<SystemUpdatePlan>("/local/update/plan", {
+        method: "POST",
+        body: JSON.stringify(targetTag ? { targetTag } : {}),
+      }),
+  });
+}
+
+export function useSaveUpdateSettings() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: {
+      autoCheck?: boolean;
+      checkIntervalMinutes?: number;
+      ignoredVersion?: string;
+    }) =>
+      apiFetch<SystemUpdateStatus>("/local/update/settings", {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }),
+    onSuccess: (data) => {
+      client.setQueryData(["system-update-status"], normalizeSystemUpdateStatus(data));
+    },
+  });
+}
+
+export function useStartSystemUpdate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      targetTag?: string;
+      syncBackend?: boolean;
+      forceCancelActiveTasks?: boolean;
+      actionCardId?: string;
+    }) =>
+      apiFetch<{ jobId: string; job: SystemUpdateJob }>("/local/update/install", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["system-update-status"] });
+    },
+  });
+}

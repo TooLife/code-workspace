@@ -61,7 +61,8 @@ export function ActionIntentIcon({
     intent === "send_notification" ||
     intent === "manage_repository_group" ||
     intent === "call_mcp_tool" ||
-    intent === "upsert_mcp_server"
+    intent === "upsert_mcp_server" ||
+    intent === "system_upgrade"
   ) {
     return <WorkflowIntentIcon intent={intent} />;
   }

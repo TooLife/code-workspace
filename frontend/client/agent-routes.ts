@@ -34,6 +34,7 @@ import {
   type HydratedImageAttachment,
   type LongTermMemoryKind,
   type ToolApprovalResolution,
+  type UpdateManager,
 } from "./runtime/index.ts";
 import type { FastifyInstance } from "fastify";
 import {
@@ -222,6 +223,7 @@ export function registerAgentRoutes(
   home = stateDirectory(),
   apiOrigin = process.env.CWM_API_ORIGIN || "http://127.0.0.1:8000",
   turnManager: AgentTurnManager = createAgentTurnManager(),
+  updateManager?: UpdateManager,
 ) {
   const load = () => readState(home);
   const sessionUsage = new Map<string, RecordedTurnUsage>();
@@ -478,6 +480,7 @@ export function registerAgentRoutes(
               mentions: options.mentions,
               params: args,
               ensureReleaseAudit,
+              ...(updateManager ? { updateManager } : {}),
               recorder: options.recorder,
               parentAgentId: "main",
             },
@@ -1150,7 +1153,11 @@ export function registerAgentRoutes(
     const coordinatorRoute = resolveRole("coordinator");
     const compactRoute = resolveRole("compact");
     const visionRoute = resolveRole("vision");
-    if (!chatRoute.settings.baseUrl || !chatRoute.settings.model || !chatRoute.settings.apiKey) {
+    const isDeterministicLocalSkill = requestedSkillId === "upgrade";
+    if (
+      !isDeterministicLocalSkill &&
+      (!chatRoute.settings.baseUrl || !chatRoute.settings.model || !chatRoute.settings.apiKey)
+    ) {
       return reply.code(400).send({
         code: "AI_NOT_CONFIGURED",
         message: "请先在设置页配置 AI 模型地址、模型名称与密钥",
@@ -1176,9 +1183,11 @@ export function registerAgentRoutes(
     );
     const activeTurnModel = isManualCompactCommand
       ? compactRoute.settings.model
-      : isExplicitIsolated
-        ? resolveRole(explicitSkillDoc?.manifest.modelRole || "coordinator").settings.model
-        : chatRoute.settings.model;
+      : isDeterministicLocalSkill
+        ? "deterministic-local-skill"
+        : isExplicitIsolated
+          ? resolveRole(explicitSkillDoc?.manifest.modelRole || "coordinator").settings.model
+          : chatRoute.settings.model;
 
     try {
       const sessionRes = await apiJson<ChatSessionDto & { message?: string }>(
@@ -1655,6 +1664,7 @@ export function registerAgentRoutes(
             ...(skillImageContextText ? { imageContextText: skillImageContextText } : {}),
             ...(previousSkillReport ? { previousSkillReport } : {}),
             ensureReleaseAudit,
+            ...(updateManager ? { updateManager } : {}),
             recorder,
           },
           signal: controller.signal,
@@ -2817,7 +2827,14 @@ export function registerAgentRoutes(
           fn: "POST /local/agent/actions/:cardId/execute",
         },
       });
-      const execCtx = { app, apiOrigin, home, load, recorder: actionRecorder };
+      const execCtx = {
+        app,
+        apiOrigin,
+        home,
+        load,
+        recorder: actionRecorder,
+        ...(updateManager ? { updateManager } : {}),
+      };
 
       actionRecorder.emit({
         agentId: card.intent === "task_plan" ? "action:task_plan" : `action:${card.intent}`,
@@ -2882,6 +2899,7 @@ export function registerAgentRoutes(
           throw new Error(`不支持的意图动作：${card.intent}`);
         }
         const outcome = await executeSingleAction(execCtx, {
+          cardId: card.id,
           intent: card.intent,
           title: card.title,
           payload,

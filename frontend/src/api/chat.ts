@@ -56,7 +56,8 @@ export type SingleActionIntent =
   | "send_notification"
   | "manage_repository_group"
   | "call_mcp_tool"
-  | "upsert_mcp_server";
+  | "upsert_mcp_server"
+  | "system_upgrade";
 
 export type TaskPlanItemStatus =
   "pending" | "waiting_confirm" | "running" | "succeeded" | "partial_failed" | "failed" | "skipped";

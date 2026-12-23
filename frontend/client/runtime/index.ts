@@ -398,3 +398,76 @@ export type {
   UnverifiedRef,
   WorkspaceRepoMount,
 } from "./code-search/types.ts";
+export {
+  compareSemver,
+  isNewerVersion,
+  isValidReleaseTag,
+  normalizeVersionString,
+  parseSemver,
+} from "./updater/semver.ts";
+export {
+  DEFAULT_UPDATE_REPO,
+  fetchLatestGitHubRelease,
+  resolveUpdateRepo,
+} from "./updater/github.ts";
+export { inspectTargetDiff, parseMigrationContent } from "./updater/schema-inspect.ts";
+export {
+  detectRestartMode,
+  normalizeGitHubSlugFromUrl,
+  readInstalledVersion,
+  resolveDefaultRepoRoot,
+  resolveGitHubRemote,
+  resolveLaunchdServiceLabel,
+  runUpdatePreflight,
+} from "./updater/preflight.ts";
+export {
+  backupPostgresBeforeMigration,
+  isLoopbackOrigin,
+  normalizeComparablePath,
+  probeBackendTopology,
+  resolvePostgresDsn,
+  startLocalSourceBackend,
+  stopLocalSourceBackend,
+  waitForBackendHealthy,
+} from "./updater/backend-topology.ts";
+export {
+  executeUpdatePipeline,
+  fetchAndInspectTag,
+  resolveNpmInvocation,
+  runSubprocess,
+  type CommandRunner,
+  type ExecuteUpdatePipelineOptions,
+  type ExecuteUpdatePipelineResult,
+  type SubprocessSpec,
+} from "./updater/apply.ts";
+export {
+  createUpdateManager,
+  DEFAULT_UPDATER_PREFERENCES,
+  normalizeUpdaterPreferences,
+  UpdateConflictError,
+  type StartInstallInput,
+  type UpdateManager,
+  type UpdateManagerOptions,
+} from "./updater/service.ts";
+export type {
+  ActiveTasksSummary,
+  BackendSchemaStatus,
+  BackendTopologyMode,
+  BackendVersionStatus,
+  ClientRestartRequest,
+  GitHubReleaseFetchResult,
+  GitHubReleaseInfo,
+  ParsedSemver,
+  RestartMode,
+  SchemaMigrationPreviewItem,
+  UpdateCheckState,
+  UpdateDiffSummary,
+  UpdateIssue,
+  UpdateJobLogEntry,
+  UpdateJobSnapshot,
+  UpdatePlanSnapshot,
+  UpdatePreflightResult,
+  UpdaterPreferences,
+  UpdateStage,
+  UpdateStatusSnapshot,
+} from "./updater/types.ts";

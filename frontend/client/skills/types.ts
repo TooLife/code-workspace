@@ -6,6 +6,7 @@ import type {
   FlightRecorder,
   HydratedImageAttachment,
   ResolvedAiRoute,
+  UpdateManager,
 } from "../runtime/index.ts";
 import type { ClientState } from "../state.ts";
 
@@ -74,6 +75,7 @@ export type SkillChatInvocation = {
     summary: string;
     reused: boolean;
   }>;
+  updateManager?: UpdateManager;
   signal?: AbortSignal;
   recorder?: FlightRecorder;
   parentAgentId?: string;

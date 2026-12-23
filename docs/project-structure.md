@@ -35,10 +35,12 @@ frontend/
     styles/                        全局样式入口
   client/
     main.ts                        本机客户端入口，默认 127.0.0.1:4317
+    launcher.mjs                   跨平台零依赖托管启动器（承接 exit 75 原地重启与 exit 76 离线更新）
     listen-config.ts               客户端监听地址解析、mDNS 域名与启动提示格式化
     server.ts                      页面托管、/local、/api 反代装配
     proxy.ts                       /api 反向代理到后端 FastAPI
     local-routes.ts                目录选择、Git、工具启动、Agent 会话、本机审查接口
+    update-routes.ts               /local/update/* 系统自更新检测、变更透视、安装与配置接口
     agent-routes.ts                AI 对话 SSE、/stream 重连、/cancel 取消、/skill 直调与确认动作执行接口
     agent-turn-runner.ts           本机进程内对话回合管理器（执行与 SSE 解耦、快照重连、显式取消与并发占位）
     agent-tools.ts                 Agent 查询/提议工具定义
@@ -49,7 +51,7 @@ frontend/
       skill-routes.ts              /local/skills 与 /local/skill-runs/:jobId 接口
       shared-tools/                review-tools.ts、repo-fs-tools.ts、code-search-tools.ts、target-resolver.ts、loop-helpers.ts
       defaults.ts                  默认停用内置 Skill 列表
-      builtin/                     code-search / staging-review / repo-summary / impact-analysis / requirement-draft / think
+      builtin/                     code-search / staging-review / repo-summary / impact-analysis / requirement-draft / think / upgrade
     runtime/                       底层本机运行时（无 UI / Skills / 路由依赖）
       contracts.ts                 本机运行时数据类型契约
       agent-sessions/              本机会话发现、解析和 SQLite 适配
@@ -61,6 +63,7 @@ frontend/
       reviews/                     本机版本快照、提交详情与脚本变更识别
       settings/                    工作台启动设置格式
       tools/                       工具发现、进程启动和平台适配
+      updater/                     GitHub Releases 检查、Alembic 表结构变更透视、Git 原地更新与回滚、离线无锁 Worker 与同机后端协同
       workspaces/                  Workspace 创建、编辑、删除、索引和路径识别
       index.ts                     Runtime 统一导出入口
   tests/

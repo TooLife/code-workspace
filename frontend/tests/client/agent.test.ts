@@ -1052,7 +1052,7 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
     assert.ok(metaBefore.system_prompt.tokens > 20);
     assert.equal(metaBefore.rules.count, 6);
     assert.ok(metaBefore.rules.tokens > 100);
-    assert.equal(metaBefore.skills.count, 3);
+    assert.equal(metaBefore.skills.count, 4);
     assert.ok(metaBefore.skills.index_tokens > 30);
     assert.equal(metaBefore.tools.count, 29);
     assert.ok(metaBefore.tools.items.some((item) => item.name === "get_workspace_git_status"));

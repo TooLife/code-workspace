@@ -68,6 +68,7 @@ const INTENT_TAG_LABEL: Record<SingleActionIntent, string> = {
   manage_repository_group: "管理仓库分组",
   call_mcp_tool: "调用 MCP 工具",
   upsert_mcp_server: "配置 MCP Server",
+  system_upgrade: "系统升级",
 };
 
 const UPDATE_INTENTS = new Set<SingleActionIntent>([
@@ -84,6 +85,7 @@ const WORKFLOW_INTENTS = new Set<SingleActionIntent>([
   "manage_repository_group",
   "call_mcp_tool",
   "upsert_mcp_server",
+  "system_upgrade",
 ]);
 
 function readTasks(card: ChatActionCard): TaskPlanItem[] {

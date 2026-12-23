@@ -31,6 +31,7 @@ ActionIntent = Literal[
     "manage_repository_group",
     "call_mcp_tool",
     "upsert_mcp_server",
+    "system_upgrade",
 ]
 
 

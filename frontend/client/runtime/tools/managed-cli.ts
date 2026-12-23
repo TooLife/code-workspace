@@ -689,6 +689,16 @@ export class ManagedCliRunner {
     return this.active.has(runId);
   }
 
+  activeCount(): number {
+    return this.active.size;
+  }
+
+  cancelAll(home: string): void {
+    for (const runId of [...this.active.keys()]) {
+      this.cancelRun(home, runId);
+    }
+  }
+
   subscribe(runId: string, listener: (msg: ManagedCliStreamMessage) => void): () => void {
     const entry = this.active.get(runId);
     if (!entry) return () => {};

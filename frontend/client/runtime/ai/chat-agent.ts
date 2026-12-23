@@ -100,7 +100,8 @@ export type ChatActionIntent =
   | "send_notification"
   | "manage_repository_group"
   | "call_mcp_tool"
-  | "upsert_mcp_server";
+  | "upsert_mcp_server"
+  | "system_upgrade";
 
 /**
  * 面向聊天界面步骤时间线（`ChatStepTimeline`）渲染的单步执行状态对象。

@@ -12,6 +12,7 @@ import { Link } from "react-router-dom";
 import { useCancelActionCard, useExecuteActionCard, type ChatActionCard } from "../../api/chat.ts";
 import { useRepositories } from "../../api/hooks.ts";
 import { ManagedCliThreadView } from "../../components/ManagedCliThreadView.tsx";
+import { SystemUpdateProgress } from "../../components/SystemUpdateProgress.tsx";
 import {
   ActionIntentIcon,
   ChatCoreActionForms,
@@ -46,6 +47,7 @@ const WORKFLOW_INTENTS = new Set<ChatActionCard["intent"]>([
   "manage_repository_group",
   "call_mcp_tool",
   "upsert_mcp_server",
+  "system_upgrade",
 ]);
 
 export type CheckpointResumeRequest = {
@@ -219,6 +221,12 @@ function SingleActionCardView({
     card.intent === "manage_repository_group" && payload.action === "delete";
   const notifyNeedsStaleConfirm = isSendNotification && Boolean(preview.stale);
   const notifyNeedsRepeatConfirm = isSendNotification && Boolean(preview.already_sent);
+  const isSystemUpgrade = card.intent === "system_upgrade";
+  const upgradeNeedsRemoteSchemaAck =
+    isSystemUpgrade && Boolean(preview.requires_remote_schema_ack);
+  const upgradeActiveTasksTotal = isSystemUpgrade
+    ? Number((preview.active_tasks as { total?: number } | undefined)?.total || 0)
+    : 0;
   const reqDeleteMode = payload.mode === "permanent" ? "permanent" : "cancel";
   const wsMountedHere = Boolean(preview.mounted_here);
   const wsRequiresConfirmation =
@@ -238,7 +246,9 @@ function SingleActionCardView({
     Boolean(previewError) ||
     (isDeleteWorkspace && wsRequiresConfirmation && !Boolean(payload.discard_changes)) ||
     (notifyNeedsStaleConfirm && !Boolean(payload.confirm_stale)) ||
-    (notifyNeedsRepeatConfirm && !Boolean(payload.confirm_repeat));
+    (notifyNeedsRepeatConfirm && !Boolean(payload.confirm_repeat)) ||
+    (upgradeNeedsRemoteSchemaAck && !Boolean(payload.confirm_remote_schema)) ||
+    (upgradeActiveTasksTotal > 0 && !Boolean(payload.force_cancel_active_tasks));
 
   const confirmLabel = (() => {
     if (busy) return "执行中…";
@@ -279,6 +289,9 @@ function SingleActionCardView({
         : retry
           ? "重试添加 MCP"
           : "确认添加 MCP";
+    }
+    if (card.intent === "system_upgrade") {
+      return retry ? "重试安装并重启" : "确认安装并重启";
     }
     return retry ? "重试执行" : "确认执行";
   })();
@@ -431,6 +444,29 @@ function SingleActionCardView({
                     ? `（${(card.result.tool_names as string[]).slice(0, 5).join("、")}）`
                     : ""
                 }，下一轮对话即可直接使用。`}
+          </p>
+        ) : null}
+        {card.status === "executing" && card.intent === "system_upgrade" ? (
+          <SystemUpdateProgress
+            previousBootId={String(card.result?.previous_boot_id || "")}
+            targetVersion={String(
+              card.result?.target_version || preview.target_version || payload.target_tag || "",
+            )}
+            compact
+          />
+        ) : null}
+        {card.status === "succeeded" && card.intent === "system_upgrade" ? (
+          <p className="chat-card-meta">
+            已完成系统升级：
+            <code>v{String(card.result?.from_version || preview.from_version || "")}</code> →{" "}
+            <code>v{String(card.result?.to_version || preview.target_version || "")}</code>
+            {Array.isArray(card.result?.applied_migrations) &&
+            card.result.applied_migrations.length > 0
+              ? ` · 已应用表结构迁移：${(card.result.applied_migrations as string[]).join("、")}`
+              : ""}
+            {typeof card.result?.backup_path === "string" && card.result.backup_path
+              ? ` · 备份：${card.result.backup_path}`
+              : ""}
           </p>
         ) : null}
         {card.status === "pending" && autoResumeOnApprove ? (

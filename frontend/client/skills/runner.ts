@@ -8,6 +8,7 @@ import { repoSummarySkillHandler } from "./builtin/repo-summary/skill.ts";
 import { requirementDraftSkillHandler } from "./builtin/requirement-draft/skill.ts";
 import { stagingReviewSkillHandler } from "./builtin/staging-review/skill.ts";
 import { thinkSkillHandler } from "./builtin/think/skill.ts";
+import { upgradeSkillHandler } from "./builtin/upgrade/skill.ts";
 import {
   declarativeIsolatedSkillHandler,
   isDeclarativeIsolatedSkill,
@@ -29,6 +30,7 @@ const BUILTIN_HANDLERS = new Map<string, RegisteredSkillHandler>([
   [impactAnalysisSkillHandler.id, impactAnalysisSkillHandler],
   [requirementDraftSkillHandler.id, requirementDraftSkillHandler],
   [thinkSkillHandler.id, thinkSkillHandler],
+  [upgradeSkillHandler.id, upgradeSkillHandler],
 ]);
 
 const MAX_JOBS = 100;

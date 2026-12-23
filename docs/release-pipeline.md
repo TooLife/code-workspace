@@ -171,3 +171,25 @@ docker image inspect ghcr.io/toolife/code-workspace:latest --format '{{.Architec
   在任务执行中被重启。
 - **容器内通知 Webhook 仍不可用**，原因见
   [Docker 部署说明](docker-deployment.md#已知限制)。
+
+## 七、SemVer 发版与客户端自更新闭环
+
+工作流 `.github/workflows/release.yml` 监听 `v*.*.*` 标签推送，完整打通「打版 → GitHub Release → 多架构镜像 → 客户端自动发现与一键更新重启」：
+
+1. **发版步骤**：
+   ```bash
+   # 1. 更新根 package.json 版本号（例如 0.2.0）并提交
+   npm version 0.2.0 --no-git-tag-version
+   git add package.json package-lock.json
+   git commit -m "chore: 发布 v0.2.0"
+
+   # 2. 打标签并推送至 GitHub 触发 release.yml
+   git tag v0.2.0
+   git push github main --tags
+   ```
+2. **CI 门禁**：`release.yml` 先硬校验 `vX.Y.Z` 标签与根 `package.json` 的 `version` 完全一致（杜绝无限更新提示循环），并在 macOS / Windows / Ubuntu 三平台跑通全量测试后，自动调用 `gh release create --generate-notes` 发布 Release，同时推送 `ghcr.io/toolife/code-workspace:vX.Y.Z` 与 `:latest`。
+3. **本机客户端自动发现与安装**：
+   - 客户端默认每 30 分钟携带 `If-None-Match` ETag 静默查询 `TooLife/code-workspace` 最新正式 Release（未变更消耗 0 配额；可选环境变量 `CWM_GITHUB_TOKEN` 提额、`CWM_UPDATE_REPO` 覆盖仓库）。
+   - 发现新版本后，侧边栏底部亮起更新标识，支持弹窗一键升级或在工作台对话中输入 `/upgrade` 诊断并确认升级。
+   - **表结构变更安全策略**：升级前只读解析 `backend/alembic/versions/` 新增迁移脚本与高危 DDL；同机源码后端先完成代码更新、依赖安装与前端构建，再尝试 `pg_dump` 逻辑备份至 `~/.cwm-client/backups/`、停止旧后端、通过 PostgreSQL 单事务执行 `uv run alembic upgrade head` 并重启验证（任一步失败自动回滚 Git 并拉起旧后端）；远程或 Docker 后端仅更新客户端并高亮提示服务端 `make migrate`。
+   - **跨平台重启托管**：`npm start` 经纯 Node 零依赖 `frontend/client/launcher.mjs` 托管（退出码 `75` 原地重启、退出码 `76` 释放句柄离线完成 `npm ci` + `build` 根治 Windows `EBUSY`）；macOS `launchd` 模式自动在线构建并优雅交由 `KeepAlive`（辅以幂等 `launchctl kickstart`）重启。

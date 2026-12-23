@@ -17,6 +17,7 @@ import {
   useSaveLocalSettings,
   useSelectDirectory,
   useSkillCatalog,
+  useSystemUpdateStatus,
   useTestAiModel,
 } from "../../api/local.ts";
 import type {
@@ -27,6 +28,7 @@ import type {
 } from "../../api/types.ts";
 import {
   ArrowRight,
+  ArrowUpCircle,
   Bell,
   Cpu,
   Database,
@@ -49,6 +51,7 @@ import { AgentToolsPanel } from "./AgentToolsPanel.tsx";
 import { AiRoutingPanel } from "./AiRoutingPanel.tsx";
 import { CustomSkillsPanel } from "./CustomSkillsPanel.tsx";
 import { McpSettingsPanel } from "./McpSettingsPanel.tsx";
+import { SystemUpdatePanel } from "./SystemUpdatePanel.tsx";
 
 type SettingsSectionId =
   | "ai"
@@ -59,7 +62,8 @@ type SettingsSectionId =
   | "tools"
   | "version-numbering"
   | "notifications"
-  | "data";
+  | "data"
+  | "system-update";
 
 const SECTION_HASH_MAP: Record<string, SettingsSectionId> = {
   "#settings-ai": "ai",
@@ -71,6 +75,7 @@ const SECTION_HASH_MAP: Record<string, SettingsSectionId> = {
   "#settings-version-numbering": "version-numbering",
   "#settings-notifications": "notifications",
   "#settings-data": "data",
+  "#settings-system-update": "system-update",
 };
 
 function resolveSectionFromHash(hash: string): SettingsSectionId {
@@ -512,6 +517,7 @@ export function SettingsPage() {
   const mcpQuery = useMcpServers();
   const toolsCatalogQuery = useAgentToolsCatalog();
   const skillsCatalogQuery = useSkillCatalog();
+  const systemUpdate = useSystemUpdateStatus();
 
   const [tools, setTools] = useState<Record<string, string>>({});
   const [detectingTools, setDetectingTools] = useState(false);
@@ -661,6 +667,12 @@ export function SettingsPage() {
         { id: "version-numbering", label: "版本编号", icon: Tag },
         { id: "notifications", label: "通知配置", icon: Bell },
         { id: "data", label: "数据落点", icon: Database },
+        {
+          id: "system-update",
+          label: "系统更新",
+          icon: ArrowUpCircle,
+          ...(systemUpdate.data?.hasUpdate ? { badge: "新版本" } : {}),
+        },
       ],
     },
   ];
@@ -1273,6 +1285,28 @@ export function SettingsPage() {
                           </div>
                         </div>
                       </div>
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "system-update" ? (
+                  <article id="settings-system-update" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <ArrowUpCircle size={15} />
+                        </span>
+                        <div>
+                          <h2>系统更新</h2>
+                          <p>
+                            监测 GitHub Releases
+                            新版本、透视数据库表结构迁移风险并一键完成本机更新与跨平台重启。
+                          </p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <SystemUpdatePanel />
                     </div>
                   </article>
                 ) : null}

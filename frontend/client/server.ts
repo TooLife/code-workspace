@@ -9,9 +9,17 @@ import { createAgentTurnManager } from "./agent-turn-runner.ts";
 import { registerLocalRoutes } from "./local-routes.ts";
 import { registerMcpRoutes } from "./mcp-routes.ts";
 import { registerApiProxy } from "./proxy.ts";
-import { gitExecution } from "./runtime/index.ts";
+import {
+  createUpdateManager,
+  defaultManagedCliRunner,
+  gitExecution,
+  type ClientRestartRequest,
+  type UpdateManagerOptions,
+} from "./runtime/index.ts";
+import { listActiveSkillJobs } from "./skills/runner.ts";
 import { registerSkillRoutes } from "./skills/skill-routes.ts";
-import { readState, stateDirectory } from "./state.ts";
+import { readState, stateDirectory, writeState } from "./state.ts";
+import { registerUpdateRoutes } from "./update-routes.ts";
 
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -19,6 +27,9 @@ export async function buildClient(options?: {
   apiOrigin?: string;
   staticDir?: string;
   home?: string;
+  listenConfig?: { host: string; port: number };
+  onRequestRestart?: (request: ClientRestartRequest) => Promise<void> | void;
+  updater?: Partial<UpdateManagerOptions>;
 }) {
   const apiOrigin = options?.apiOrigin || process.env.CWM_API_ORIGIN || "http://127.0.0.1:8000";
   const home = options?.home || stateDirectory();
@@ -36,14 +47,48 @@ export async function buildClient(options?: {
     reply.code(400).send({ code: "CLIENT_ERROR", message });
   });
   const turnManager = createAgentTurnManager();
+  const updateManager = createUpdateManager({
+    home,
+    apiOrigin,
+    listenConfig: options?.listenConfig,
+    onRequestRestart: options?.onRequestRestart,
+    getGitExecutable: () => readState(home).git || "git",
+    getPreferences: () => readState(home).updater,
+    savePreferences: (next) => {
+      const current = readState(home);
+      writeState({ ...current, updater: next }, home);
+    },
+    getActiveTasks: () => {
+      const chatTurns = turnManager.listActive().length;
+      const skillJobs = listActiveSkillJobs(home).length;
+      const managedCliRuns = defaultManagedCliRunner.activeCount();
+      return {
+        chatTurns,
+        skillJobs,
+        managedCliRuns,
+        total: chatTurns + skillJobs + managedCliRuns,
+      };
+    },
+    cancelActiveTasks: () => {
+      turnManager.cancelAll();
+      defaultManagedCliRunner.cancelAll(home);
+    },
+    // 仅真实运行态（带 onRequestRestart 或显式启用）才启动后台定时器，避免测试环境泄露后台网络请求
+    disableAutoTimer: options?.updater?.disableAutoTimer ?? !options?.onRequestRestart,
+    ...options?.updater,
+  });
+  updateManager.startBackgroundChecks();
+
   app.addHook("onClose", () => {
     turnManager.cancelAll();
+    updateManager.dispose();
   });
   registerLocalRoutes(app, home, apiOrigin);
   registerMcpRoutes(app, home);
   registerSkillRoutes(app, home);
+  registerUpdateRoutes(app, updateManager);
   registerAgentRunRoutes(app, home, turnManager);
-  registerAgentRoutes(app, home, apiOrigin, turnManager);
+  registerAgentRoutes(app, home, apiOrigin, turnManager, updateManager);
   registerApiProxy(app, apiOrigin);
   const staticDir = options?.staticDir || path.join(frontendRoot, "dist");
   if (fs.existsSync(staticDir)) {

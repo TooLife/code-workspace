@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import release_service
 from app.core.exceptions import LocalExecutionRequired
+from app.core.runtime_info import SystemVersionResponse, collect_system_version
 from app.infra.db.session import get_db_session
 from app.modules.releases.push_plan import push_plan_settings, save_push_plan_settings
 from app.modules.releases.schemas import (
@@ -65,6 +66,13 @@ async def update_push_plan_settings(
     session: AsyncSession = Depends(get_db_session),
 ) -> PushPlanSettingsResponse:
     return await save_push_plan_settings(session, body)
+
+
+@router.get("/system/version", response_model=SystemVersionResponse)
+async def system_version(
+    session: AsyncSession = Depends(get_db_session),
+) -> SystemVersionResponse:
+    return await collect_system_version(session)
 
 
 @router.post("/dialogs/select-directory")

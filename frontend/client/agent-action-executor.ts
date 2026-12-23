@@ -3,9 +3,11 @@ import type { FastifyInstance } from "fastify";
 import {
   defaultMcpManager,
   sanitizeMcpServerForPublic,
+  UpdateConflictError,
   type ChatActionIntent,
   type FlightRecorder,
   type McpApprovalPolicy,
+  type UpdateManager,
 } from "./runtime/index.ts";
 import { normalizeIncomingMcpServer } from "./mcp-routes.ts";
 import { stateDirectory, writeState, type ClientState } from "./state.ts";
@@ -56,6 +58,7 @@ export type ActionExecutionContext = {
   home?: string;
   load: () => ClientState;
   recorder?: FlightRecorder;
+  updateManager?: UpdateManager;
 };
 
 export type ActionExecuteRequestBody = {
@@ -69,6 +72,7 @@ export type ActionExecuteRequestBody = {
 };
 
 export type SingleActionExecutionInput = {
+  cardId?: string;
   intent: SingleActionIntent;
   title: string;
   payload: Record<string, unknown>;
@@ -81,7 +85,7 @@ export type SingleActionExecutionInput = {
 };
 
 export type SingleActionOutcome = {
-  status: "pending" | "succeeded" | "partial_failed" | "failed";
+  status: "pending" | "executing" | "succeeded" | "partial_failed" | "failed";
   title?: string;
   payload?: Record<string, unknown>;
   preview?: Record<string, unknown>;
@@ -1368,6 +1372,58 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
       error_message: "",
     };
   },
+
+  system_upgrade: async (ctx, input) => {
+    const manager = ctx.updateManager;
+    if (!manager) {
+      throw new Error("当前客户端实例未启用系统更新管理器");
+    }
+    const targetTag = String(input.payload.target_tag || "").trim();
+    const syncBackend =
+      typeof input.payload.sync_backend === "boolean" ? input.payload.sync_backend : undefined;
+    const forceCancelActiveTasks = Boolean(input.payload.force_cancel_active_tasks);
+    if (
+      Boolean(input.preview?.requires_remote_schema_ack) &&
+      input.payload.confirm_remote_schema !== true
+    ) {
+      return {
+        status: "pending",
+        error_message: "目标版本包含数据库表结构迁移且后端不在同机，请先勾选风险确认后再执行升级",
+      };
+    }
+    try {
+      const job = await manager.startInstall({
+        ...(targetTag ? { targetTag } : {}),
+        ...(syncBackend !== undefined ? { syncBackend } : {}),
+        forceCancelActiveTasks,
+        ...(input.cardId ? { actionCardId: input.cardId } : {}),
+      });
+      return {
+        status: "executing",
+        result: {
+          job_id: job.jobId,
+          target_tag: job.targetTag,
+          target_version: job.targetVersion,
+          from_version: job.fromVersion,
+          previous_boot_id: job.previousBootId,
+          needs_offline_handoff: job.needsOfflineHandoff,
+        },
+        error_message: "",
+      };
+    } catch (error) {
+      if (error instanceof UpdateConflictError && error.code === "ACTIVE_TASKS_RUNNING") {
+        return {
+          status: "pending",
+          preview: {
+            ...input.preview,
+            ...(error.activeTasks ? { active_tasks: error.activeTasks } : {}),
+          },
+          error_message: error.message,
+        };
+      }
+      throw error;
+    }
+  },
 };
 
 const SINGLE_INTENTS = new Set<string>(Object.keys(SINGLE_ACTION_HANDLERS));
@@ -2029,6 +2085,15 @@ function summarizeCardResultBrief(
     }
     if (typeof result.tool_count === "number") {
       parts.push(`tools=${result.tool_count}`);
+    }
+  } else if (intent === "system_upgrade") {
+    if (typeof result.from_version === "string" && typeof result.to_version === "string") {
+      parts.push(`version=v${result.from_version}->v${result.to_version}`);
+    } else if (typeof result.target_tag === "string") {
+      parts.push(`target=${result.target_tag}`);
+    }
+    if (Array.isArray(result.applied_migrations) && result.applied_migrations.length > 0) {
+      parts.push(`migrations=${result.applied_migrations.join(",")}`);
     }
   }
   return parts.join(", ");

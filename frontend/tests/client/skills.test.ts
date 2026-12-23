@@ -49,6 +49,7 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
     "requirement-draft",
     "staging-review",
     "think",
+    "upgrade",
   ]);
   for (const doc of builtIns.values()) {
     assert.ok(doc.promptTokens > 20, `${doc.manifest.id} promptTokens 应大于 20`);
@@ -81,7 +82,7 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
   }
 });
 
-test("GET /local/skills 默认返回 3 个启用内置 Skill，catalog 包含 6 个并支持启停控制与工具目录启停", async () => {
+test("GET /local/skills 默认返回 4 个启用内置 Skill，catalog 包含 7 个并支持启停控制与工具目录启停", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-skill-catalog-"));
   const backend = await startHttpServer((req, _body, res) => {
     const url = req.url || "";
@@ -117,7 +118,7 @@ test("GET /local/skills 默认返回 3 个启用内置 Skill，catalog 包含 6 
     const listBody = (await listRes.json()) as { items: Array<{ id: string }> };
     assert.deepEqual(
       listBody.items.map((item) => item.id),
-      ["code-search", "repo-summary", "staging-review"],
+      ["code-search", "repo-summary", "staging-review", "upgrade"],
     );
 
     const catalogRes = await fetch(`${address}/local/skills/catalog`);
@@ -127,10 +128,10 @@ test("GET /local/skills 默认返回 3 个启用内置 Skill，catalog 包含 6 
       summary: { total: number; builtinCount: number; customCount: number; enabledCount: number };
     };
     assert.deepEqual(catalogBody.summary, {
-      total: 6,
-      builtinCount: 6,
+      total: 7,
+      builtinCount: 7,
       customCount: 0,
-      enabledCount: 3,
+      enabledCount: 4,
     });
     for (const id of ["impact-analysis", "requirement-draft", "think"]) {
       assert.equal(catalogBody.items.find((item) => item.id === id)?.enabled, false);
@@ -199,6 +200,7 @@ test("GET /local/skills 默认返回 3 个启用内置 Skill，catalog 包含 6 
         "requirement-draft",
         "staging-review",
         "think",
+        "upgrade",
       ],
     );
 
@@ -730,7 +732,12 @@ test("回归：磁盘存在未注册 handler 的 isolated Skill 时，Prompt 索
     assert.equal(turnRes.status, 200);
     await turnRes.text();
 
-    assert.deepEqual(capturedRunSkillEnum, ["code-search", "repo-summary", "staging-review"]);
+    assert.deepEqual(capturedRunSkillEnum, [
+      "code-search",
+      "repo-summary",
+      "staging-review",
+      "upgrade",
+    ]);
     for (const absent of [
       "check",
       "conflict-check",

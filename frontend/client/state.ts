@@ -2,11 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  normalizeUpdaterPreferences,
   sanitizeMcpServerForPublic,
   type AiModelProfile,
   type AiModelRouting,
   type McpServerConfig,
   type PublicMcpServerConfig,
+  type UpdaterPreferences,
 } from "./runtime/index.ts";
 import { DEFAULT_DISABLED_SKILLS } from "./skills/defaults.ts";
 
@@ -38,6 +40,7 @@ export type ClientState = {
   disabledTools?: string[];
   disabledSkills?: string[];
   enabledSkills?: string[];
+  updater?: UpdaterPreferences;
 };
 
 export function stateDirectory(env: NodeJS.ProcessEnv = process.env): string {
@@ -83,6 +86,9 @@ export function readState(directory = stateDirectory()): ClientState {
     ...(disabledTools ? { disabledTools } : {}),
     ...(disabledSkills ? { disabledSkills } : {}),
     ...(enabledSkills ? { enabledSkills } : {}),
+    ...(parsed.updater && typeof parsed.updater === "object"
+      ? { updater: normalizeUpdaterPreferences(parsed.updater) }
+      : {}),
   };
 }
 
@@ -101,6 +107,11 @@ export function writeState(state: ClientState, directory = stateDirectory()): vo
   else delete normalized.disabledSkills;
   if (enabledSkills) normalized.enabledSkills = enabledSkills;
   else delete normalized.enabledSkills;
+  if (state.updater && typeof state.updater === "object") {
+    normalized.updater = normalizeUpdaterPreferences(state.updater);
+  } else {
+    delete normalized.updater;
+  }
   fs.writeFileSync(path.join(directory, "state.json"), JSON.stringify(normalized, null, 2));
 }
 

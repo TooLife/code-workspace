@@ -1,4 +1,13 @@
-import { AlertTriangle, Archive, ExternalLink, FolderKanban, Plug, Send } from "lucide-react";
+import {
+  AlertTriangle,
+  Archive,
+  ArrowUpCircle,
+  Database,
+  ExternalLink,
+  FolderKanban,
+  Plug,
+  Send,
+} from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ChatActionCard } from "../../api/chat.ts";
 import {
@@ -554,6 +563,135 @@ export function ChatWorkflowActionForms({
     );
   }
 
+  if (intent === "system_upgrade") {
+    const fromVersion = String(preview.from_version || "");
+    const targetTag = String(payload.target_tag || preview.target_tag || "");
+    const targetCommit = String(preview.target_commit || "");
+    const changedFilesCount = Number(preview.changed_files_count || 0);
+    const lockfileChanged = Boolean(preview.lockfile_changed);
+    const backendChanged = Boolean(preview.backend_changed);
+    const backendMode = String(preview.backend_mode || "unknown");
+    const backendHint = String(preview.backend_upgrade_hint || "");
+    const restartMode = String(preview.restart_mode || "");
+    const needsOfflineHandoff = Boolean(preview.needs_offline_handoff);
+    const migrations = Array.isArray(preview.migrations)
+      ? (preview.migrations as Array<{
+          file?: string;
+          revision?: string;
+          summary?: string;
+          destructiveOps?: string[];
+          riskLevel?: string;
+        }>)
+      : [];
+    const hasDestructive = Boolean(preview.has_destructive_migration);
+    const requiresRemoteSchemaAck = Boolean(preview.requires_remote_schema_ack);
+    const activeTasks = (preview.active_tasks || {}) as {
+      chatTurns?: number;
+      skillJobs?: number;
+      managedCliRuns?: number;
+      total?: number;
+    };
+    const activeTotal = Number(activeTasks.total || 0);
+
+    return (
+      <div className="chat-card-form">
+        <div className="update-impact-chips">
+          <span className="settings-chip">
+            <code>v{fromVersion}</code> → <code>{targetTag}</code>
+            {targetCommit ? ` (${targetCommit})` : ""}
+          </span>
+          <span className="settings-chip">改动 {changedFilesCount} 个文件</span>
+          <span className="settings-chip">依赖锁 {lockfileChanged ? "执行 npm ci" : "无变更"}</span>
+          {restartMode ? <span className="settings-chip">托管：{restartMode}</span> : null}
+        </div>
+
+        {needsOfflineHandoff ? (
+          <p className="chat-card-meta">
+            检测到依赖锁文件变更，将自动交由零依赖离线执行器先释放句柄后完成 npm ci
+            与构建，再原地重启。
+          </p>
+        ) : null}
+
+        {migrations.length > 0 ? (
+          <div className={"update-migration-box" + (hasDestructive ? " is-danger" : "")}>
+            <div className="update-migration-head">
+              <Database size={14} />
+              <strong>
+                包含 {migrations.length} 个数据库表结构迁移（Alembic）
+                {hasDestructive ? " · 含高危 DDL" : ""}
+              </strong>
+            </div>
+            <ul className="update-migration-list">
+              {migrations.map((item, idx) => (
+                <li key={item.file || idx}>
+                  <code>{item.revision || item.file}</code>
+                  <span>{item.summary || item.file}</span>
+                  {Array.isArray(item.destructiveOps) && item.destructiveOps.length > 0 ? (
+                    <span className="update-migration-risk">
+                      高危：{item.destructiveOps.join("、")}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {backendHint ? <p className="chat-card-meta">{backendHint}</p> : null}
+
+        {backendMode === "local_source" && backendChanged && editable ? (
+          <label className="chat-card-checkbox">
+            <input
+              type="checkbox"
+              checked={payload.sync_backend !== false}
+              disabled={busy}
+              onChange={(event) =>
+                setPayload((c) => ({ ...c, sync_backend: event.target.checked }))
+              }
+            />
+            <span>
+              同步更新同机源码后端
+              {migrations.length > 0
+                ? "（先备份并停旧后端 → 单事务执行表结构迁移 → 重启）"
+                : "（同步依赖并重启）"}
+            </span>
+          </label>
+        ) : null}
+
+        {requiresRemoteSchemaAck && editable ? (
+          <label className="chat-card-checkbox">
+            <input
+              type="checkbox"
+              checked={Boolean(payload.confirm_remote_schema)}
+              disabled={busy}
+              onChange={(event) =>
+                setPayload((c) => ({ ...c, confirm_remote_schema: event.target.checked }))
+              }
+            />
+            <span>
+              我已知晓目标版本含表结构迁移，且远程/容器服务端需独立执行 make
+              migrate，先升级本机客户端
+            </span>
+          </label>
+        ) : null}
+
+        {activeTotal > 0 && editable ? (
+          <label className="chat-card-checkbox">
+            <input
+              type="checkbox"
+              checked={Boolean(payload.force_cancel_active_tasks)}
+              disabled={busy}
+              onChange={(event) =>
+                setPayload((c) => ({ ...c, force_cancel_active_tasks: event.target.checked }))
+              }
+            />
+            <span>当前有 {activeTotal} 个进行中任务，确认中止并立即重启升级</span>
+          </label>
+        ) : null}
+      </div>
+    );
+  }
+
   return null;
 }
 
@@ -563,5 +701,6 @@ export function WorkflowIntentIcon({ intent }: { intent: ChatActionCard["intent"
   if (intent === "send_notification") return <Send size={15} />;
   if (intent === "manage_repository_group") return <FolderKanban size={15} />;
   if (intent === "call_mcp_tool" || intent === "upsert_mcp_server") return <Plug size={15} />;
+  if (intent === "system_upgrade") return <ArrowUpCircle size={15} />;
   return null;
 }
