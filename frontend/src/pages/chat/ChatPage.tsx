@@ -62,6 +62,7 @@ import {
   useChatWorkspaceState,
 } from "../../lib/chat-draft-store.ts";
 import {
+  claimPasteEvent,
   extractImagesFromClipboard,
   MAX_CHAT_IMAGES,
   prepareImageForUpload,
@@ -569,6 +570,9 @@ export function ChatPage() {
       const target = event.target as HTMLElement | null;
       const activeEl = document.activeElement as HTMLElement | null;
       if (isEditableElement(target) || isEditableElement(activeEl)) {
+        return;
+      }
+      if (!claimPasteEvent(event)) {
         return;
       }
       const { files, rejectedCount, shouldPreventDefaultText } = extractImagesFromClipboard(

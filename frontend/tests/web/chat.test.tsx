@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AppShell } from "../../src/components/AppShell.tsx";
 import { ensureChatTab, resetChatDraftStore } from "../../src/lib/chat-draft-store.ts";
 import { ChatPage } from "../../src/pages/chat/ChatPage.tsx";
+import { ChatStepTimeline } from "../../src/pages/chat/ChatStepTimeline.tsx";
 
 beforeEach(() => {
   resetChatDraftStore();
@@ -220,10 +221,14 @@ test("Chat 页面支持 @ 引用实体、流式步骤渲染与确认执行动作
   fireEvent.change(input, { target: { value: "帮我基于 @orders-ms 创建需求 #42001 订单限流" } });
   fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
 
-  // 验证推理/工具步骤和确认动作卡片渲染
+  // 验证对话完成后思考/执行过程自动折叠，点击后可查看步骤详情，且确认动作卡片直接可见
+  const traceBtn = await screen.findByRole("button", { name: /调用了 1 次工具/ });
+  expect(traceBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText("整理创建需求提案")).toBeNull();
+  expect(await screen.findByText("创建需求 #42001")).toBeTruthy();
+  fireEvent.click(traceBtn);
   expect(await screen.findByText("整理创建需求提案")).toBeTruthy();
   expect(screen.getByText("for 1.2s")).toBeTruthy();
-  expect(await screen.findByText("创建需求 #42001")).toBeTruthy();
 
   // 编辑标题后点击确认执行
   fireEvent.change(screen.getByDisplayValue("订单限流"), { target: { value: "订单限流优化" } });
@@ -536,10 +541,16 @@ test("思考过程、Tools 调用与 MCP 调用分区呈现，Markdown 表格与
     </QueryClientProvider>,
   );
 
-  // 1. Beautiful UI 风格可折叠思考总览与三态标签区分
+  // 1. Beautiful UI 风格可折叠思考总览：已完成消息默认折叠，点击展开后区分三态标签
   const trigger = await screen.findByRole("button", { name: /思考了 4\.0 秒/ });
   expect(trigger.textContent).toContain("1 次工具调用");
   expect(trigger.textContent).toContain("1 次 MCP 调用");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText("查询需求列表")).toBeNull();
+
+  // 手动展开后可查看思考 / Tool / MCP 详情
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByText("思考")).toBeTruthy();
   expect(screen.getByText("Tool")).toBeTruthy();
   expect(screen.getByText("MCP")).toBeTruthy();
@@ -553,7 +564,7 @@ test("思考过程、Tools 调用与 MCP 调用分区呈现，Markdown 表格与
   expect(await screen.findByText("MCP 请求参数")).toBeTruthy();
   expect(screen.getByText("MCP 返回结果")).toBeTruthy();
 
-  // 折叠与重新展开总览
+  // 再次折叠与重新展开总览
   fireEvent.click(trigger);
   expect(screen.queryByText("查询需求列表")).toBeNull();
   fireEvent.click(trigger);
@@ -567,6 +578,43 @@ test("思考过程、Tools 调用与 MCP 调用分区呈现，Markdown 表格与
   expect(screen.getByRole("button", { name: "复制代码" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "复制回复内容" })).toBeTruthy();
   vi.unstubAllGlobals();
+});
+
+test("ChatStepTimeline 流式思考时展开，对话完成后自动折叠且支持手动再展开", () => {
+  const runningSteps = [
+    {
+      id: "step-think-1",
+      kind: "thinking" as const,
+      title: "梳理思路",
+      subtitle: "",
+      duration_ms: 1200,
+      status: "running" as const,
+      summary: "正在分析上下文",
+      detail: "完整思考内容",
+    },
+  ];
+  const completedSteps = [
+    {
+      ...runningSteps[0],
+      status: "completed" as const,
+    },
+  ];
+
+  const { rerender } = render(<ChatStepTimeline steps={runningSteps} streaming={true} />);
+  const runningTrigger = screen.getByRole("button", { name: /正在思考/ });
+  expect(runningTrigger.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText("梳理思路")).toBeTruthy();
+
+  // 对话完成：streaming 转为 false 且步骤均为 completed -> 自动折叠
+  rerender(<ChatStepTimeline steps={completedSteps} streaming={false} />);
+  const doneTrigger = screen.getByRole("button", { name: /思考了 1\.2 秒/ });
+  expect(doneTrigger.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText("梳理思路")).toBeNull();
+
+  // 用户手动点击仍可展开查看
+  fireEvent.click(doneTrigger);
+  expect(doneTrigger.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText("梳理思路")).toBeTruthy();
 });
 
 test("Chat 输入框随内容自动弹高、超限启用滚动并保持滚动位置，且支持 Context Usage 与 View Report", async () => {

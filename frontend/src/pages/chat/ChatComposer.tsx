@@ -34,6 +34,7 @@ import { effectiveWorkspaceKind, useLocalMounts } from "../../api/local.ts";
 import { notify } from "../../components/Ui.tsx";
 import {
   ACCEPTED_IMAGE_INPUT,
+  claimPasteEvent,
   extractImagesFromClipboard,
   isAcceptedImageFile,
   MAX_CHAT_IMAGES,
@@ -552,15 +553,18 @@ export function ChatComposer({
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     if (!onAddFiles) return;
+    if (!claimPasteEvent(event.nativeEvent)) return;
     const { files, rejectedCount, shouldPreventDefaultText } = extractImagesFromClipboard(
       event.clipboardData,
     );
     if (files.length > 0) {
+      event.stopPropagation();
       if (shouldPreventDefaultText) {
         event.preventDefault();
       }
       onAddFiles(files, rejectedCount);
     } else if (rejectedCount > 0) {
+      event.stopPropagation();
       onAddFiles([], rejectedCount);
     }
   }
