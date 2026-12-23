@@ -1,7 +1,7 @@
 {
   "name": "code-workspace-manager",
   "description": "Web project workbench for macOS and Windows; local operations target the computer running the user's browser.",
-  "version": "0.1.94",
+  "version": "0.1.95",
   "engines": {
     "node": ">=22.12.0"
   },
