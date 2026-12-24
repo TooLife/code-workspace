@@ -2,6 +2,7 @@ import path from "node:path";
 import type { ChatActionProposal, ChatAgentTool } from "./runtime/index.ts";
 import type { ClientState } from "./state.ts";
 import type { SingleActionIntent, TaskPlanItem } from "./agent-action-executor.ts";
+import { clientBackendFetch } from "./api-client.ts";
 import {
   deriveRepositoryAlias,
   deriveWorkspaceSlug,
@@ -225,7 +226,7 @@ export function createTaskPlanTool(
       const allocateDraftKey = async () => {
         if (!baseDraftKey) {
           try {
-            const res = await fetch(`${apiOrigin}/api/requirements/next-draft-key`);
+            const res = await clientBackendFetch(apiOrigin, "/api/requirements/next-draft-key");
             if (res.ok) {
               const body = (await res.json()) as { key?: string };
               baseDraftKey = String(body.key || "").trim();

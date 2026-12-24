@@ -21,6 +21,7 @@ import {
   type RepoCatalogEntry,
   type RequirementDraftExtracted,
 } from "../../../runtime/index.ts";
+import { clientBackendFetch } from "../../../api-client.ts";
 import { deriveWorkspaceSlug, fetchRepositoryGroups } from "../../../agent-tool-helpers.ts";
 import { getBuiltinSkillDocument } from "../../registry.ts";
 import { createCoordinatorSearchTools } from "../../shared-tools/code-search-tools.ts";
@@ -120,7 +121,9 @@ function extractExplicitRequirementKey(ctx: SkillChatInvocation): string {
 }
 
 async function fetchNextDraftKey(apiOrigin: string): Promise<string> {
-  const res = await fetch(`${apiOrigin}/api/requirements/next-draft-key`).catch(() => null);
+  const res = await clientBackendFetch(apiOrigin, "/api/requirements/next-draft-key").catch(
+    () => null,
+  );
   if (!res?.ok) return "D-001";
   const body = (await res.json().catch(() => null)) as { key?: string } | null;
   return body?.key?.trim() || "D-001";
@@ -132,9 +135,10 @@ async function fetchCollisionsByRepoIds(
 ): Promise<PredevCollisionWarning[]> {
   if (!repoIds.length) return [];
   const query = new URLSearchParams({ repository_ids: repoIds.join(",") });
-  const res = await fetch(`${apiOrigin}/api/requirements/collisions?${query.toString()}`).catch(
-    () => null,
-  );
+  const res = await clientBackendFetch(
+    apiOrigin,
+    `/api/requirements/collisions?${query.toString()}`,
+  ).catch(() => null);
   if (!res?.ok) return [];
   const body = (await res.json().catch(() => null)) as { items?: unknown } | null;
   return normalizeCollisionWarnings(body?.items);

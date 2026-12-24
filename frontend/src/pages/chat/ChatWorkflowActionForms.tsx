@@ -7,6 +7,7 @@ import {
   FolderKanban,
   Plug,
   Send,
+  UserCog,
 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ChatActionCard } from "../../api/chat.ts";
@@ -16,6 +17,10 @@ import {
   useLocalSettings,
   type ManagedCliPermissionMode,
 } from "../../api/local.ts";
+import {
+  ChatCollaborationActionCards,
+  CollaborationIntentIcon,
+} from "./ChatCollaborationActionCards.tsx";
 
 type DiffChange = {
   field: string;
@@ -692,6 +697,23 @@ export function ChatWorkflowActionForms({
     );
   }
 
+  if (
+    intent === "create_handoff" ||
+    intent === "send_team_reminder" ||
+    intent === "start_deploy_watch"
+  ) {
+    return (
+      <ChatCollaborationActionCards
+        intent={intent}
+        payload={payload}
+        preview={preview}
+        editable={editable}
+        busy={busy}
+        setPayload={setPayload}
+      />
+    );
+  }
+
   return null;
 }
 
@@ -702,5 +724,13 @@ export function WorkflowIntentIcon({ intent }: { intent: ChatActionCard["intent"
   if (intent === "manage_repository_group") return <FolderKanban size={15} />;
   if (intent === "call_mcp_tool" || intent === "upsert_mcp_server") return <Plug size={15} />;
   if (intent === "system_upgrade") return <ArrowUpCircle size={15} />;
+  if (intent === "configure_user") return <UserCog size={15} />;
+  if (
+    intent === "create_handoff" ||
+    intent === "send_team_reminder" ||
+    intent === "start_deploy_watch"
+  ) {
+    return <CollaborationIntentIcon intent={intent} />;
+  }
   return null;
 }

@@ -6,8 +6,11 @@ import { fileURLToPath } from "node:url";
 import { registerAgentRoutes } from "./agent-routes.ts";
 import { registerAgentRunRoutes } from "./agent-run-routes.ts";
 import { createAgentTurnManager } from "./agent-turn-runner.ts";
+import { backendContext, buildBackendHeadersObject, resolveApiOrigin } from "./api-client.ts";
+import { registerCollaborationRoutes } from "./collaboration-routes.ts";
 import { registerLocalRoutes } from "./local-routes.ts";
 import { registerMcpRoutes } from "./mcp-routes.ts";
+import { createPipelineWatcherManager } from "./pipeline-watcher.ts";
 import { registerApiProxy } from "./proxy.ts";
 import {
   createUpdateManager,
@@ -18,7 +21,8 @@ import {
 } from "./runtime/index.ts";
 import { listActiveSkillJobs } from "./skills/runner.ts";
 import { registerSkillRoutes } from "./skills/skill-routes.ts";
-import { readState, stateDirectory, writeState } from "./state.ts";
+import { ensureDeviceId, readState, stateDirectory, writeState } from "./state.ts";
+import { registerTeamRoutes } from "./team-routes.ts";
 import { registerUpdateRoutes } from "./update-routes.ts";
 
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,23 +37,30 @@ export async function buildClient(options?: {
 }) {
   const apiOrigin = options?.apiOrigin || process.env.CWM_API_ORIGIN || "http://127.0.0.1:8000";
   const home = options?.home || stateDirectory();
+  ensureDeviceId(home);
   const app = Fastify({ logger: false });
   app.addHook("preHandler", (_request, _reply, done) => {
     const gitExe = readState(home).git;
-    if (gitExe) {
-      gitExecution.run({ executable: gitExe }, done);
-    } else {
-      done();
-    }
+    const runNext = () => {
+      if (gitExe) {
+        gitExecution.run({ executable: gitExe }, done);
+      } else {
+        done();
+      }
+    };
+    backendContext.run({ home, fallbackOrigin: apiOrigin }, runNext);
   });
   app.setErrorHandler((error, _request, reply) => {
     const message = error instanceof Error ? error.message : "客户端请求失败";
     reply.code(400).send({ code: "CLIENT_ERROR", message });
   });
   const turnManager = createAgentTurnManager();
+  const pipelineWatcher = createPipelineWatcherManager({ home, fallbackApiOrigin: apiOrigin });
   const updateManager = createUpdateManager({
     home,
     apiOrigin,
+    getApiOrigin: () => resolveApiOrigin(readState(home), apiOrigin),
+    getApiHeaders: () => buildBackendHeadersObject(readState(home)),
     listenConfig: options?.listenConfig,
     onRequestRestart: options?.onRequestRestart,
     getGitExecutable: () => readState(home).git || "git",
@@ -81,15 +92,25 @@ export async function buildClient(options?: {
 
   app.addHook("onClose", () => {
     turnManager.cancelAll();
+    pipelineWatcher.dispose();
     updateManager.dispose();
   });
-  registerLocalRoutes(app, home, apiOrigin);
+  const localHelpers = registerLocalRoutes(app, home, apiOrigin, pipelineWatcher);
+  registerTeamRoutes(app, home, apiOrigin, {
+    onTeamModeDisabled: () => pipelineWatcher.dispose(),
+  });
+  registerCollaborationRoutes(app, {
+    home,
+    apiOrigin,
+    pipelineWatcher,
+    generateWorkspaceHandoff: localHelpers.generateWorkspaceHandoff,
+  });
   registerMcpRoutes(app, home);
   registerSkillRoutes(app, home);
   registerUpdateRoutes(app, updateManager);
   registerAgentRunRoutes(app, home, turnManager);
-  registerAgentRoutes(app, home, apiOrigin, turnManager, updateManager);
-  registerApiProxy(app, apiOrigin);
+  registerAgentRoutes(app, home, apiOrigin, turnManager, updateManager, pipelineWatcher);
+  registerApiProxy(app, apiOrigin, home);
   const staticDir = options?.staticDir || path.join(frontendRoot, "dist");
   if (fs.existsSync(staticDir)) {
     await app.register(fastifyStatic, { root: staticDir });

@@ -6,7 +6,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.infra.db.session import get_db_session
 from app.modules.archive.service import ArchiveService
 from app.modules.chats.service import ChatService
+from app.modules.handoffs.service import HandoffService
+from app.modules.members.service import MemberService
 from app.modules.notifications.service import NotificationService
+from app.modules.pipelines.service import PipelineService
 from app.modules.releases.service import ReleaseService
 from app.modules.repositories.group_service import RepositoryGroupService
 from app.modules.repositories.service import RepositoryService
@@ -51,3 +54,15 @@ def archive_service(session: AsyncSession = Depends(get_db_session)) -> ArchiveS
 
 def chat_service(session: AsyncSession = Depends(get_db_session)) -> ChatService:
     return ChatService(session)
+
+
+def member_service(session: AsyncSession = Depends(get_db_session)) -> MemberService:
+    return MemberService(session)
+
+
+def handoff_service(session: AsyncSession = Depends(get_db_session)) -> HandoffService:
+    return HandoffService(session)
+
+
+def pipeline_service(session: AsyncSession = Depends(get_db_session)) -> PipelineService:
+    return PipelineService(session)

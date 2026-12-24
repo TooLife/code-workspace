@@ -9,10 +9,11 @@
 ```text
 backend/
   app/
-    main.py                        FastAPI 装配
-    api/                           HTTP 路由
-    modules/<module>/              模型、schema 与持久化服务
+    main.py                        FastAPI 装配（/api 与只读 /mcp）
+    api/                           HTTP 路由与轻量成员/设备请求上下文（context.py）
+    modules/<module>/              模型、schema、持久化服务（含 members 与只读 mcp）
     infra/db/                      引擎、会话与迁移模型
+  scripts/                         一次性运维工具（如 merge_instance.py 存量合库脚本）
   alembic/                         数据库迁移脚本
   tests/                           FastAPI 持久化测试（内存 SQLite）
   pyproject.toml / uv.lock         Python 依赖与工具链配置
@@ -38,7 +39,9 @@ frontend/
     launcher.mjs                   跨平台零依赖托管启动器（承接 exit 75 原地重启与 exit 76 离线更新）
     listen-config.ts               客户端监听地址解析、mDNS 域名与启动提示格式化
     server.ts                      页面托管、/local、/api 反代装配
-    proxy.ts                       /api 反向代理到后端 FastAPI
+    api-client.ts                  动态共享服务端地址与成员/设备请求头统一注入
+    proxy.ts                       /api 反向代理到后端 FastAPI（自动附加成员/设备头）
+    team-routes.ts                 /local/team 团队连接身份配置与 /mcp 连通探测接口
     local-routes.ts                目录选择、Git、工具启动、Agent 会话、本机审查接口
     update-routes.ts               /local/update/* 系统自更新检测、变更透视、安装与配置接口
     agent-routes.ts                AI 对话 SSE、/stream 重连、/cancel 取消、/skill 直调与确认动作执行接口

@@ -1,15 +1,18 @@
 import { useReplaceReleaseRequirements } from "../../api/hooks.ts";
 import { ApiClientError } from "../../api/client.ts";
-import type { Release, Requirement } from "../../api/types.ts";
+import type { Release, Requirement, TeamMember } from "../../api/types.ts";
 import { useState } from "react";
+import { formatOwnerLabel } from "../../components/OwnerFilter.tsx";
 import { ModalPortal } from "../../components/Ui.tsx";
 
 export function VersionRequirementsDialog({
   release,
   requirements,
+  memberMap,
 }: {
   release: Release;
   requirements: Requirement[];
+  memberMap?: Map<string, TeamMember>;
 }) {
   const replace = useReplaceReleaseRequirements();
   const [open, setOpen] = useState(false);
@@ -66,6 +69,7 @@ export function VersionRequirementsDialog({
                     />
                     <span>
                       {item.key} · {item.title}
+                      {item.owner ? `（${formatOwnerLabel(item.owner, memberMap)}）` : ""}
                     </span>
                   </label>
                 ))

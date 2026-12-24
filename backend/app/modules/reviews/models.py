@@ -15,5 +15,6 @@ class ReviewModel(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     release_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("releases.id", ondelete="CASCADE"))
     result: Mapped[str] = mapped_column(String(32))
+    reviewer: Mapped[str] = mapped_column(String(64), default="", server_default="")
     summary: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

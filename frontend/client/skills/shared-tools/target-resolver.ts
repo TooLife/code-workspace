@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { clientBackendFetch } from "../../api-client.ts";
 import type { RepoCatalogEntry, WorkspaceRepoMount } from "../../runtime/index.ts";
 import type { SkillChatInvocation } from "../types.ts";
 
@@ -26,14 +27,14 @@ type PageDto<T> = { items: T[]; total: number; page: number; page_size: number }
 
 export async function fetchAllSkillPages<T>(apiOrigin: string, route: string): Promise<T[]> {
   const sep = route.includes("?") ? "&" : "?";
-  const firstRes = await fetch(`${apiOrigin}${route}${sep}page=1&page_size=100`);
+  const firstRes = await clientBackendFetch(apiOrigin, `${route}${sep}page=1&page_size=100`);
   if (!firstRes.ok) throw new Error(`请求 ${route} 失败（HTTP ${firstRes.status}）`);
   const first = (await firstRes.json()) as PageDto<T>;
   const items = [...(first.items ?? [])];
   const size = first.page_size > 0 ? first.page_size : 100;
   const pages = Math.ceil((first.total ?? items.length) / size);
   for (let page = 2; page <= pages; page += 1) {
-    const res = await fetch(`${apiOrigin}${route}${sep}page=${page}&page_size=100`);
+    const res = await clientBackendFetch(apiOrigin, `${route}${sep}page=${page}&page_size=100`);
     if (!res.ok) break;
     const body = (await res.json()) as PageDto<T>;
     items.push(...(body.items ?? []));

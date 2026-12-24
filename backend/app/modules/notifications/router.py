@@ -5,10 +5,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import notification_service
 from app.infra.db.session import get_db_session
-from app.modules.notifications.delivery import send_notification_test
+from app.modules.notifications.delivery import notify_team_members, send_notification_test
 from app.modules.notifications.schemas import (
     NotificationChannelResponse,
     ReplaceNotificationsRequest,
+    TeamReminderRequest,
+    TeamReminderResponse,
 )
 from app.modules.notifications.service import NotificationService
 
@@ -57,3 +59,21 @@ async def test_notification(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, str]:
     return await send_notification_test(session, purpose)
+
+
+@router.post("/team/remind", response_model=TeamReminderResponse)
+async def send_team_reminder(
+    body: TeamReminderRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> TeamReminderResponse:
+    result = await notify_team_members(
+        session,
+        target_members=body.target_members,
+        title=body.title,
+        content=body.content,
+        event_type=body.event_type,
+        ref_id=body.ref_id,
+        strict=True,
+        confirm_repeat=body.confirm_repeat,
+    )
+    return TeamReminderResponse(**result)

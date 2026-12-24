@@ -2,8 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { isValidAiModelRole, type AiModelRole } from "../runtime/index.ts";
-import { readState, resolveDisabledSkills, stateDirectory, writeState } from "../state.ts";
-import { isDefaultDisabledSkill } from "./defaults.ts";
+import {
+  isTeamModeEnabled,
+  readState,
+  resolveDisabledSkills,
+  stateDirectory,
+  writeState,
+} from "../state.ts";
+import { isDefaultDisabledSkill, isTeamOnlySkill } from "./defaults.ts";
 import { DECLARATIVE_TOOL_CATALOG, isSupportedDeclarativeTool } from "./declarative-runner.ts";
 import { parseSkillMarkdown, serializeSkillMarkdown } from "./frontmatter.ts";
 import { loadSkillRegistry } from "./registry.ts";
@@ -35,8 +41,11 @@ export function registerSkillRoutes(app: FastifyInstance, home = stateDirectory(
   app.get("/local/skills/catalog", async () => {
     const builtins = loadSkillRegistry();
     const merged = loadSkillRegistry(userSkillsDirectory(home));
-    const disabledSet = new Set(resolveDisabledSkills(readState(home)));
+    const state = readState(home);
+    const teamEnabled = isTeamModeEnabled(state);
+    const disabledSet = new Set(resolveDisabledSkills(state));
     const items = [...merged.values()]
+      .filter((doc) => teamEnabled || !isTeamOnlySkill(doc.manifest.id))
       .map((doc) => {
         const isBuiltin = builtins.has(doc.manifest.id);
         const hasUserOverride = isBuiltin && doc.source === "user";
@@ -82,8 +91,14 @@ export function registerSkillRoutes(app: FastifyInstance, home = stateDirectory(
     if (!doc) {
       return reply.code(404).send({ code: "SKILL_NOT_FOUND", message: `未找到 Skill：${id}` });
     }
-    const enabled = body.enabled !== false;
     const state = readState(home);
+    if (isTeamOnlySkill(id) && !isTeamModeEnabled(state)) {
+      return reply.code(400).send({
+        code: "TEAM_MODE_DISABLED",
+        message: `Skill「/${id}」属于团队协作模式，请先前往「设置 → 团队与共享」开启团队协作模式。`,
+      });
+    }
+    const enabled = body.enabled !== false;
     const disabled = new Set(state.disabledSkills ?? []);
     const enabledOverrides = new Set(state.enabledSkills ?? []);
     if (enabled) {

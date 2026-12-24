@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.infra.db.base import Base, TimestampMixin
@@ -15,6 +15,7 @@ class WorkspaceModel(TimestampMixin, Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     slug: Mapped[str] = mapped_column(String(120))
+    owner: Mapped[str] = mapped_column(String(64), default="", server_default="", index=True)
     description: Mapped[str] = mapped_column(Text, default="")
     kind: Mapped[str] = mapped_column(String(16), default="local")
     requirement_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -50,11 +51,16 @@ class WorkspaceRepositoryModel(Base):
 
 class MountReceiptModel(Base):
     __tablename__ = "mount_receipts"
+    __table_args__ = (
+        Index("ix_mount_receipts_ws_device_created", "workspace_id", "device_id", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("workspaces.id", ondelete="CASCADE")
     )
+    device_id: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    member: Mapped[str] = mapped_column(String(64), default="", server_default="")
     state: Mapped[str] = mapped_column(String(16))
     directory: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

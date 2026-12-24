@@ -1,4 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { buildBackendHeaders, resolveApiOrigin } from "./api-client.ts";
+import { readState, stateDirectory } from "./state.ts";
 
 const IMAGE_PROXY_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 // 允许代理层透传单张图片上传（后端硬上限为 5MB，代理留 8MB 余量交由后端返回标准 413 业务错误）
@@ -13,25 +15,37 @@ const PASSTHROUGH_RESPONSE_HEADERS = [
   "x-content-type-options",
 ] as const;
 
-export function registerApiProxy(app: FastifyInstance, apiOrigin: string) {
+export function registerApiProxy(
+  app: FastifyInstance,
+  fallbackApiOrigin: string,
+  home = stateDirectory(),
+) {
   app.addContentTypeParser(
     IMAGE_PROXY_MIME_TYPES,
     { parseAs: "buffer", bodyLimit: IMAGE_PROXY_BODY_LIMIT },
     (_request, body, done) => done(null, body),
   );
-  app.all("/api/*", (request, reply) => forward(apiOrigin, request, reply));
-  app.all("/health", (request, reply) => forward(apiOrigin, request, reply));
+  app.all("/api/*", (request, reply) => forward(fallbackApiOrigin, home, request, reply));
+  app.all("/health", (request, reply) => forward(fallbackApiOrigin, home, request, reply));
 }
 
-async function forward(apiOrigin: string, request: FastifyRequest, reply: FastifyReply) {
+async function forward(
+  fallbackApiOrigin: string,
+  home: string,
+  request: FastifyRequest,
+  reply: FastifyReply,
+) {
+  const state = readState(home);
+  const apiOrigin = resolveApiOrigin(state, fallbackApiOrigin);
   const target = new URL(request.url, apiOrigin);
-  const headers = new Headers();
+  const baseHeaders = new Headers();
   const contentType = request.headers["content-type"];
-  if (contentType) headers.set("content-type", contentType);
+  if (contentType) baseHeaders.set("content-type", contentType);
   const requestId = request.headers["x-request-id"];
-  if (typeof requestId === "string") headers.set("x-request-id", requestId);
+  if (typeof requestId === "string") baseHeaders.set("x-request-id", requestId);
   const ifNoneMatch = request.headers["if-none-match"];
-  if (typeof ifNoneMatch === "string") headers.set("if-none-match", ifNoneMatch);
+  if (typeof ifNoneMatch === "string") baseHeaders.set("if-none-match", ifNoneMatch);
+  const headers = buildBackendHeaders(state, baseHeaders);
 
   let body: BodyInit | undefined;
   if (request.method !== "GET" && request.method !== "HEAD") {

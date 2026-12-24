@@ -20,10 +20,15 @@ services:
     depends_on:
       - postgres
     ports:
+      # 单机默认仅绑定 127.0.0.1；局域网团队共享时设 CWM_BIND_ADDRESS=0.0.0.0
       - "${CWM_BIND_ADDRESS:-127.0.0.1}:${CWM_PORT:-8000}:8000"
     environment:
       APP_ENV: production
       POSTGRES_DSN: postgresql+asyncpg://postgres:postgres@postgres:5432/cwm
+      CWM_SECRET_KEY: ${CWM_SECRET_KEY:-}
+      CWM_TEAM_TOKEN: ${CWM_TEAM_TOKEN:-}
+      CWM_MCP_TOKEN: ${CWM_MCP_TOKEN:-}
+      CWM_WEBHOOK_TOKEN: ${CWM_WEBHOOK_TOKEN:-}
     healthcheck:
       test:
         - CMD-SHELL

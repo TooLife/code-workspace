@@ -10,6 +10,7 @@ class ReviewResponse(BaseModel):
     id: uuid.UUID
     release_id: uuid.UUID
     result: str
+    reviewer: str = ""
     summary: str
     created_at: datetime
 

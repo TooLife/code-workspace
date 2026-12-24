@@ -17,6 +17,7 @@ class RequirementResponse(BaseModel):
     id: uuid.UUID
     key: str
     title: str
+    owner: str = ""
     content_md: str
     predev_analysis_md: str = ""
     predev_analysis_json: str = ""
@@ -46,11 +47,13 @@ class CreateRequirementRequest(BaseModel):
         pattern=r"^(?:|#[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z0-9][A-Za-z0-9._-]*)$",
     )
     title: str = Field(min_length=1, max_length=200)
+    owner: str | None = Field(default=None, max_length=64)
     content_md: str = ""
 
 
 class UpdateRequirementRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
+    owner: str | None = Field(default=None, max_length=64)
     content_md: str | None = None
     key: str | None = Field(default=None, max_length=64)
     acceptance_items: list[str] | None = None
@@ -65,6 +68,7 @@ class ImportRequirementsRequest(BaseModel):
     rows: list[ImportRequirementRow] = Field(min_length=1, max_length=1000)
     update_existing: bool = False
     release_id: uuid.UUID | None = None
+    owner: str | None = Field(default=None, max_length=64)
 
 
 class ImportRequirementsResponse(BaseModel):
@@ -86,6 +90,7 @@ class RequirementCollisionItem(BaseModel):
     requirement_id: uuid.UUID
     requirement_key: str
     requirement_title: str
+    owner: str = ""
     shared_repository_ids: list[uuid.UUID]
     shared_repository_aliases: list[str]
     workspace_slugs: list[str] = Field(default_factory=list)

@@ -54,8 +54,22 @@ function buildFallbackFilename(file: File, mimeType: string): string {
   return raw;
 }
 
+const handledPasteEvents = new WeakSet<Event>();
+
+/**
+ * 标记原生 ClipboardEvent 已被消费，防止输入框 onPaste 与 window 级 paste 监听器重复处理同一次粘贴。
+ */
+export function claimPasteEvent(event: Event | null | undefined): boolean {
+  if (!event) return true;
+  if (handledPasteEvents.has(event)) return false;
+  handledPasteEvents.add(event);
+  return true;
+}
+
 /**
  * 从剪贴板 DataTransfer 提取全部图片文件（兼容 macOS 截图、Windows Win+Shift+S、微信与 Finder/资源管理器文件复制）。
+ * 优先从 `data.items` 单一来源提取（`data.files` 是其规范镜像，同时遍历且依赖易变的 `lastModified` 会把单张截图重复成 2 张）；
+ * 仅当 `data.items` 未产出任何文件时再回退读取 `data.files`。
  * 当剪贴板包含图片文件且 `text/plain` 为空或仅为该图片文件名时，标记 `shouldPreventDefaultText = true` 防止误贴文件名。
  */
 export function extractImagesFromClipboard(data: DataTransfer | null): {
@@ -69,7 +83,7 @@ export function extractImagesFromClipboard(data: DataTransfer | null): {
 
   const pushUnique = (file: File | null) => {
     if (!file) return;
-    const key = `${file.name}:${file.size}:${file.type}:${file.lastModified}`;
+    const key = `${file.name}:${file.size}:${file.type}`;
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
     rawFiles.push(file);
@@ -82,7 +96,7 @@ export function extractImagesFromClipboard(data: DataTransfer | null): {
       }
     }
   }
-  if (data.files && data.files.length > 0) {
+  if (rawFiles.length === 0 && data.files && data.files.length > 0) {
     for (const file of Array.from(data.files)) {
       pushUnique(file);
     }

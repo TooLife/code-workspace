@@ -20,8 +20,10 @@ import {
   fetchReleasePlanPreviewData,
   fetchSchedulePreviewData,
 } from "./ChatCoreActionForms.tsx";
+import { ChatSystemControlBody, ChatSystemControlReceiptCard } from "./ChatSystemControlCard.tsx";
 import { ChatTaskPlanCard } from "./ChatTaskPlanCard.tsx";
 import { ChatUpdateActionForms, type EditableRepoEntry } from "./ChatUpdateActionForms.tsx";
+import { ChatUserConfigCard } from "./ChatUserConfigCard.tsx";
 import { ChatWorkflowActionForms } from "./ChatWorkflowActionForms.tsx";
 
 const STATUS_LABEL: Record<ChatActionCard["status"], string> = {
@@ -48,6 +50,10 @@ const WORKFLOW_INTENTS = new Set<ChatActionCard["intent"]>([
   "call_mcp_tool",
   "upsert_mcp_server",
   "system_upgrade",
+  "configure_user",
+  "create_handoff",
+  "send_team_reminder",
+  "start_deploy_watch",
 ]);
 
 export type CheckpointResumeRequest = {
@@ -56,21 +62,36 @@ export type CheckpointResumeRequest = {
   mode: "auto" | "manual";
 };
 
+export type LocalActionCardExecution = {
+  onExecute: (payload: Record<string, unknown>) => Promise<void> | void;
+  onCancel?: () => void;
+  onDismissStandalone?: () => void;
+  busy?: boolean;
+  error?: string;
+};
+
 export function ChatActionCardView({
   card,
   onResumeCheckpoint,
   hasInterruptedCheckpoint,
   resumeBusy,
   siblingPendingSameThread,
+  localExecution,
+  onQuickFollowUp,
 }: {
   card: ChatActionCard;
   onResumeCheckpoint?: (req: CheckpointResumeRequest) => void;
   hasInterruptedCheckpoint?: boolean;
   resumeBusy?: boolean;
   siblingPendingSameThread?: boolean;
+  localExecution?: LocalActionCardExecution;
+  onQuickFollowUp?: (action: { prompt?: string; skillId?: string }) => void;
 }) {
   if (card.intent === "task_plan") {
     return <ChatTaskPlanCard card={card} />;
+  }
+  if (card.intent === "system_control" && Boolean(card.preview?.quick_receipt)) {
+    return <ChatSystemControlReceiptCard card={card} />;
   }
   return (
     <SingleActionCardView
@@ -79,6 +100,8 @@ export function ChatActionCardView({
       hasInterruptedCheckpoint={hasInterruptedCheckpoint}
       resumeBusy={resumeBusy}
       siblingPendingSameThread={siblingPendingSameThread}
+      localExecution={localExecution}
+      onQuickFollowUp={onQuickFollowUp}
     />
   );
 }
@@ -89,12 +112,16 @@ function SingleActionCardView({
   hasInterruptedCheckpoint,
   resumeBusy,
   siblingPendingSameThread,
+  localExecution,
+  onQuickFollowUp,
 }: {
   card: ChatActionCard;
   onResumeCheckpoint?: (req: CheckpointResumeRequest) => void;
   hasInterruptedCheckpoint?: boolean;
   resumeBusy?: boolean;
   siblingPendingSameThread?: boolean;
+  localExecution?: LocalActionCardExecution;
+  onQuickFollowUp?: (action: { prompt?: string; skillId?: string }) => void;
 }) {
   const execute = useExecuteActionCard();
   const cancel = useCancelActionCard();
@@ -112,7 +139,9 @@ function SingleActionCardView({
   }, [card.id, card.updated_at, card.status]);
 
   const editable = card.status === "pending" || card.status === "failed";
-  const busy = execute.isPending || cancel.isPending || card.status === "executing";
+  const busy = localExecution
+    ? Boolean(localExecution.busy) || card.status === "executing"
+    : execute.isPending || cancel.isPending || card.status === "executing";
   const resultHref = typeof card.result?.href === "string" ? card.result.href : "";
   const resultLabel = typeof card.result?.label === "string" ? card.result.label : "查看详情";
   const checkpointThreadId =
@@ -222,6 +251,16 @@ function SingleActionCardView({
   const notifyNeedsStaleConfirm = isSendNotification && Boolean(preview.stale);
   const notifyNeedsRepeatConfirm = isSendNotification && Boolean(preview.already_sent);
   const isSystemUpgrade = card.intent === "system_upgrade";
+  const isConfigureUser = card.intent === "configure_user";
+  const configureUserMissingMember = isConfigureUser && !String(payload.member || "").trim();
+  const collabMissingFields =
+    (card.intent === "create_handoff" &&
+      (!String(payload.to_member || "").trim() || !String(payload.title || "").trim())) ||
+    (card.intent === "send_team_reminder" &&
+      (!Array.isArray(payload.target_members) ||
+        payload.target_members.length === 0 ||
+        !String(payload.content || "").trim())) ||
+    (card.intent === "start_deploy_watch" && !String(payload.repo_alias || "").trim());
   const upgradeNeedsRemoteSchemaAck =
     isSystemUpgrade && Boolean(preview.requires_remote_schema_ack);
   const upgradeActiveTasksTotal = isSystemUpgrade
@@ -237,6 +276,7 @@ function SingleActionCardView({
     isReleaseMerge ||
     card.intent === "archive_release" ||
     isDeleteRepoGroup ||
+    (card.intent === "system_control" && preview.risk_level === "high") ||
     (card.intent === "open_workspace_tool" &&
       payload.run_mode === "managed" &&
       payload.permission_mode === "auto");
@@ -244,6 +284,8 @@ function SingleActionCardView({
     busy ||
     previewLoading ||
     Boolean(previewError) ||
+    configureUserMissingMember ||
+    collabMissingFields ||
     (isDeleteWorkspace && wsRequiresConfirmation && !Boolean(payload.discard_changes)) ||
     (notifyNeedsStaleConfirm && !Boolean(payload.confirm_stale)) ||
     (notifyNeedsRepeatConfirm && !Boolean(payload.confirm_repeat)) ||
@@ -293,11 +335,24 @@ function SingleActionCardView({
     if (card.intent === "system_upgrade") {
       return retry ? "重试安装并重启" : "确认安装并重启";
     }
+    if (card.intent === "configure_user") {
+      return retry ? "重试保存并接入" : "保存并接入";
+    }
+    if (card.intent === "create_handoff") {
+      return retry ? "重试发送交付单" : "确认发送交付单";
+    }
+    if (card.intent === "send_team_reminder") {
+      return retry ? "重试发送群提醒" : "确认发送群 @提醒";
+    }
+    if (card.intent === "start_deploy_watch") {
+      return retry ? "重试启动追踪" : "确认启动追踪";
+    }
     return retry ? "重试执行" : "确认执行";
   })();
 
-  const mutationError =
-    execute.error instanceof Error
+  const mutationError = localExecution
+    ? localExecution.error || ""
+    : execute.error instanceof Error
       ? execute.error.message
       : cancel.error instanceof Error
         ? cancel.error.message
@@ -361,6 +416,33 @@ function SingleActionCardView({
             previewLoading={previewLoading}
             previewError={previewError}
             refreshReleasePlanPreview={refreshReleasePlanPreview}
+          />
+        ) : isConfigureUser ? (
+          <ChatUserConfigCard
+            status={card.status}
+            payload={payload}
+            preview={preview}
+            result={card.result || {}}
+            editable={editable}
+            busy={busy}
+            setPayload={setPayload}
+            onDismissStandalone={
+              localExecution?.onDismissStandalone ??
+              (Boolean(preview.is_onboarding)
+                ? () =>
+                    execute.mutate({
+                      cardId: card.id,
+                      payload: { ...payload, onboarding_dismissed: true },
+                    })
+                : undefined)
+            }
+            onQuickFollowUp={onQuickFollowUp}
+          />
+        ) : card.intent === "system_control" ? (
+          <ChatSystemControlBody
+            preview={preview}
+            result={card.result || {}}
+            status={card.status}
           />
         ) : isWorkflowIntent ? (
           <ChatWorkflowActionForms
@@ -469,6 +551,37 @@ function SingleActionCardView({
               : ""}
           </p>
         ) : null}
+        {card.status === "succeeded" && card.intent === "create_handoff" ? (
+          <p className="chat-card-meta">
+            已创建交付给{" "}
+            <strong>{String(card.result?.to_display_name || card.result?.to_member || "")}</strong>{" "}
+            的 Agent 交付单（
+            {card.result?.handoff_status === "waiting_deploy"
+              ? "等待关联部署成功后自动解锁"
+              : "已投递至对方协作收件箱"}
+            ）
+            {Array.isArray(card.result?.missing_im_handles) &&
+            card.result.missing_im_handles.length > 0
+              ? ` · 提示：${(card.result.missing_im_handles as string[]).join("、")} 尚未配置 IM 账号`
+              : ""}
+          </p>
+        ) : null}
+        {card.status === "succeeded" && card.intent === "send_team_reminder" ? (
+          <p className="chat-card-meta">
+            {String(card.result?.message || "已发送公共群提醒")}
+            {Array.isArray(card.result?.missing_im_handles) &&
+            card.result.missing_im_handles.length > 0
+              ? `（未配 IM 账号已降级文本：${(card.result.missing_im_handles as string[]).join("、")}）`
+              : ""}
+          </p>
+        ) : null}
+        {card.status === "succeeded" && card.intent === "start_deploy_watch" ? (
+          <p className="chat-card-meta">
+            已启动 <code>{String(card.result?.repo_alias || payload.repo_alias || "")}</code>（
+            <code>{String(card.result?.environment || payload.environment || "test")}</code>
+            ）构建部署追踪，终态后将自动群内提醒。
+          </p>
+        ) : null}
         {card.status === "pending" && autoResumeOnApprove ? (
           <p className="chat-card-meta">
             确认执行后将自动把结果回填至 Checkpointer 检查点并继续后续推理。
@@ -479,14 +592,26 @@ function SingleActionCardView({
       <footer className="chat-action-card-footer">
         {editable ? (
           <>
-            <button type="button" disabled={busy} onClick={() => cancel.mutate(card.id)}>
-              取消
-            </button>
+            {!localExecution || localExecution.onCancel ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  localExecution ? localExecution.onCancel?.() : cancel.mutate(card.id)
+                }
+              >
+                取消
+              </button>
+            ) : null}
             <button
               type="button"
               className={isDangerousAction ? "danger" : "primary"}
               disabled={confirmDisabled}
-              onClick={() =>
+              onClick={() => {
+                if (localExecution) {
+                  void localExecution.onExecute(payload);
+                  return;
+                }
                 execute.mutate(
                   { cardId: card.id, payload },
                   {
@@ -505,8 +630,8 @@ function SingleActionCardView({
                       }
                     },
                   },
-                )
-              }
+                );
+              }}
             >
               {confirmLabel}
             </button>

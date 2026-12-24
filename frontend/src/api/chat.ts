@@ -1,10 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { clearSessionRunning } from "../lib/chat-draft-store.ts";
+import { clearLastActiveSession, clearSessionRunning } from "../lib/chat-draft-store.ts";
+import {
+  dispatchClientUiEffects,
+  extractClientUiEffects,
+  type ClientUiEffect,
+} from "../lib/client-effects.ts";
 import { ApiClientError, apiFetch, readSseStream } from "./client.ts";
 import type { Page } from "./types.ts";
 
 export type ChatMention = {
-  type: "requirement" | "repository" | "workspace" | "release";
+  type: "requirement" | "repository" | "workspace" | "release" | "member";
   id: string;
   label: string;
 };
@@ -57,7 +62,12 @@ export type SingleActionIntent =
   | "manage_repository_group"
   | "call_mcp_tool"
   | "upsert_mcp_server"
-  | "system_upgrade";
+  | "system_upgrade"
+  | "configure_user"
+  | "create_handoff"
+  | "send_team_reminder"
+  | "start_deploy_watch"
+  | "system_control";
 
 export type TaskPlanItemStatus =
   "pending" | "waiting_confirm" | "running" | "succeeded" | "partial_failed" | "failed" | "skipped";
@@ -366,6 +376,7 @@ export function useDeleteChatSession() {
     },
     onSuccess: (_data, id) => {
       clearSessionRunning(id);
+      clearLastActiveSession(id);
       void client.invalidateQueries({ queryKey: ["chat-sessions"] });
       void client.invalidateQueries({ queryKey: ["agent-active-sessions"] });
       void client.removeQueries({ queryKey: ["chat-session", id] });
@@ -408,8 +419,39 @@ export function useExecuteActionCard() {
         }),
       }),
     onSuccess: (card) => {
-      void client.invalidateQueries({ queryKey: ["chat-session", card.session_id] });
+      const identityShifted =
+        (card.intent === "configure_user" || card.intent === "system_control") &&
+        Boolean(card.result?.member_changed || card.result?.origin_changed);
+      if (identityShifted) {
+        client.setQueryData<ChatSessionDetail | undefined>(
+          ["chat-session", card.session_id],
+          (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              messages: prev.messages.map((msg) => ({
+                ...msg,
+                action_cards: (msg.action_cards ?? []).map((existing) =>
+                  existing.id === card.id ? card : existing,
+                ),
+              })),
+            };
+          },
+        );
+      } else {
+        void client.invalidateQueries({ queryKey: ["chat-session", card.session_id] });
+      }
       void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.invalidateQueries({ queryKey: ["local-team"] });
+      void client.invalidateQueries({ queryKey: ["members"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+      void client.invalidateQueries({ queryKey: ["agent-skills"] });
+      void client.invalidateQueries({ queryKey: ["skill-catalog"] });
+      void client.invalidateQueries({ queryKey: ["agent-tools-catalog"] });
+      void client.invalidateQueries({ queryKey: ["mcp-servers"] });
+      void client.invalidateQueries({ queryKey: ["version-numbering"] });
+      void client.invalidateQueries({ queryKey: ["system-update-status"] });
+      void client.invalidateQueries({ queryKey: ["agent-memories"] });
       void client.invalidateQueries({ queryKey: ["requirements"] });
       void client.invalidateQueries({ queryKey: ["workspaces"] });
       void client.invalidateQueries({ queryKey: ["workspace-folders"] });
@@ -418,6 +460,10 @@ export function useExecuteActionCard() {
       void client.invalidateQueries({ queryKey: ["repository-groups"] });
       void client.invalidateQueries({ queryKey: ["reviews"] });
       void client.invalidateQueries({ queryKey: ["notifications"] });
+      void client.invalidateQueries({ queryKey: ["handoffs"] });
+      void client.invalidateQueries({ queryKey: ["handoff-summary"] });
+      void client.invalidateQueries({ queryKey: ["deploy-watches"] });
+      void client.invalidateQueries({ queryKey: ["pipeline-watch-config"] });
       void client.invalidateQueries({ queryKey: ["archive-requirements"] });
       void client.invalidateQueries({ queryKey: ["archive-workspaces"] });
       void client.invalidateQueries({ queryKey: ["local-mounts"] });
@@ -426,6 +472,10 @@ export function useExecuteActionCard() {
       void client.invalidateQueries({ queryKey: ["agent-xray-runs"] });
       void client.invalidateQueries({ queryKey: ["agent-xray-run"] });
       void client.invalidateQueries({ queryKey: ["agent-xray-checkpoints"] });
+      const clientEffects = extractClientUiEffects(card.result?.client_effects);
+      if (clientEffects.length > 0) {
+        dispatchClientUiEffects(clientEffects, { queryClient: client });
+      }
     },
   });
 }
@@ -466,6 +516,7 @@ export type TurnStreamSnapshot = {
   assistantContent: string;
   steps: ChatStep[];
   pendingProposals: TurnStreamProposal[];
+  uiEffects?: ClientUiEffect[];
   usage?: ChatTurnUsage | null;
   skillJob?: { jobId: string; skillId: string; longRunning: boolean } | null;
   error: string;
@@ -486,6 +537,7 @@ export type StreamTurnHandlers = {
     payload: Record<string, unknown>;
     preview: Record<string, unknown>;
   }) => void;
+  onUiEffect?: (effect: ClientUiEffect) => void;
   onUsage?: (usage: ChatTurnUsage) => void;
   onCompaction?: (info: {
     summary_md: string;
@@ -552,6 +604,8 @@ async function consumeAgentTurnSse(
           preview: Record<string, unknown>;
         },
       );
+    } else if (eventName === "ui_effect" && parsed.effect) {
+      handlers.onUiEffect?.(parsed.effect as ClientUiEffect);
     } else if (eventName === "usage" && parsed.usage) {
       handlers.onUsage?.(parsed.usage as ChatTurnUsage);
     } else if (eventName === "compaction") {

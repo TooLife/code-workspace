@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { FastifyInstance } from "fastify";
 import {
   isSensitiveConfigKey,
   recallLongTermMemories,
@@ -8,16 +9,22 @@ import {
   type FlightRecorder,
   type LongTermMemoryKind,
   type McpApprovalPolicy,
+  type UpdateManager,
 } from "./runtime/index.ts";
+import { clientBackendFetch } from "./api-client.ts";
 import { normalizeIncomingMcpServer } from "./mcp-routes.ts";
-import { stateDirectory, type ClientState } from "./state.ts";
+import type { PipelineWatcherManager } from "./pipeline-watcher.ts";
+import { isTeamModeEnabled, stateDirectory, type ClientState } from "./state.ts";
+import { createSystemControlTools } from "./agent-system-control.ts";
 import {
   deriveRepositoryAlias,
   deriveWorkspaceSlug,
   fetchAllApiPages,
   fetchRepositoryGroups,
+  fetchTeamMembers,
   findRepositoryGroup,
   findRequirement,
+  resolveOwnerSlug,
   resolveRequirementStrict,
   resolveWorkspaceStrict,
   validateRemoteUrl,
@@ -26,6 +33,7 @@ import {
   type RequirementDto,
   type WorkspaceDto,
 } from "./agent-tool-helpers.ts";
+import { createChatCollaborationTools } from "./agent-collaboration-tools.ts";
 import { createTaskPlanTool } from "./agent-task-plan-tool.ts";
 import { createChatUpdateTools } from "./agent-update-tools.ts";
 import { createChatWorkflowTools, type WorkflowToolsOptions } from "./agent-workflow-tools.ts";
@@ -44,15 +52,43 @@ export type ChatSystemPromptParts = {
   mentions: string;
 };
 
+export type TeamIdentityPromptContext = {
+  member: string;
+  displayName?: string;
+  aliases?: string[];
+  effectiveApiOrigin?: string;
+};
+
 export function buildChatAgentSystemPromptParts(options: {
   today: string;
   localRoot: string;
   mentionsContext: string;
   enabledSkillIds?: Iterable<string>;
+  teamEnabled?: boolean;
+  teamIdentity?: TeamIdentityPromptContext;
 }): ChatSystemPromptParts {
+  const teamEnabled =
+    typeof options.teamEnabled === "boolean"
+      ? options.teamEnabled
+      : Boolean(options.teamIdentity?.member?.trim());
+  const memberSlug = teamEnabled ? (options.teamIdentity?.member || "").trim() : "";
+  const memberDisplay = (options.teamIdentity?.displayName || "").trim() || memberSlug;
+  const memberAliases = (options.teamIdentity?.aliases ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const effectiveOrigin = (options.teamIdentity?.effectiveApiOrigin || "").trim();
+  const identityLine = teamEnabled
+    ? memberSlug
+      ? `当前本机成员：${memberDisplay}（slug: ${memberSlug}${
+          memberAliases.length ? `，别名：${memberAliases.join("、")}` : ""
+        }）${effectiveOrigin ? `；共享服务端：${effectiveOrigin}` : ""}。`
+      : "当前本机成员：尚未配置（已开启团队协作模式；可在「设置 → 团队与共享」或输入 /config-user 绑定本机成员身份）。"
+    : "";
+
   const systemBase = [
     "你是 Code Workspace 的 AI Agent 研发协作助手，负责通过自然语言理解用户意图并协同管理需求、Workspace、版本排期与代码仓库。",
     `当前日期：${options.today}。本机工作目录：${options.localRoot || "尚未配置（可在设置页选择）"}。`,
+    ...(identityLine ? [identityLine] : []),
   ].join("\n");
   const ruleLines = [
     "核心准则：",
@@ -64,10 +100,19 @@ export function buildChatAgentSystemPromptParts(options: {
     "     · 创建/更新/删除 Workspace 或打开工具 → propose_create_workspace / propose_update_workspace / propose_delete_workspace / propose_open_workspace_tool（代码仓库统一由 Workspace 挂载；支持先用 list_repository_groups 查看业务模块分组模板，并在 repository_group 中一键带出该模块主要仓库；创建本地 Workspace 自动包含本机目录创建与仓库 worktree/checkout 挂载；打开工具时可带入 write_handoff_brief=true 自动写入 .cwm-handoff.md 交接简报；删除有本机副本时默认仅移除本机副本）",
     "     · 需求排期 / 更新/归档版本 / 发送群通知 → propose_schedule_requirement / propose_update_release / propose_archive_release / propose_send_notification（均自动拉取实时预览与风险校验）",
     "     · 登记/更新仓库 / 管理业务模块分组 / 添加或更新本机 MCP Server → propose_create_repository / propose_update_repository / propose_manage_repository_group / propose_upsert_mcp_server",
+    "     · 全系统控制与本机设置 → 先按需用 get_system_state 读取现状；非破坏性即时开关（关闭/开启团队协作模式、切浅/深/系统毛玻璃主题、跳转站内页面、启停 Skill 或内置工具、检查更新、测试团队/MCP/AI/通知连通性）必须直接调用 execute_system_quick_action 使其立刻落盘并实时刷新前端页面；写库/改磁盘/删除/外发类系统管理操作（认领无主数据、交付单签收/打回/完成/立即交付/取消、部署追踪探测/停止、改本机设置/版本号顺延/群通知/流水线配置/更新策略、启停或删除 MCP、删长期记忆、恢复归档、挂载/同步/登记/合入分支、克隆仓库、新建版本、管理验收项、启动前置分析）统一调用 propose_system_control 生成确认卡片。严禁宣称「无法通过对话关闭团队协作或操作系统设置」。",
     '   - 多步复合写操作（用户一句内要求串联 2 个及以上写操作，如「创建需求并生成本地 Workspace」「创建需求并排期」「登记仓库再建需求与 Workspace」等）：必须一次性调用 propose_task_plan 编排为有序「任务执行计划」卡片，后续步骤通过 "$task:t1" 引用前置新建实体，由用户核对后一键顺序执行。',
     "4. 若用户的写操作指令缺少关键必填项（例如登记仓库缺少远程地址，或排期缺少目标日期），请简明列出缺少项向用户追问，不要编造占位地址或日期。",
     "5. 严禁在回复正文中承诺未编排到确认卡片/任务计划里的「确认后我会自动继续生成/挂载」等行为。凡用户明确要求的后续步骤，应直接纳入 propose_task_plan；本地 Workspace 创建已内置仓库挂载，不要宣称需要额外手工挂载。",
+    ...(teamEnabled
+      ? [
+          memberSlug
+            ? `6. 多成员协同准则：当用户说「我的 / 我负责的 / 我名下的」时，默认绑定当前本机成员 owner="${memberSlug}" 进行查询（search_requirements / list_workspaces / list_releases）；当用户通过 @成员 或点名同事姓名/别名提问时，先通过 list_team_members 确认对方 slug 并按 owner 精准查询；拟修改或删除他人名下的需求或 Workspace 前，必须在回复中明确提示原负责人姓名。`
+            : "6. 多成员协同准则：若用户查询特定同事的需求/版本，先通过 list_team_members 解析对方 slug 并按 owner 过滤查询；若用户希望绑定本机成员身份或接入局域网共享服务端，可建议运行 /config-user。",
+        ]
+      : []),
   ];
+  const baseRuleCount = teamEnabled ? 6 : 5;
   const enabledSkills = new Set(options.enabledSkillIds ?? []);
   const routingClauses: string[] = [];
   if (enabledSkills.has("requirement-draft")) {
@@ -95,6 +140,18 @@ export function buildChatAgentSystemPromptParts(options: {
   if (enabledSkills.has("repo-summary")) {
     otherRoutes.push("仓库画像调用 `repo-summary`");
   }
+  if (enabledSkills.has("team-sync")) {
+    otherRoutes.push("全队动态、站会汇总或跨人同仓碰撞排查调用 `team-sync`");
+  }
+  if (enabledSkills.has("config-user")) {
+    otherRoutes.push("配置本机成员身份、共享服务端或获取 `/mcp` 配置调用 `config-user`");
+  }
+  if (enabledSkills.has("handoff")) {
+    otherRoutes.push("跨成员结构化交付（如完成模块后直接交付给同事 Agent）调用 `handoff`");
+  }
+  if (enabledSkills.has("watch-deploy")) {
+    otherRoutes.push("合入 `test` / `staging` 后追踪 CI/CD 与 ArgoCD 部署状态调用 `watch-deploy`");
+  }
   if (otherRoutes.length > 0) {
     routingClauses.push(
       `${enabledSkills.has("requirement-draft") ? "其余工程场景精准路由：" : "工程场景精准路由："}${otherRoutes.join("；")}。`,
@@ -106,7 +163,7 @@ export function buildChatAgentSystemPromptParts(options: {
     );
   }
   if (routingClauses.length > 0) {
-    ruleLines.push(`6. Skill 路由与防重复建卡准则：${routingClauses.join("")}`);
+    ruleLines.push(`${baseRuleCount + 1}. Skill 路由与防重复建卡准则：${routingClauses.join("")}`);
   }
   const mentions = options.mentionsContext
     ? `本轮用户通过 @ 引用的上下文实体：\n${options.mentionsContext}`
@@ -114,7 +171,7 @@ export function buildChatAgentSystemPromptParts(options: {
   return {
     systemBase,
     rules: ruleLines.join("\n"),
-    ruleCount: routingClauses.length > 0 ? 6 : 5,
+    ruleCount: routingClauses.length > 0 ? baseRuleCount + 1 : baseRuleCount,
     mentions,
   };
 }
@@ -132,9 +189,12 @@ export function buildChatAgentSystemPrompt(options: {
 }
 
 export type ChatAgentToolsOptions = WorkflowToolsOptions & {
+  app?: FastifyInstance;
   home?: string;
   sessionId?: string;
   recorder?: FlightRecorder;
+  updateManager?: UpdateManager;
+  pipelineWatcher?: PipelineWatcherManager;
 };
 
 export function createChatAgentTools(
@@ -143,16 +203,41 @@ export function createChatAgentTools(
   workflowOptions?: ChatAgentToolsOptions,
 ): ChatAgentTool[] {
   const memoryHome = workflowOptions?.home || stateDirectory();
+  const teamEnabled = isTeamModeEnabled(loadState());
+  const teamMemberTools: ChatAgentTool[] = teamEnabled
+    ? [
+        {
+          name: "list_team_members",
+          label: "查询团队成员列表",
+          category: "Team",
+          description:
+            "列出共享服务端中的团队成员标识（slug）、显示名、常用别名以及各自当前活跃的需求和 Workspace 数量。当用户按花名或中文名查同事需求时优先调用以对齐成员标识。",
+          parameters: { type: "object", properties: {} },
+          execute: async () => {
+            const members = await fetchTeamMembers(apiOrigin);
+            return {
+              summary: `共查询到 ${members.length} 位团队成员`,
+              data: { total: members.length, items: members },
+            };
+          },
+        },
+      ]
+    : [];
   const baseTools: ChatAgentTool[] = [
+    ...teamMemberTools,
     {
       name: "search_requirements",
       label: "查询需求列表",
       category: "Requirements",
       description:
-        "查询系统中的需求列表与详情内容。支持按发布日期（release_date）、版本号（release_name / release_id）、关键词（keyword）或编号/ID 列表（ids）精确筛选，并可返回正文（content_md）、验收项与关联的 Workspace 及挂载仓库。",
+        "查询系统中的需求列表与详情内容。支持按负责人（owner，支持成员标识、显示名或别名）、发布日期（release_date）、版本号（release_name / release_id）、关键词（keyword）或编号/ID 列表（ids）精确筛选，并可返回正文（content_md）、验收项与关联的 Workspace 及挂载仓库。",
       parameters: {
         type: "object",
         properties: {
+          owner: {
+            type: "string",
+            description: "可选，按负责人筛选（支持成员标识、显示名或别名，例如 jason / 杰森）",
+          },
           keyword: { type: "string", description: "可选，按需求编号、标题或正文模糊过滤" },
           release_date: {
             type: "string",
@@ -182,6 +267,7 @@ export function createChatAgentTools(
         },
       },
       execute: async (args) => {
+        const rawOwner = String(args.owner || "").trim();
         const keyword = String(args.keyword || "")
           .trim()
           .toLowerCase();
@@ -196,17 +282,19 @@ export function createChatAgentTools(
         const idSet = new Set(rawIds);
         const includeArchived = Boolean(args.include_archived);
         const hasSpecificFilter = Boolean(
-          keyword || releaseDate || releaseName || releaseId || idSet.size > 0,
+          rawOwner || keyword || releaseDate || releaseName || releaseId || idSet.size > 0,
         );
         const includeContent =
           args.include_content === undefined ? hasSpecificFilter : Boolean(args.include_content);
 
+        const reqQueryParams = new URLSearchParams();
+        if (includeArchived || hasSpecificFilter) reqQueryParams.set("include_archived", "true");
+        if (rawOwner) reqQueryParams.set("owner", rawOwner);
+        const reqRoute =
+          "/api/requirements" + (reqQueryParams.toString() ? `?${reqQueryParams.toString()}` : "");
+
         const [requirements, releases, workspaces, repositories] = await Promise.all([
-          fetchAllApiPages<RequirementDto>(
-            apiOrigin,
-            "/api/requirements" +
-              (includeArchived || hasSpecificFilter ? "?include_archived=true" : ""),
-          ),
+          fetchAllApiPages<RequirementDto>(apiOrigin, reqRoute),
           fetchAllApiPages<ReleaseDto>(apiOrigin, "/api/releases?include_archived=true"),
           fetchAllApiPages<WorkspaceDto>(apiOrigin, "/api/workspaces?include_archived=true"),
           fetchAllApiPages<RepositoryDto>(apiOrigin, "/api/repositories"),
@@ -285,6 +373,7 @@ export function createChatAgentTools(
             id: req.id,
             key: req.key,
             title: req.title,
+            ...(req.owner ? { owner: req.owner } : {}),
             ...(req.cancelled_at ? { cancelled: true } : {}),
             ...(includeContent
               ? {
@@ -298,6 +387,7 @@ export function createChatAgentTools(
         });
 
         const filterLabel = [
+          rawOwner ? `负责人 ${rawOwner}` : "",
           releaseDate ? `发布日期 ${releaseDate}` : "",
           releaseName ? `版本 ${args.release_name}` : "",
           keyword ? `「${args.keyword}」` : "",
@@ -415,19 +505,27 @@ export function createChatAgentTools(
       name: "list_workspaces",
       label: "查询工作台 Workspace",
       category: "Workspaces",
-      description: "查询当前工作台的 Workspace 列表、关联需求与本机挂载状态。",
+      description: "查询当前工作台的 Workspace 列表、负责人、关联需求与本机挂载状态。",
       parameters: {
         type: "object",
         properties: {
+          owner: {
+            type: "string",
+            description: "可选，按负责人筛选（支持成员标识、显示名或别名）",
+          },
           keyword: { type: "string", description: "可选，按名称或描述过滤" },
         },
       },
       execute: async (args) => {
+        const rawOwner = String(args.owner || "").trim();
         const keyword = String(args.keyword || "")
           .trim()
           .toLowerCase();
         const state = loadState();
-        const workspaces = await fetchAllApiPages<WorkspaceDto>(apiOrigin, "/api/workspaces");
+        const wsRoute = rawOwner
+          ? `/api/workspaces?owner=${encodeURIComponent(rawOwner)}`
+          : "/api/workspaces";
+        const workspaces = await fetchAllApiPages<WorkspaceDto>(apiOrigin, wsRoute);
         const filtered = workspaces.filter((ws) => {
           if (ws.archived_at) return false;
           if (!keyword) return true;
@@ -436,6 +534,7 @@ export function createChatAgentTools(
         const items = filtered.slice(0, 30).map((ws) => ({
           id: ws.id,
           slug: ws.slug,
+          ...(ws.owner ? { owner: ws.owner } : {}),
           description: ws.description,
           kind: state.mounts[ws.id] ? "local" : "virtual",
           requirement_id: ws.requirement_id,
@@ -443,7 +542,9 @@ export function createChatAgentTools(
           local_mounted: Boolean(state.mounts[ws.id]),
         }));
         return {
-          summary: `共查询到 ${filtered.length} 个活跃 Workspace`,
+          summary: rawOwner
+            ? `按负责人 ${rawOwner} 查询到 ${filtered.length} 个活跃 Workspace`
+            : `共查询到 ${filtered.length} 个活跃 Workspace`,
           data: { total: filtered.length, items },
         };
       },
@@ -453,7 +554,7 @@ export function createChatAgentTools(
       label: "查询发布版本排期",
       category: "Releases",
       description:
-        "查询发布版本排期，支持按发布日期（release_date）或名称过滤，并直接返回版本内所有需求的编号、标题与取消状态。",
+        "查询发布版本排期，支持按发布日期（release_date）、名称或负责人（owner）过滤，并直接返回版本内所有需求的编号、标题、负责人与取消状态。",
       parameters: {
         type: "object",
         properties: {
@@ -465,22 +566,29 @@ export function createChatAgentTools(
             type: "string",
             description: "可选，按版本号名称或说明过滤（例如 V1.9.24）",
           },
+          owner: {
+            type: "string",
+            description: "可选，按需求负责人过滤版本内需求（支持成员标识、显示名或别名）",
+          },
           include_archived: { type: "boolean", description: "是否包含已归档版本，默认 false" },
         },
       },
       execute: async (args) => {
         const releaseDate = String(args.release_date || "").trim();
+        const rawOwner = String(args.owner || "").trim();
         const keyword = String(args.keyword || "")
           .trim()
           .toLowerCase();
         const includeArchived = Boolean(args.include_archived);
-        const [releases, requirements] = await Promise.all([
+        const [releases, requirements, members] = await Promise.all([
           fetchAllApiPages<ReleaseDto>(
             apiOrigin,
             "/api/releases" + (includeArchived ? "?include_archived=true" : ""),
           ),
           fetchAllApiPages<RequirementDto>(apiOrigin, "/api/requirements?include_archived=true"),
+          rawOwner ? fetchTeamMembers(apiOrigin) : Promise.resolve([]),
         ]);
+        const resolvedOwner = rawOwner ? resolveOwnerSlug(members, rawOwner) : "";
         const reqMap = new Map(requirements.map((item) => [item.id, item]));
         const filtered = releases.filter((rel) => {
           if (releaseDate && rel.release_date !== releaseDate) return false;
@@ -498,7 +606,10 @@ export function createChatAgentTools(
           const linked = (rel.requirement_ids ?? [])
             .map((rid) => reqMap.get(rid))
             .filter((item): item is RequirementDto => Boolean(item));
-          const active = linked.filter((item) => !item.cancelled_at);
+          const activeAll = linked.filter((item) => !item.cancelled_at);
+          const active = resolvedOwner
+            ? activeAll.filter((item) => (item.owner || "").toLowerCase() === resolvedOwner)
+            : activeAll;
           const cancelled = linked.filter((item) => Boolean(item.cancelled_at));
           return {
             id: rel.id,
@@ -507,12 +618,13 @@ export function createChatAgentTools(
             ...(rel.notes_md?.trim() ? { notes_md: rel.notes_md.trim() } : {}),
             published: Boolean(rel.published_at),
             archived: Boolean(rel.archived_at),
-            active_requirement_count: active.length,
+            active_requirement_count: activeAll.length,
             ...(cancelled.length ? { cancelled_requirement_count: cancelled.length } : {}),
             requirements: active.map((item) => ({
               id: item.id,
               key: item.key,
               title: item.title,
+              ...(item.owner ? { owner: item.owner } : {}),
             })),
           };
         });
@@ -539,6 +651,7 @@ export function createChatAgentTools(
               "可选，需求编号，例如 #35001；用户未提供正式编号时可留空，系统自动分配短临时号 D-001",
           },
           title: { type: "string", description: "需求标题" },
+          owner: { type: "string", description: "可选，需求负责人标识（留空默认归属当前成员）" },
           content_md: { type: "string", description: "可选，需求 Markdown 正文" },
           acceptance_items: {
             type: "array",
@@ -554,7 +667,7 @@ export function createChatAgentTools(
         if (!title) throw new Error("创建需求需要提供标题（title）");
         if (!key) {
           try {
-            const res = await fetch(`${apiOrigin}/api/requirements/next-draft-key`);
+            const res = await clientBackendFetch(apiOrigin, "/api/requirements/next-draft-key");
             if (res.ok) {
               const nextDraft = (await res.json()) as { key?: string };
               key = String(nextDraft.key || "").trim();
@@ -569,16 +682,19 @@ export function createChatAgentTools(
           ? args.acceptance_items.map((item) => String(item).trim()).filter(Boolean)
           : [];
 
+        const owner = String(args.owner || "").trim();
         const proposal: ChatActionProposal = {
           intent: "create_requirement",
           title: `创建需求 ${key}`,
           payload: {
             key,
             title,
+            ...(owner ? { owner } : {}),
             content_md: contentMd,
             acceptance_items: acceptanceItems,
           },
           preview: {
+            ...(owner ? { owner } : {}),
             acceptance_count: acceptanceItems.length,
           },
         };
@@ -955,9 +1071,16 @@ export function createChatAgentTools(
             kind: state.mounts[ws.id] ? "local" : "virtual",
             local_mounted: Boolean(state.mounts[ws.id]),
           }));
+        const teamEnabledForDelete = isTeamModeEnabled(state);
+        const currentMember = teamEnabledForDelete ? state.team?.member || "" : "";
+        const targetOwner = teamEnabledForDelete ? target.owner || "" : "";
+        const crossOwnerWarning =
+          teamEnabledForDelete && targetOwner && currentMember && targetOwner !== currentMember
+            ? `注意：该需求当前负责人为 ${targetOwner}`
+            : "";
         const proposal: ChatActionProposal = {
           intent: "delete_requirement",
-          title: `${mode === "permanent" ? "彻底删除需求" : "取消需求"} ${target.key}`,
+          title: `${mode === "permanent" ? "彻底删除需求" : "取消需求"} ${target.key}${crossOwnerWarning ? `（负责人：${targetOwner}）` : ""}`,
           payload: {
             requirement_id: target.id,
             requirement_key: target.key,
@@ -967,6 +1090,8 @@ export function createChatAgentTools(
           preview: {
             requirement_key: target.key,
             requirement_title: target.title,
+            ...(targetOwner ? { owner: targetOwner } : {}),
+            ...(crossOwnerWarning ? { owner_warning: crossOwnerWarning } : {}),
             already_cancelled: alreadyCancelled,
             linked_releases: linkedReleases.map((rel) => ({
               id: rel.id,
@@ -1042,9 +1167,20 @@ export function createChatAgentTools(
             ? `删除 Workspace 及本机副本：${target.slug}`
             : `移除 Workspace 本机副本：${target.slug}`
           : `删除 Workspace：${target.slug}`;
+        const teamEnabledForDelete = isTeamModeEnabled(state);
+        const currentMember = teamEnabledForDelete ? state.team?.member || "" : "";
+        const targetOwner = teamEnabledForDelete ? target.owner || "" : "";
+        const crossOwnerWarning =
+          teamEnabledForDelete &&
+          targetOwner &&
+          currentMember &&
+          targetOwner !== currentMember &&
+          deleteDefinition
+            ? `注意：该 Workspace 当前负责人为 ${targetOwner}`
+            : "";
         const proposal: ChatActionProposal = {
           intent: "delete_workspace",
-          title,
+          title: `${title}${crossOwnerWarning ? `（负责人：${targetOwner}）` : ""}`,
           payload: {
             workspace_id: target.id,
             slug: target.slug,
@@ -1054,6 +1190,7 @@ export function createChatAgentTools(
           },
           preview: {
             slug: target.slug,
+            ...(targetOwner ? { owner: targetOwner } : {}),
             description: target.description,
             kind: mountedHere ? "local" : "virtual",
             mounted_here: mountedHere,
@@ -1062,7 +1199,7 @@ export function createChatAgentTools(
             requirement_title: linkedReq?.title || "",
             repository_aliases: repositoryAliases,
             requires_confirmation: false,
-            warnings: [],
+            warnings: crossOwnerWarning ? [crossOwnerWarning] : [],
           },
         };
         return {
@@ -1097,7 +1234,10 @@ export function createChatAgentTools(
         if (typeof args.session_id === "string" && args.session_id.trim()) {
           params.set("session_id", args.session_id.trim());
         }
-        const res = await fetch(`${apiOrigin}/api/chats/messages/search?${params.toString()}`);
+        const res = await clientBackendFetch(
+          apiOrigin,
+          `/api/chats/messages/search?${params.toString()}`,
+        );
         if (!res.ok) {
           throw new Error(`跨会话历史检索失败（HTTP ${res.status}）`);
         }
@@ -1406,6 +1546,15 @@ export function createChatAgentTools(
     },
     ...createChatUpdateTools(apiOrigin, loadState),
     ...createChatWorkflowTools(apiOrigin, loadState, workflowOptions),
+    ...createSystemControlTools({
+      app: workflowOptions?.app,
+      apiOrigin,
+      home: memoryHome,
+      loadState,
+      updateManager: workflowOptions?.updateManager,
+      pipelineWatcher: workflowOptions?.pipelineWatcher,
+    }),
+    ...(teamEnabled ? createChatCollaborationTools(apiOrigin, loadState) : []),
   ];
 
   return [...baseTools, createTaskPlanTool(apiOrigin, loadState, baseTools)];

@@ -18,15 +18,18 @@ import {
   useSelectDirectory,
   useSkillCatalog,
   useSystemUpdateStatus,
+  useTeamMode,
   useTestAiModel,
 } from "../../api/local.ts";
 import type {
   NotificationChannel,
+  NotificationPurpose,
   VersionNumbering,
   VersionNumberingItemPreview,
   VersionNumberingPreview,
 } from "../../api/types.ts";
 import {
+  Activity,
   ArrowRight,
   ArrowUpCircle,
   Bell,
@@ -34,32 +37,43 @@ import {
   Database,
   FolderGit2,
   Lock,
+  Monitor,
+  Moon,
+  Palette,
   Plug,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Sun,
   Tag,
   Terminal,
+  Users,
   Wrench,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AppShell } from "../../components/AppShell.tsx";
 import { ErrorState, SoftPath, ToastMessage } from "../../components/Ui.tsx";
+import { type ThemePreference, useThemePreference } from "../../lib/theme-store.ts";
 import { AgentToolsPanel } from "./AgentToolsPanel.tsx";
 import { AiRoutingPanel } from "./AiRoutingPanel.tsx";
 import { CustomSkillsPanel } from "./CustomSkillsPanel.tsx";
 import { McpSettingsPanel } from "./McpSettingsPanel.tsx";
+import { PipelineWatchSettingsPanel } from "./PipelineWatchSettingsPanel.tsx";
 import { SystemUpdatePanel } from "./SystemUpdatePanel.tsx";
+import { TeamSettingsPanel } from "./TeamSettingsPanel.tsx";
 
 type SettingsSectionId =
   | "ai"
   | "mcp"
   | "agent-tools"
   | "skills"
+  | "appearance"
   | "local"
   | "tools"
+  | "team"
+  | "pipelines"
   | "version-numbering"
   | "notifications"
   | "data"
@@ -70,13 +84,46 @@ const SECTION_HASH_MAP: Record<string, SettingsSectionId> = {
   "#settings-mcp": "mcp",
   "#settings-agent-tools": "agent-tools",
   "#settings-skills": "skills",
+  "#settings-appearance": "appearance",
   "#settings-local": "local",
   "#settings-tools": "tools",
+  "#settings-team": "team",
+  "#settings-pipelines": "pipelines",
   "#settings-version-numbering": "version-numbering",
   "#settings-notifications": "notifications",
   "#settings-data": "data",
   "#settings-system-update": "system-update",
 };
+
+const APPEARANCE_OPTIONS: Array<{
+  id: ThemePreference;
+  label: string;
+  desc: string;
+  swatchClass: string;
+  icon: typeof Sun;
+}> = [
+  {
+    id: "light",
+    label: "浅色苹果毛玻璃",
+    desc: "明亮柔光三光晕画布 + 通透高光毛玻璃卡片",
+    swatchClass: "is-light",
+    icon: Sun,
+  },
+  {
+    id: "dark",
+    label: "深色苹果毛玻璃",
+    desc: "深邃午夜蓝紫环境光 + 暗夜磨砂玻璃高对比度",
+    swatchClass: "is-dark",
+    icon: Moon,
+  },
+  {
+    id: "system",
+    label: "跟随系统",
+    desc: "随 macOS / Windows 系统浅深色外观自动切换",
+    swatchClass: "is-system",
+    icon: Monitor,
+  },
+];
 
 function resolveSectionFromHash(hash: string): SettingsSectionId {
   return SECTION_HASH_MAP[hash] ?? "ai";
@@ -342,7 +389,7 @@ function NotificationFeatureCard({
   channels,
   loaded,
 }: {
-  purpose: "review" | "plan";
+  purpose: NotificationPurpose;
   title: string;
   channels: NotificationChannel[];
   loaded: boolean;
@@ -518,6 +565,14 @@ export function SettingsPage() {
   const toolsCatalogQuery = useAgentToolsCatalog();
   const skillsCatalogQuery = useSkillCatalog();
   const systemUpdate = useSystemUpdateStatus();
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
+
+  useEffect(() => {
+    if (!teamMode.isLoading && !teamEnabled && activeSection === "pipelines") {
+      setActiveSection("team");
+    }
+  }, [teamMode.isLoading, teamEnabled, activeSection]);
 
   const [tools, setTools] = useState<Record<string, string>>({});
   const [detectingTools, setDetectingTools] = useState(false);
@@ -614,6 +669,7 @@ export function SettingsPage() {
     );
   }
 
+  const theme = useThemePreference();
   const navGroups: Array<{
     group: string;
     items: Array<{
@@ -657,6 +713,17 @@ export function SettingsPage() {
     {
       group: "本机环境",
       items: [
+        {
+          id: "appearance",
+          label: "外观与毛玻璃",
+          icon: Palette,
+          badge:
+            theme.preference === "system"
+              ? "跟随系统"
+              : theme.resolved === "dark"
+                ? "深色"
+                : "浅色",
+        },
         { id: "local", label: "本地路径", icon: FolderGit2, dirty: localPathDirty },
         { id: "tools", label: "工具命令", icon: Terminal, dirty: toolsDirty },
       ],
@@ -664,6 +731,13 @@ export function SettingsPage() {
     {
       group: "协作与系统",
       items: [
+        {
+          id: "team",
+          label: "团队与共享",
+          icon: Users,
+          badge: teamEnabled ? teamMode.currentMember || "已开启" : "未开启",
+        },
+        ...(teamEnabled ? [{ id: "pipelines" as const, label: "流水线联动", icon: Activity }] : []),
         { id: "version-numbering", label: "版本编号", icon: Tag },
         { id: "notifications", label: "通知配置", icon: Bell },
         { id: "data", label: "数据落点", icon: Database },
@@ -962,6 +1036,65 @@ export function SettingsPage() {
                   </article>
                 ) : null}
 
+                {activeSection === "appearance" ? (
+                  <article id="settings-appearance" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Palette size={15} />
+                        </span>
+                        <div>
+                          <h2>外观与毛玻璃</h2>
+                          <p>
+                            在本机客户端实时切换浅色或深色 Apple Liquid Glass
+                            外观，与左下角叠牌中的快捷切换按钮保持双向同步。
+                          </p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <div
+                        className="settings-appearance-grid"
+                        role="radiogroup"
+                        aria-label="客户端外观主题"
+                      >
+                        {APPEARANCE_OPTIONS.map((option) => {
+                          const OptionIcon = option.icon;
+                          const active = theme.preference === option.id;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className={"settings-appearance-card" + (active ? " is-active" : "")}
+                              onClick={() => theme.setPreference(option.id)}
+                            >
+                              <div
+                                className={"settings-appearance-swatch " + option.swatchClass}
+                                aria-hidden="true"
+                              >
+                                <span className="settings-swatch-orb" />
+                                <span className="settings-swatch-pill" />
+                              </div>
+                              <div className="settings-appearance-copy">
+                                <div className="settings-appearance-head">
+                                  <span>
+                                    <OptionIcon size={14} />
+                                    {option.label}
+                                  </span>
+                                  {active ? <small>当前</small> : null}
+                                </div>
+                                <small>{option.desc}</small>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </article>
+                ) : null}
+
                 {activeSection === "local" ? (
                   <article id="settings-local" className="settings-panel-surface">
                     <header className="settings-panel-head">
@@ -1237,7 +1370,59 @@ export function SettingsPage() {
                           channels={channels}
                           loaded={notifications.isSuccess}
                         />
+                        {teamEnabled ? (
+                          <NotificationFeatureCard
+                            purpose="team"
+                            title="团队协作与部署提醒"
+                            channels={channels}
+                            loaded={notifications.isSuccess}
+                          />
+                        ) : null}
                       </div>
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "pipelines" && teamEnabled ? (
+                  <article id="settings-pipelines" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Activity size={15} />
+                        </span>
+                        <div>
+                          <h2>流水线联动（CI/CD · ArgoCD · Webhook）</h2>
+                          <p>
+                            绑定本机已挂载的公司 CI/CD 与 ArgoCD MCP 工具，或复制服务端标准 Webhook
+                            入口，实现合入 test 后的构建部署自动追踪与交付解锁。
+                          </p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <PipelineWatchSettingsPanel />
+                    </div>
+                  </article>
+                ) : null}
+
+                {activeSection === "team" ? (
+                  <article id="settings-team" className="settings-panel-surface">
+                    <header className="settings-panel-head">
+                      <div className="settings-panel-title-wrap">
+                        <span className="settings-panel-icon">
+                          <Users size={15} />
+                        </span>
+                        <div>
+                          <h2>团队与共享</h2>
+                          <p>
+                            连接局域网共享服务端、设置本机成员身份并一键获取外部 AI 工具的只读 /mcp
+                            接入配置。
+                          </p>
+                        </div>
+                      </div>
+                    </header>
+                    <div className="settings-panel-body">
+                      <TeamSettingsPanel />
                     </div>
                   </article>
                 ) : null}

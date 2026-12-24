@@ -10,12 +10,20 @@ class LinkedRequirementResponse(BaseModel):
     id: uuid.UUID
     key: str
     title: str
+    owner: str = ""
 
 
 class RepositoryGroupBrief(BaseModel):
     id: uuid.UUID
     name: str
     is_primary: bool = True
+
+
+class RepositoryPipelineConfig(BaseModel):
+    ci_project_key: str = Field(default="", max_length=160)
+    argocd_app_test: str = Field(default="", max_length=160)
+    argocd_app_staging: str = Field(default="", max_length=160)
+    wiki_url: str = Field(default="", max_length=500)
 
 
 class RepositoryResponse(BaseModel):
@@ -30,6 +38,7 @@ class RepositoryResponse(BaseModel):
     ai_summary_head: str = ""
     ai_summary_error: str = ""
     ai_summary_updated_at: datetime | None = None
+    pipeline_config: RepositoryPipelineConfig = Field(default_factory=RepositoryPipelineConfig)
     groups: list[RepositoryGroupBrief] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -98,6 +107,7 @@ class CreateRepositoryRequest(BaseModel):
     commit_compare_branch: str = Field(default="production", min_length=1, max_length=200)
     review_enabled: bool = True
     ai_summary_enabled: bool = False
+    pipeline_config: RepositoryPipelineConfig | None = None
 
 
 class UpdateRepositoryRequest(BaseModel):
@@ -115,3 +125,4 @@ class UpdateRepositoryRequest(BaseModel):
     ai_summary_json: str | None = Field(default=None, max_length=200_000)
     ai_summary_head: str | None = Field(default=None, max_length=64)
     ai_summary_error: str | None = Field(default=None, max_length=500)
+    pipeline_config: RepositoryPipelineConfig | None = None

@@ -81,6 +81,7 @@ export function createChatUpdateTools(
             description: "可选，仅临时编号（D-xxx / DRAFT-xxx）允许补录正式数字编号，如 #35008",
           },
           title: { type: "string", description: "可选，新的需求标题（1~200 字）" },
+          owner: { type: "string", description: "可选，转派新的负责人标识（如 jason）" },
           content_md: { type: "string", description: "可选，新的需求 Markdown 正文" },
           add_acceptance_items: {
             type: "array",
@@ -136,6 +137,9 @@ export function createChatUpdateTools(
           nextTitle = candidate;
         }
 
+        const currentOwner = target.owner || "";
+        const nextOwner =
+          args.owner !== undefined ? String(args.owner).trim().toLowerCase() : currentOwner;
         const currentContent = target.content_md || "";
         const nextContent =
           args.content_md !== undefined ? String(args.content_md) : currentContent;
@@ -159,6 +163,14 @@ export function createChatUpdateTools(
             after: nextTitle,
           });
         }
+        if (nextOwner !== currentOwner) {
+          changes.push({
+            field: "owner",
+            label: "负责人",
+            before: currentOwner || "未指派",
+            after: nextOwner || "未指派",
+          });
+        }
         if (nextContent !== currentContent) {
           changes.push({
             field: "content_md",
@@ -179,19 +191,26 @@ export function createChatUpdateTools(
           throw new Error(`需求 ${target.key} 未检测到任何变更，无需生成更新确认卡片`);
         }
 
+        const currentMember = loadState().team?.member || "";
+        const crossOwnerNotice =
+          currentOwner && currentMember && currentOwner !== currentMember
+            ? `（当前负责人：${currentOwner}）`
+            : "";
         const proposal: ChatActionProposal = {
           intent: "update_requirement",
-          title: `更新需求 ${target.key}`,
+          title: `更新需求 ${target.key}${crossOwnerNotice}`,
           payload: {
             requirement_id: target.id,
             original_key: target.key,
             key: nextKey,
             title: nextTitle,
+            ...(args.owner !== undefined ? { owner: nextOwner } : {}),
             content_md: nextContent,
             add_acceptance_items: addAcceptanceItems,
           },
           preview: {
             requirement_key: target.key,
+            ...(currentOwner ? { owner: currentOwner } : {}),
             key_editable: keyEditable,
             existing_acceptance_count: (target.acceptance_items ?? []).length,
             changes,
@@ -218,6 +237,7 @@ export function createChatUpdateTools(
             description: "必填，目标 Workspace 名称（slug）或 ID",
           },
           slug: { type: "string", description: "可选，新的 Workspace 名称" },
+          owner: { type: "string", description: "可选，转派新的负责人标识（如 jason）" },
           description: { type: "string", description: "可选，新的 Workspace 说明" },
           requirement_key_or_id: {
             type: "string",
@@ -510,6 +530,17 @@ export function createChatUpdateTools(
             after: formatRepoMappingList(nextRepos),
           });
         }
+        const currentWsOwner = target.owner || "";
+        const nextWsOwner =
+          args.owner !== undefined ? String(args.owner).trim().toLowerCase() : currentWsOwner;
+        if (nextWsOwner !== currentWsOwner) {
+          changes.push({
+            field: "owner",
+            label: "负责人",
+            before: currentWsOwner || "未指派",
+            after: nextWsOwner || "未指派",
+          });
+        }
         if (changes.length === 0) {
           throw new Error(`Workspace「${target.slug}」未检测到任何变更，无需生成更新确认卡片`);
         }
@@ -518,14 +549,20 @@ export function createChatUpdateTools(
         const removedRepoAliases = currentRepos
           .filter((item) => !nextRepoIds.has(item.repository_id))
           .map((item) => item.alias);
+        const currentMember = state.team?.member || "";
+        const crossOwnerNotice =
+          currentWsOwner && currentMember && currentWsOwner !== currentMember
+            ? `（当前负责人：${currentWsOwner}）`
+            : "";
 
         const proposal: ChatActionProposal = {
           intent: "update_workspace",
-          title: `更新 Workspace：${target.slug}`,
+          title: `更新 Workspace：${target.slug}${crossOwnerNotice}`,
           payload: {
             workspace_id: target.id,
             original_slug: target.slug,
             slug: nextSlug,
+            ...(args.owner !== undefined ? { owner: nextWsOwner } : {}),
             description: nextDescription,
             requirement_id: nextReq?.id || null,
             repositories: nextRepos,
@@ -533,6 +570,7 @@ export function createChatUpdateTools(
           },
           preview: {
             slug: target.slug,
+            ...(currentWsOwner ? { owner: currentWsOwner } : {}),
             mounted_here: mountedHere,
             local_path: mount?.directory || "",
             requirement_key: nextReq?.key || "",

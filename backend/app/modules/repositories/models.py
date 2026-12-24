@@ -25,6 +25,7 @@ class RepositoryModel(TimestampMixin, Base):
     ai_summary_updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    pipeline_config_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
 
 
 class RepositoryGroupModel(TimestampMixin, Base):

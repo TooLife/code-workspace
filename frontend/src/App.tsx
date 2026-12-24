@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ChatPage } from "./pages/chat/ChatPage.tsx";
+import { InboxPage } from "./pages/inbox/InboxPage.tsx";
 import { RepositoriesPage, RepositoryDetailPage } from "./pages/repositories/RepositoriesPage.tsx";
 import { SettingsPage } from "./pages/settings/SettingsPage.tsx";
 import { ArchiveCenterPage } from "./pages/versions/ArchiveCenterPage.tsx";
@@ -25,6 +26,7 @@ export function App() {
           <Route path="/" element={<Navigate to="/chat" replace />} />
           <Route path="/chat" element={<ChatPage />} />
           <Route path="/chat/:id" element={<ChatPage />} />
+          <Route path="/inbox" element={<InboxPage />} />
           <Route path="/workspaces" element={<WorkbenchPage />} />
           <Route path="/workspaces/:id" element={<WorkspaceDetailPage />} />
           <Route path="/requirements/:id" element={<RequirementDetailPage />} />

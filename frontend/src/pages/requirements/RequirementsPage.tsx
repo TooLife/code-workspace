@@ -3,6 +3,7 @@ import {
   useCancelRequirement,
   useCreateRequirement,
   useCreateWorkspace,
+  useMembers,
   useReleases,
   useRepositories,
   useRequirements,
@@ -20,6 +21,7 @@ import {
   useMaterializeLog,
   useMaterializeWorkspace,
   useOpenAgentSession,
+  useTeamMode,
   useTriggerRequirementPredevAnalysis,
 } from "../../api/local.ts";
 import {
@@ -30,6 +32,7 @@ import {
   FileText,
   FolderGit2,
   GitBranch,
+  GripVertical,
   Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -37,6 +40,7 @@ import ReactMarkdown from "react-markdown";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import remarkGfm from "remark-gfm";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
+import { endEntityDrag, startEntityDrag } from "../../lib/entity-dnd.ts";
 import { isTemporaryRequirementKey } from "../../lib/requirement-key.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { releaseDisplayName } from "../versions/release-calendar.ts";
@@ -46,6 +50,14 @@ import { RequirementPredevPanel } from "./RequirementPredevPanel.tsx";
 import { ScheduleListDialog } from "./ScheduleListDialog.tsx";
 import { VirtualWorkspaceDialog } from "./VirtualWorkspaceDialog.tsx";
 import { AppShell } from "../../components/AppShell.tsx";
+import {
+  buildMemberDisplayMap,
+  matchesOwnerFilter,
+  OwnerBadge,
+  OwnerFilterBar,
+  ownerSearchText,
+  useOwnerFilter,
+} from "../../components/OwnerFilter.tsx";
 import {
   ArchivedNotice,
   Empty,
@@ -66,6 +78,9 @@ export function RequirementsPage() {
   const releases = useReleases(100);
   const workspaces = useWorkspaces(100);
   const repositories = useRepositories(100);
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
+  const members = useMembers(teamEnabled);
   const mounts = useLocalMounts();
   const navigate = useNavigate();
   const create = useCreateRequirement();
@@ -78,6 +93,12 @@ export function RequirementsPage() {
   const [submittingCreate, setSubmittingCreate] = useState(false);
   const [createError, setCreateError] = useState("");
   const keyword = search.trim().toLowerCase();
+  const currentMember = teamMode.currentMember;
+  const [ownerFilter, setOwnerFilter] = useOwnerFilter(currentMember);
+  const memberMap = useMemo(
+    () => buildMemberDisplayMap(members.data?.items),
+    [members.data?.items],
+  );
   const repoAliases = useMemo(
     () => new Map((repositories.data?.items ?? []).map((repo) => [repo.id, repo.alias])),
     [repositories.data],
@@ -113,21 +134,25 @@ export function RequirementsPage() {
       ),
     [requirements.data, archivedRequirements],
   );
+  const ownerScopedItems = useMemo(
+    () => openItems.filter((item) => matchesOwnerFilter(item.owner, ownerFilter, currentMember)),
+    [openItems, ownerFilter, currentMember],
+  );
   const filterCounts = useMemo(() => {
     let unscheduled = 0;
     let scheduled = 0;
     let unlinked = 0;
     let draft = 0;
-    for (const item of openItems) {
+    for (const item of ownerScopedItems) {
       if (releaseByReqId.has(item.id)) scheduled += 1;
       else unscheduled += 1;
       if (!(workspacesByReqId.get(item.id)?.length ?? 0)) unlinked += 1;
       if (isTemporaryRequirementKey(item.key)) draft += 1;
     }
-    return { all: openItems.length, unscheduled, scheduled, unlinked, draft };
-  }, [openItems, releaseByReqId, workspacesByReqId]);
+    return { all: ownerScopedItems.length, unscheduled, scheduled, unlinked, draft };
+  }, [ownerScopedItems, releaseByReqId, workspacesByReqId]);
 
-  const items = openItems.filter((item) => {
+  const items = ownerScopedItems.filter((item) => {
     const release = releaseByReqId.get(item.id);
     const related = workspacesByReqId.get(item.id) ?? [];
     if (filter === "unscheduled" && release) return false;
@@ -135,13 +160,14 @@ export function RequirementsPage() {
     if (filter === "unlinked" && related.length > 0) return false;
     if (filter === "draft" && !isTemporaryRequirementKey(item.key)) return false;
     if (!keyword) return true;
+    const ownerText = ownerSearchText(item.owner, memberMap);
     const names = related.map((ws) => `${ws.slug} ${ws.description || ""}`).join(" ");
     const repoNames = related
       .flatMap((ws) => (ws.repositories ?? []).map((entry) => repoAliases.get(entry.repository_id)))
       .filter(Boolean)
       .join(" ");
     const versionText = release ? `${release.name} ${release.release_date || ""}` : "";
-    return `${item.key} ${item.title} ${names} ${repoNames} ${versionText}`
+    return `${item.key} ${item.title} ${ownerText} ${names} ${repoNames} ${versionText}`
       .toLowerCase()
       .includes(keyword);
   });
@@ -152,7 +178,7 @@ export function RequirementsPage() {
         <header className="agent-page-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">需求</h1>
-            <span className="agent-count-pill">{openItems.length}</span>
+            <span className="agent-count-pill">{ownerScopedItems.length}</span>
           </div>
           <div className="agent-page-actions">
             <Search
@@ -191,6 +217,14 @@ export function RequirementsPage() {
                 </button>
               ))}
             </div>
+            <OwnerFilterBar
+              value={ownerFilter}
+              onChange={setOwnerFilter}
+              members={members.data?.items}
+              currentMember={currentMember}
+              ownersInList={openItems.map((row) => row.owner)}
+              ariaLabel="按负责人筛选需求"
+            />
           </div>
         ) : null}
         {requirements.isLoading ? (
@@ -234,9 +268,32 @@ export function RequirementsPage() {
                 Boolean(entry.checked_at),
               ).length;
               return (
-                <div className="rq-table-row" key={item.id}>
+                <div
+                  className="rq-table-row is-draggable-entity"
+                  key={item.id}
+                  draggable
+                  onDragStart={(event) =>
+                    startEntityDrag(event, {
+                      type: "requirement",
+                      id: item.id,
+                      label: `${item.key} ${item.title}`,
+                    })
+                  }
+                  onDragEnd={endEntityDrag}
+                >
                   <div className="rq-col-main">
-                    <Link className="vd-req-key rq-key-link" to={"/requirements/" + item.id}>
+                    <span
+                      className="entity-drag-grip"
+                      aria-hidden="true"
+                      title="拖动到底部对话框快速引用"
+                    >
+                      <GripVertical size={13} />
+                    </span>
+                    <Link
+                      className="vd-req-key rq-key-link"
+                      to={"/requirements/" + item.id}
+                      draggable={false}
+                    >
                       {item.key}
                     </Link>
                     <div className="rq-title-block">
@@ -247,6 +304,13 @@ export function RequirementsPage() {
                       >
                         <strong>{item.title}</strong>
                       </Link>
+                      {teamEnabled && ownerFilter !== "mine" ? (
+                        <OwnerBadge
+                          owner={item.owner}
+                          memberMap={memberMap}
+                          currentMember={currentMember}
+                        />
+                      ) : null}
                       {acceptanceTotal > 0 ? (
                         <span
                           className="rq-accept-chip"
@@ -344,11 +408,17 @@ export function RequirementsPage() {
           </div>
         ) : (
           <Empty
-            title={keyword || filter !== "all" ? "没有匹配的需求" : "还没有需求"}
+            title={
+              keyword || filter !== "all" || (ownerFilter !== "all" && openItems.length > 0)
+                ? "没有匹配的需求"
+                : "还没有需求"
+            }
             detail={
-              keyword || filter !== "all"
-                ? "试试切换筛选条件，或按编号、标题、Workspace、排期或仓库名搜索。"
-                : "点击「新建需求」录入标题与验收项，再关联 Workspace 挂载代码仓库。"
+              ownerFilter !== "all" && openItems.length > 0 && !keyword && filter === "all"
+                ? "当前负责人视角下暂无需求，可切换为「全部」查看团队成员的需求。"
+                : keyword || filter !== "all"
+                  ? "试试切换筛选条件，或按编号、标题、Workspace、排期或仓库名搜索。"
+                  : "点击「新建需求」录入标题与验收项，再关联 Workspace 挂载代码仓库。"
             }
           />
         )}
@@ -370,6 +440,7 @@ export function RequirementsPage() {
                 const created = await create.mutateAsync({
                   ...(body.key ? { key: body.key } : {}),
                   title: body.title,
+                  ...(body.owner ? { owner: body.owner } : {}),
                   content_md: body.content,
                 });
                 for (const content of body.acceptance) {
@@ -515,6 +586,14 @@ export function RequirementDetailPage() {
     null,
   );
   const materialize = useMaterializeWorkspace();
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
+  const members = useMembers(teamEnabled);
+  const currentMember = teamMode.currentMember;
+  const memberMap = useMemo(
+    () => buildMemberDisplayMap(members.data?.items),
+    [members.data?.items],
+  );
   const creating = useMaterializeLog(creatingWorkspace?.id || "", Boolean(creatingWorkspace));
   useEffect(() => {
     if (creating.data?.state === "succeeded") setCreatingWorkspace(null);
@@ -592,6 +671,11 @@ export function RequirementDetailPage() {
                 <div className="rd-eyebrow-row">
                   <span className="vd-version-pill">{item.key}</span>
                   <span className={"vd-status-pill is-" + statusTone}>{statusLabel}</span>
+                  <OwnerBadge
+                    owner={item.owner}
+                    memberMap={memberMap}
+                    currentMember={currentMember}
+                  />
                   {isTemporaryRequirementKey(item.key) && !item.cancelled_at && !readOnly ? (
                     <AssignNumberButton requirementId={item.id} />
                   ) : null}
@@ -639,7 +723,14 @@ export function RequirementDetailPage() {
               </div>
               {!readOnly ? (
                 <div className="vd-header-actions">
-                  {!item.cancelled_at ? <EditRequirementDialog requirement={item} /> : null}
+                  {!item.cancelled_at ? (
+                    <EditRequirementDialog
+                      requirement={item}
+                      teamEnabled={teamEnabled}
+                      currentMember={currentMember}
+                      members={members.data?.items ?? []}
+                    />
+                  ) : null}
                   {!item.cancelled_at ? (
                     <AssociateWorkspaceDialog
                       requirementId={item.id}
@@ -682,6 +773,8 @@ export function RequirementDetailPage() {
                   ) : (
                     <CancelRequirementButton
                       requirementKey={item.key}
+                      owner={teamEnabled ? item.owner : ""}
+                      currentMember={currentMember}
                       pending={cancel.isPending}
                       onConfirm={() =>
                         cancel.mutate(item.id, {
@@ -933,23 +1026,35 @@ function RequirementSessions({ workspaceId, virtual }: { workspaceId: string; vi
 
 function EditRequirementDialog({
   requirement,
+  teamEnabled = false,
+  currentMember = "",
+  members = [],
 }: {
   requirement: {
     id: string;
     key: string;
     title: string;
+    owner?: string;
     content_md: string;
     acceptance_items?: Array<{ id: string; content: string }>;
   };
+  teamEnabled?: boolean;
+  currentMember?: string;
+  members?: Array<{ slug: string; display_name: string }>;
 }) {
   const update = useUpdateRequirement();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState(requirement.title);
+  const [owner, setOwner] = useState(requirement.owner || "");
   const [content, setContent] = useState(requirement.content_md || "");
   const [acceptance, setAcceptance] = useState("");
+  const isOtherOwner = Boolean(
+    teamEnabled && requirement.owner && currentMember && requirement.owner !== currentMember,
+  );
 
   function openDialog() {
     setTitle(requirement.title);
+    setOwner(requirement.owner || "");
     setContent(requirement.content_md || "");
     setAcceptance((requirement.acceptance_items ?? []).map((item) => item.content).join("\n"));
     update.reset();
@@ -982,6 +1087,7 @@ function EditRequirementDialog({
                   {
                     id: requirement.id,
                     title: trimmedTitle,
+                    ...(teamEnabled ? { owner: owner.trim() } : {}),
                     content_md: content,
                     acceptance_items: acceptance
                       .split("\n")
@@ -998,6 +1104,12 @@ function EditRequirementDialog({
               }}
             >
               <div className="req-form-body">
+                {isOtherOwner ? (
+                  <div className="owner-cross-notice" role="status">
+                    该需求当前负责人为 <strong>{requirement.owner}</strong>
+                    ，保存后将直接更新共享记录。
+                  </div>
+                ) : null}
                 <label>
                   标题
                   <input
@@ -1009,6 +1121,26 @@ function EditRequirementDialog({
                     onChange={(event) => setTitle(event.target.value)}
                   />
                 </label>
+                {teamEnabled && (currentMember || members.length > 0 || requirement.owner) ? (
+                  <label>
+                    负责人
+                    <input
+                      aria-label="需求负责人"
+                      list="cwm-edit-req-members"
+                      value={owner}
+                      placeholder="成员标识（留空表示未指派）"
+                      disabled={update.isPending}
+                      onChange={(event) => setOwner(event.target.value)}
+                    />
+                    <datalist id="cwm-edit-req-members">
+                      {members.map((m) => (
+                        <option key={m.slug} value={m.slug}>
+                          {m.display_name || m.slug}
+                        </option>
+                      ))}
+                    </datalist>
+                  </label>
+                ) : null}
                 <label>
                   需求内容
                   <textarea
@@ -1109,15 +1241,20 @@ function AssignNumberButton({ requirementId }: { requirementId: string }) {
 
 function CancelRequirementButton({
   requirementKey,
+  owner,
+  currentMember,
   pending,
   onConfirm,
 }: {
   requirementKey: string;
+  owner?: string;
+  currentMember?: string;
   pending: boolean;
   onConfirm: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
+  const isOtherOwner = Boolean(owner && currentMember && owner !== currentMember);
   return (
     <>
       <button type="button" className="repository-delete" onClick={() => setOpen(true)}>
@@ -1128,6 +1265,11 @@ function CancelRequirementButton({
           <div className="dialog-overlay" onClick={() => !pending && setOpen(false)} />
           <div className="dialog-content" role="dialog" aria-label="取消需求">
             <h2>取消需求</h2>
+            {isOtherOwner ? (
+              <div className="owner-cross-notice" role="status">
+                注意：该需求当前负责人为 <strong>{owner}</strong>，取消后将同步影响其排期视图。
+              </div>
+            ) : null}
             <p>
               将需求 {requirementKey} 及其关联 Workspace
               移入归档中心，状态变为「需求取消」。不会删除需求内容、验收项、版本关联或任何本地目录；之后可以在归档中心恢复。

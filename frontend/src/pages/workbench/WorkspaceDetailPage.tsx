@@ -1,5 +1,12 @@
 import {
+  useDeployWatches,
+  useHandoffs,
+  useMergeWorkspaceBranch,
+  type DeployWatch,
+} from "../../api/collaboration.ts";
+import {
   useDeleteWorkspace,
+  useMembers,
   useReleases,
   useRepositories,
   useRequirements,
@@ -20,17 +27,19 @@ import {
   useMountCommits,
   useOpenAgentSession,
   useRemoveLocalWorkspace,
+  useTeamMode,
   useWorkspaceFolders,
   type MountCommitPage,
 } from "../../api/local.ts";
 import type { Repository, WorkspaceDefinition } from "../../api/types.ts";
 import { ApiClientError, apiFetch } from "../../api/client.ts";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, Sparkles } from "lucide-react";
+import { Activity, Check, ChevronDown, GitMerge, Inbox, Send, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
+import { buildMemberDisplayMap, OwnerBadge } from "../../components/OwnerFilter.tsx";
 import {
   ArchivedNotice,
   ErrorState,
@@ -83,6 +92,11 @@ export function WorkspaceDetailPage() {
   const item = workspaces.data?.items.find((row) => row.id === id);
   const mounts = useLocalMounts();
   const localSettings = useLocalSettings();
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
+  const members = useMembers(teamEnabled);
+  const currentMember = teamMode.currentMember;
+  const memberMap = buildMemberDisplayMap(members.data?.items);
   const toolAvailability = localSettings.data?.toolAvailability;
   const mountedHere = Boolean(mounts.data?.items.some((mount) => mount.workspaceId === id));
   const effectiveKind = item ? effectiveWorkspaceKind(item, mounts.data?.items) : "local";
@@ -91,6 +105,20 @@ export function WorkspaceDetailPage() {
   const missingFolders = (folders.data?.folders ?? []).filter((folder) => !folder.exists).length;
   const needsSync = Boolean(folders.data?.needsSync);
   const openSession = useOpenAgentSession();
+  const workspaceWatches = useDeployWatches({
+    workspaceId: item?.id,
+    enabled: teamEnabled && Boolean(item?.id),
+  });
+  const incomingHandoffs = useHandoffs({
+    box: "inbox",
+    workspaceId: item?.id,
+    enabled: teamEnabled && Boolean(item?.id && currentMember),
+  });
+  const activeIncomingHandoffs = teamEnabled
+    ? (incomingHandoffs.data?.items ?? []).filter(
+        (entry) => entry.status === "pending" || entry.status === "accepted",
+      )
+    : [];
   const requirement = requirements.data?.items.find((row) => row.id === item?.requirement_id);
   const archivedRelease = (releases.data?.items ?? []).find(
     (release) =>
@@ -156,24 +184,59 @@ export function WorkspaceDetailPage() {
                     </div>
                   ) : null}
                   <div className="workspace-detail-meta">
+                    {teamEnabled && item.owner ? (
+                      <>
+                        <OwnerBadge
+                          owner={item.owner}
+                          memberMap={memberMap}
+                          currentMember={currentMember}
+                        />
+                        <span className="meta-divider" />
+                      </>
+                    ) : null}
                     <span>{item.repositories?.length ?? 0} 个仓库</span>
                     <span className="meta-divider" />
                     <span>{effectiveKind === "virtual" ? "虚拟 Workspace" : "本地 Workspace"}</span>
+                    {teamEnabled &&
+                    !mountedHere &&
+                    item.owner &&
+                    currentMember &&
+                    item.owner !== currentMember ? (
+                      <>
+                        <span className="meta-divider" />
+                        <span>同事创建 · 尚未挂载到本机</span>
+                      </>
+                    ) : null}
                   </div>
                 </div>
               </div>
               <div className="vd-header-actions workspace-detail-actions">
                 {!archivedAt ? (
-                  <Link
-                    className="agent-handoff-btn"
-                    to="/chat"
-                    state={buildChatHandoffState({
-                      prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
-                    })}
-                  >
-                    <Sparkles size={13} />
-                    <span>带入对话</span>
-                  </Link>
+                  <>
+                    <Link
+                      className="agent-handoff-btn"
+                      to="/chat"
+                      state={buildChatHandoffState({
+                        prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
+                      })}
+                    >
+                      <Sparkles size={13} />
+                      <span>带入对话</span>
+                    </Link>
+                    {teamEnabled ? (
+                      <Link
+                        className="agent-handoff-btn"
+                        to="/chat"
+                        state={buildChatHandoffState({
+                          prefillSkillId: "handoff",
+                          prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
+                        })}
+                      >
+                        <Send size={13} />
+                        <span>交付给队友</span>
+                      </Link>
+                    ) : null}
+                  </>
                 ) : null}
                 {!item.requirement_id ? (
                   <ArchiveWorkspaceButton
@@ -256,6 +319,22 @@ export function WorkspaceDetailPage() {
             ) : null}
             {removeLocal.error instanceof ApiClientError ? (
               <div className="error-box">{removeLocal.error.message}</div>
+            ) : null}
+            {activeIncomingHandoffs.length > 0 ? (
+              <div className="ws-handoff-banner" role="status">
+                <Inbox size={14} />
+                <span>
+                  收到 {activeIncomingHandoffs.length} 条上游 Agent 交付单（最新：
+                  <strong>
+                    {activeIncomingHandoffs[0].from_display_name ||
+                      activeIncomingHandoffs[0].from_member}
+                  </strong>{" "}
+                  → {activeIncomingHandoffs[0].title}）
+                </span>
+                <Link className="button-link" to="/inbox">
+                  前往协作收件箱 →
+                </Link>
+              </div>
             ) : null}
             <section className="workspace-requirement-section">
               <h2>关联需求</h2>
@@ -445,15 +524,20 @@ export function WorkspaceDetailPage() {
                 const folderStatus = folders.data?.folders?.find(
                   (entry) => entry.repositoryId === repo.repository_id,
                 );
+                const repoAlias =
+                  repositories.data?.items.find((row) => row.id === repo.repository_id)?.alias ||
+                  repo.repository_id;
+                const latestWatch = (workspaceWatches.data?.items ?? []).find(
+                  (w) =>
+                    w.repository_id === repo.repository_id ||
+                    w.repo_alias.toLowerCase() === repoAlias.toLowerCase(),
+                );
                 return (
                   <MountPanel
                     key={repo.repository_id}
                     workspaceId={item.id}
                     repositoryId={repo.repository_id}
-                    alias={
-                      repositories.data?.items.find((row) => row.id === repo.repository_id)
-                        ?.alias || repo.repository_id
-                    }
+                    alias={repoAlias}
                     branch={repo.branch || ""}
                     mode={repo.mode || "worktree"}
                     compare={
@@ -465,6 +549,8 @@ export function WorkspaceDetailPage() {
                     pathExists={folderStatus ? folderStatus.exists : mountedHere}
                     pending={launch.isPending}
                     toolAvailability={toolAvailability}
+                    teamEnabled={teamEnabled}
+                    latestWatch={teamEnabled ? latestWatch : undefined}
                     onLaunch={(ide) =>
                       launch.mutate({
                         workspaceId: item.id,
@@ -495,6 +581,8 @@ function MountPanel({
   pathExists,
   pending,
   toolAvailability,
+  teamEnabled,
+  latestWatch,
   onLaunch,
 }: {
   workspaceId: string;
@@ -508,9 +596,12 @@ function MountPanel({
   pathExists: boolean;
   pending: boolean;
   toolAvailability?: Record<string, boolean>;
+  teamEnabled?: boolean;
+  latestWatch?: DeployWatch;
   onLaunch: (ide: string) => void;
 }) {
   const client = useQueryClient();
+  const mergeBranch = useMergeWorkspaceBranch();
   const canReadCommits = local || Boolean(branch);
   const commits = useMountCommits(workspaceId, repositoryId, compare, canReadCommits, branch);
   const [expanded, setExpanded] = useState(false);
@@ -576,6 +667,25 @@ function MountPanel({
         </div>
         {local && pathExists ? (
           <div className="mount-actions">
+            {teamEnabled ? (
+              <button
+                type="button"
+                disabled={mergeBranch.isPending}
+                title="将当前分支合入 test 并自动启动 CI/CD 与 ArgoCD 部署追踪"
+                onClick={() =>
+                  mergeBranch.mutate({
+                    workspaceId,
+                    repositoryId,
+                    target: "test",
+                    branch: branch || undefined,
+                    autoWatch: true,
+                  })
+                }
+              >
+                <GitMerge size={13} />
+                <span>{mergeBranch.isPending ? "合入中…" : "合入 test"}</span>
+              </button>
+            ) : null}
             <OpenControl
               compact
               pending={pending}
@@ -586,6 +696,34 @@ function MountPanel({
           </div>
         ) : null}
       </div>
+      {mergeBranch.error instanceof ApiClientError ? (
+        <p className="chat-card-error" role="alert">
+          {mergeBranch.error.message}
+        </p>
+      ) : null}
+      {mergeBranch.data?.status === "conflict" ? (
+        <p className="chat-card-error" role="alert">
+          合入 {mergeBranch.data.target} 存在冲突：{(mergeBranch.data.conflicts ?? []).join("、")}
+        </p>
+      ) : null}
+      {mergeBranch.data?.status === "merged" ? (
+        <p className="ws-merge-result" role="status">
+          已将 <code>{mergeBranch.data.source}</code> 合入 <code>{mergeBranch.data.target}</code>（
+          <code>{mergeBranch.data.commit.slice(0, 8)}</code>）
+          {mergeBranch.data.deployWatch ? " · 已自动启动构建部署追踪" : ""}
+        </p>
+      ) : null}
+      {latestWatch ? (
+        <div className={`ws-watch-strip is-${latestWatch.overall_status}`}>
+          <Activity size={13} />
+          <span>
+            最近部署追踪（<code>{latestWatch.environment}</code>）：总状态{" "}
+            <strong>{latestWatch.overall_status}</strong> · CI={latestWatch.ci_status} · ArgoCD=
+            {latestWatch.deploy_status}
+          </span>
+          <Link to="/inbox?tab=watches">查看追踪看板 →</Link>
+        </div>
+      ) : null}
       {canReadCommits ? (
         <section className="mount-commits" aria-label="提交记录">
           <div className="mount-commits-heading">

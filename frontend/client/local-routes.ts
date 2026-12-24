@@ -43,6 +43,7 @@ import {
   type ManagedCliResumeMode,
   type ManagedCliTool,
   type PredevCollisionWarning,
+  type UpstreamAgentHandoff,
 } from "./runtime/index.ts";
 import type { FastifyInstance } from "fastify";
 import { execFile } from "node:child_process";
@@ -51,7 +52,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { backendFetch, clientBackendFetch } from "./api-client.ts";
+import { toUpstreamHandoff } from "./collaboration-routes.ts";
+import type { PipelineWatcherManager } from "./pipeline-watcher.ts";
 import {
+  isTeamModeEnabled,
   publicState,
   readState,
   stateDirectory,
@@ -267,9 +272,12 @@ export function registerLocalRoutes(
   app: FastifyInstance,
   home = stateDirectory(),
   apiOrigin = process.env.CWM_API_ORIGIN || "http://127.0.0.1:8000",
+  pipelineWatcher?: PipelineWatcherManager,
 ) {
   const load = () => readState(home);
   const save = (state: ClientState) => writeState(state, home);
+  const apiFetch = (route: string, init?: RequestInit) =>
+    backendFetch(home, apiOrigin, route, init);
   const aiModelsCache = new Map<
     string,
     { expiresAt: number; models: Array<{ id: string; ownedBy?: string }> }
@@ -287,18 +295,17 @@ export function registerLocalRoutes(
     directory: string,
     ignoreErrors = false,
   ) {
-    const url =
-      apiOrigin + "/api/workspaces/" + encodeURIComponent(workspaceId) + "/mount-receipts";
+    const route = "/api/workspaces/" + encodeURIComponent(workspaceId) + "/mount-receipts";
     const init = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ state: receiptState, directory }),
     };
     if (ignoreErrors) {
-      await fetch(url, init).catch(() => undefined);
+      await apiFetch(route, init).catch(() => undefined);
       return;
     }
-    const receipt = await fetch(url, init);
+    const receipt = await apiFetch(route, init);
     if (!receipt.ok) throw new Error("挂载回执没有写入");
   }
 
@@ -311,7 +318,7 @@ export function registerLocalRoutes(
     };
     let response: Response;
     try {
-      response = await fetch(apiOrigin + "/api/repositories/" + encodeURIComponent(repositoryId));
+      response = await apiFetch("/api/repositories/" + encodeURIComponent(repositoryId));
     } catch {
       return fallback;
     }
@@ -603,9 +610,7 @@ export function registerLocalRoutes(
 
   app.post("/local/repositories/:id/clone", async (request) => {
     const repositoryId = (request.params as { id: string }).id;
-    const response = await fetch(
-      apiOrigin + "/api/repositories/" + encodeURIComponent(repositoryId),
-    );
+    const response = await apiFetch("/api/repositories/" + encodeURIComponent(repositoryId));
     if (!response.ok) throw new Error("找不到仓库定义");
     const definition = (await response.json()) as { alias: string; remote_url: string | null };
     if (!definition.remote_url) throw new Error("请先登记远端地址");
@@ -642,13 +647,17 @@ export function registerLocalRoutes(
     return { path: state.repositoryPaths[repositoryId] };
   });
 
-  async function generateWorkspaceHandoff(workspaceId: string, customNote = "") {
+  async function generateWorkspaceHandoff(
+    workspaceId: string,
+    customNote = "",
+    extraUpstream: UpstreamAgentHandoff[] = [],
+  ) {
     const state = load();
     const mount = state.mounts[workspaceId];
     if (!mount?.directory || !fs.existsSync(mount.directory)) {
       throw new Error("请先在当前电脑创建本地副本后再生成交接简报");
     }
-    const wsRes = await fetch(apiOrigin + "/api/workspaces/" + encodeURIComponent(workspaceId));
+    const wsRes = await apiFetch("/api/workspaces/" + encodeURIComponent(workspaceId));
     if (!wsRes.ok) throw new Error("找不到目标 Workspace 定义");
     const ws = (await wsRes.json()) as {
       id: string;
@@ -665,8 +674,8 @@ export function registerLocalRoutes(
 
     let requirement: HandoffRequirementContext | null = null;
     if (ws.requirement_id) {
-      const reqRes = await fetch(
-        apiOrigin + "/api/requirements/" + encodeURIComponent(ws.requirement_id),
+      const reqRes = await apiFetch(
+        "/api/requirements/" + encodeURIComponent(ws.requirement_id),
       ).catch(() => null);
       if (reqRes?.ok) {
         const reqBody = (await reqRes.json()) as {
@@ -683,11 +692,9 @@ export function registerLocalRoutes(
         let releaseDate: string | null = null;
         let liveCollisions: PredevCollisionWarning[] = [];
         const [relRes, colRes] = await Promise.all([
-          fetch(apiOrigin + "/api/releases?page=1&page_size=100").catch(() => null),
-          fetch(
-            apiOrigin +
-              "/api/requirements/collisions?requirement_id=" +
-              encodeURIComponent(reqBody.id),
+          apiFetch("/api/releases?page=1&page_size=100").catch(() => null),
+          apiFetch(
+            "/api/requirements/collisions?requirement_id=" + encodeURIComponent(reqBody.id),
           ).catch(() => null),
         ]);
         if (relRes?.ok) {
@@ -735,8 +742,8 @@ export function registerLocalRoutes(
 
     const repos: HandoffRepoContext[] = [];
     for (const entry of ws.repositories ?? []) {
-      const repoRes = await fetch(
-        apiOrigin + "/api/repositories/" + encodeURIComponent(entry.repository_id),
+      const repoRes = await apiFetch(
+        "/api/repositories/" + encodeURIComponent(entry.repository_id),
       ).catch(() => null);
       if (!repoRes?.ok) {
         repos.push({
@@ -782,12 +789,35 @@ export function registerLocalRoutes(
       { limit: 5 },
     );
 
+    const upstreamById = new Map<string, UpstreamAgentHandoff>();
+    for (const item of extraUpstream) {
+      if (item.id) upstreamById.set(item.id, item);
+    }
+    if (isTeamModeEnabled(state)) {
+      try {
+        const qs = ws.requirement_id
+          ? `/api/handoffs?box=inbox&status=accepted,pending&requirement_id=${encodeURIComponent(ws.requirement_id)}`
+          : `/api/handoffs?box=inbox&status=accepted,pending&workspace_id=${encodeURIComponent(workspaceId)}`;
+        const hRes = await apiFetch(qs);
+        if (hRes.ok) {
+          const hBody = (await hRes.json()) as { items?: Array<Record<string, unknown>> };
+          for (const raw of hBody.items ?? []) {
+            const parsed = toUpstreamHandoff(raw);
+            if (parsed.id && !upstreamById.has(parsed.id)) upstreamById.set(parsed.id, parsed);
+          }
+        }
+      } catch {
+        // ignore if backend does not support handoffs or is unreachable
+      }
+    }
+
     return writeWorkspaceHandoffBrief(mount.directory, {
       workspaceSlug: ws.slug,
       workspaceDescription: ws.description || "",
       requirement,
       repositories: repos,
       sessionDigests,
+      upstreamHandoffs: [...upstreamById.values()],
       customNote,
     });
   }
@@ -890,7 +920,7 @@ export function registerLocalRoutes(
     let acceptanceRequirement: ManagedCliAcceptanceReport["requirement"];
 
     try {
-      const wsRes = await fetch(apiOrigin + "/api/workspaces/" + encodeURIComponent(workspaceId));
+      const wsRes = await apiFetch("/api/workspaces/" + encodeURIComponent(workspaceId));
       if (wsRes.ok) {
         const ws = (await wsRes.json()) as {
           requirement_id?: string | null;
@@ -920,8 +950,8 @@ export function registerLocalRoutes(
           }
         }
         if (ws.requirement_id) {
-          const reqRes = await fetch(
-            apiOrigin + "/api/requirements/" + encodeURIComponent(ws.requirement_id),
+          const reqRes = await apiFetch(
+            "/api/requirements/" + encodeURIComponent(ws.requirement_id),
           ).catch(() => null);
           if (reqRes?.ok) {
             const reqBody = (await reqRes.json()) as {
@@ -1294,8 +1324,8 @@ export function registerLocalRoutes(
 
   app.get("/local/releases/:id/review/notification-preview", async (request) => {
     const releaseId = assertSafeReleaseId((request.params as { id: string }).id);
-    const response = await fetch(
-      apiOrigin + "/api/releases/" + encodeURIComponent(releaseId) + "/review/notification-preview",
+    const response = await apiFetch(
+      "/api/releases/" + encodeURIComponent(releaseId) + "/review/notification-preview",
     );
     const body = (await response.json().catch(() => null)) as { message?: string } | null;
     if (!response.ok) throw new Error(body?.message || "无法预览");
@@ -1312,8 +1342,8 @@ export function registerLocalRoutes(
     if ((await reviewReportStale(releaseId)) && !body.confirm_stale) {
       throw new Error("请明确确认发送过期报告");
     }
-    const response = await fetch(
-      apiOrigin + "/api/releases/" + encodeURIComponent(releaseId) + "/review/notify",
+    const response = await apiFetch(
+      "/api/releases/" + encodeURIComponent(releaseId) + "/review/notify",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1358,7 +1388,7 @@ export function registerLocalRoutes(
       () => undefined,
     );
     const summary = reviewNotice(release, report);
-    const saved = await fetch(apiOrigin + "/api/reviews", {
+    const saved = await apiFetch("/api/reviews", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -1457,7 +1487,7 @@ export function registerLocalRoutes(
     );
     const missing = resolvedRecognized.find((entry) => !entry.repoId);
     if (missing) throw new Error(missing.repository.alias + " 不是已登记仓库");
-    const created = await fetch(apiOrigin + "/api/workspaces", {
+    const created = await apiFetch("/api/workspaces", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -1491,7 +1521,7 @@ export function registerLocalRoutes(
 
   app.post("/local/workspaces/:id/materialize", async (request) => {
     const workspaceId = (request.params as { id: string }).id;
-    const response = await fetch(apiOrigin + "/api/workspaces/" + encodeURIComponent(workspaceId));
+    const response = await apiFetch("/api/workspaces/" + encodeURIComponent(workspaceId));
     if (!response.ok) throw new Error("找不到 Workspace 定义");
     const definition = (await response.json()) as {
       slug: string;
@@ -1593,7 +1623,7 @@ export function registerLocalRoutes(
     const state = load();
     const mount = state.mounts[workspaceId];
     if (!mount?.directory) return { folders: [] };
-    const response = await fetch(apiOrigin + "/api/workspaces/" + workspaceId);
+    const response = await apiFetch("/api/workspaces/" + workspaceId);
     if (!response.ok) return { folders: [] };
     const definition = (await response.json()) as {
       slug?: string;
@@ -1667,7 +1697,7 @@ export function registerLocalRoutes(
         branch_action?: "existing" | "create";
       }>;
     };
-    const response = await fetch(apiOrigin + "/api/workspaces/" + encodeURIComponent(workspaceId));
+    const response = await apiFetch("/api/workspaces/" + encodeURIComponent(workspaceId));
     if (!response.ok) throw new Error("找不到 Workspace 定义");
     const definition = (await response.json()) as {
       id: string;
@@ -1774,7 +1804,7 @@ export function registerLocalRoutes(
     let branch = query.branch || "";
     if (!branch) {
       try {
-        const wsRes = await fetch(apiOrigin + "/api/workspaces/" + encodeURIComponent(id));
+        const wsRes = await apiFetch("/api/workspaces/" + encodeURIComponent(id));
         if (wsRes.ok) {
           const ws = (await wsRes.json()) as {
             repositories?: Array<{ repository_id: string; branch?: string }>;
@@ -1798,7 +1828,7 @@ export function registerLocalRoutes(
 
   app.post("/local/workspaces/:id/repositories/:repositoryId/merge", async (request) => {
     const { id, repositoryId } = request.params as { id: string; repositoryId: string };
-    const body = request.body as { target?: string; branch?: string };
+    const body = request.body as { target?: string; branch?: string; autoWatch?: boolean };
     if (body.target !== "test" && body.target !== "staging")
       throw new Error("只能合入 test 或 staging");
     const state = load();
@@ -1807,7 +1837,37 @@ export function registerLocalRoutes(
     const info = await repositoryMountInfo(repositoryId);
     const folder = (await resolveMountedRepository(mount, repositoryId, info, state)).folderPath;
     if (!fs.existsSync(folder)) throw new Error("挂载路径不存在");
-    return mergeMountedBranch(folder, body.branch || "", body.target);
+    const result = await mergeMountedBranch(folder, body.branch || "", body.target);
+    const shouldWatch =
+      result.status === "merged" &&
+      isTeamModeEnabled(state) &&
+      Boolean(pipelineWatcher) &&
+      (body.autoWatch === true ||
+        (body.autoWatch !== false &&
+          body.target === "test" &&
+          Boolean(state.pipelineWatch?.autoWatchOnMergeTest)));
+    if (shouldWatch && pipelineWatcher && result.status === "merged") {
+      try {
+        const wsRes = await apiFetch("/api/workspaces/" + encodeURIComponent(id));
+        const wsBody = wsRes.ok
+          ? ((await wsRes.json()) as { requirement_id?: string | null })
+          : null;
+        const deployWatch = await pipelineWatcher.startWatch({
+          repository_id: repositoryId,
+          repo_alias: info.alias,
+          workspace_id: id,
+          requirement_id: wsBody?.requirement_id ?? null,
+          source_branch: result.source,
+          target_branch: result.target,
+          environment: result.target,
+          commit_sha: result.commit,
+        });
+        return { ...result, deployWatch };
+      } catch {
+        return result;
+      }
+    }
+    return result;
   });
 
   app.post("/local/workspaces/:id/remove", async (request) => {
@@ -1910,6 +1970,8 @@ export function registerLocalRoutes(
     await openAgentSession(target, { grokCliCommand });
     return { opened: true };
   });
+
+  return { generateWorkspaceHandoff };
 }
 
 function reviewRepositoryLine(row: { status?: string; alias?: string; error?: string }): string {
@@ -2222,7 +2284,7 @@ export async function readAllPages<T>(origin: string, resource: string): Promise
 }
 
 async function readApi<T>(origin: string, url: string): Promise<T> {
-  const response = await fetch(origin + url);
+  const response = await clientBackendFetch(origin, url);
   if (!response.ok) throw new Error("读取版本数据失败");
   return (await response.json()) as T;
 }

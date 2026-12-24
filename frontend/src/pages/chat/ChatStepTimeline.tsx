@@ -9,7 +9,7 @@ import {
   Plug,
   Wrench,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatStep } from "../../api/chat.ts";
 
 type ResolvedStepKind = "thinking" | "tool" | "mcp";
@@ -169,11 +169,17 @@ export function ChatStepTimeline({
   streaming?: boolean;
 }) {
   const anyRunning = streaming || steps.some((step) => step.status === "running");
-  const [traceOpen, setTraceOpen] = useState(() => anyRunning || steps.length <= 6);
+  const [traceOpen, setTraceOpen] = useState(() => anyRunning);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const wasRunningRef = useRef(anyRunning);
 
   useEffect(() => {
-    if (anyRunning) setTraceOpen(true);
+    if (anyRunning && !wasRunningRef.current) {
+      setTraceOpen(true);
+    } else if (!anyRunning && wasRunningRef.current) {
+      setTraceOpen(false);
+    }
+    wasRunningRef.current = anyRunning;
   }, [anyRunning]);
 
   const summary = useMemo(() => {

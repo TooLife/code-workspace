@@ -1,5 +1,6 @@
 import {
   useCreateRelease,
+  useMembers,
   useReleases,
   useRepositories,
   useReviews,
@@ -7,15 +8,33 @@ import {
   useWorkspaces,
   useRequirements,
 } from "../../api/hooks.ts";
-import { useReleaseAudit } from "../../api/local.ts";
+import { useReleaseAudit, useTeamMode } from "../../api/local.ts";
 import type { Repository, Requirement, WorkspaceDefinition } from "../../api/types.ts";
 import { ApiClientError, apiFetch } from "../../api/client.ts";
-import { ArrowRight, Calendar, Clock, FolderGit2, GitBranch, Layers, Sparkles } from "lucide-react";
+import {
+  ArrowRight,
+  Calendar,
+  Clock,
+  FolderGit2,
+  GitBranch,
+  GripVertical,
+  Layers,
+  Sparkles,
+} from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "../../components/AppShell.tsx";
+import {
+  buildMemberDisplayMap,
+  matchesOwnerFilter,
+  OwnerBadge,
+  OwnerFilterBar,
+  ownerSearchText,
+  useOwnerFilter,
+} from "../../components/OwnerFilter.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
+import { endEntityDrag, startEntityDrag } from "../../lib/entity-dnd.ts";
 import {
   ArchivedNotice,
   Empty,
@@ -45,11 +64,16 @@ export function VersionsPage() {
   const workspaces = useWorkspaces(100);
   const repositories = useRepositories(100);
   const reviews = useReviews();
+  const teamMode = useTeamMode();
+  const members = useMembers(teamMode.enabled);
   const numbering = useVersionNumbering();
   const numberingEnabled = numbering.data?.enabled !== false;
   const create = useCreateRelease();
   const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState("");
+  const currentMember = teamMode.currentMember;
+  const [ownerFilter, setOwnerFilter] = useOwnerFilter(currentMember);
+  const memberMap = buildMemberDisplayMap(members.data?.items);
   const all = releases.data?.items ?? [];
   const rows = all
     .filter((item) => !item.archived_at)
@@ -62,14 +86,26 @@ export function VersionsPage() {
   const activeRequirements = (requirements.data?.items ?? []).filter((item) => !item.cancelled_at);
   const linked = new Set(all.flatMap((item) => item.requirement_ids ?? []));
   const pending = activeRequirements.filter((item) => !linked.has(item.id));
+  const visiblePendingCount = pending.filter((item) =>
+    matchesOwnerFilter(item.owner, ownerFilter, currentMember),
+  ).length;
   const allWorkspaces = workspaces.data?.items ?? [];
   const allRepositories = repositories.data?.items ?? [];
   const repoAliasById = new Map(allRepositories.map((repo) => [repo.id, repo.alias]));
   const needle = search.trim().toLowerCase();
-  const visibleRows = rows.filter((batch) => {
-    if (!needle) return true;
+  const ownerScopedRows = rows.filter((batch) => {
+    if (ownerFilter === "all") return true;
     const batchReqs = activeRequirements.filter((item) =>
       (batch.requirement_ids ?? []).includes(item.id),
+    );
+    return batchReqs.some((req) => matchesOwnerFilter(req.owner, ownerFilter, currentMember));
+  });
+  const visibleRows = ownerScopedRows.filter((batch) => {
+    if (!needle) return true;
+    const batchReqs = activeRequirements.filter(
+      (item) =>
+        (batch.requirement_ids ?? []).includes(item.id) &&
+        matchesOwnerFilter(item.owner, ownerFilter, currentMember),
     );
     const repoNames = batchReqs.flatMap((req) =>
       allWorkspaces
@@ -82,7 +118,7 @@ export function VersionsPage() {
       batch.name,
       batch.release_date || "",
       batch.notes_md,
-      ...batchReqs.flatMap((req) => [req.key, req.title]),
+      ...batchReqs.flatMap((req) => [req.key, req.title, ownerSearchText(req.owner, memberMap)]),
       ...repoNames,
     ]
       .join(" ")
@@ -96,7 +132,7 @@ export function VersionsPage() {
         <header className="agent-page-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">版本</h1>
-            <span className="agent-count-pill">{rows.length}</span>
+            <span className="agent-count-pill">{ownerScopedRows.length}</span>
             <div className="vr-header-chips">
               {numberingEnabled ? (
                 <span className="vr-meta-chip">
@@ -105,15 +141,24 @@ export function VersionsPage() {
                 </span>
               ) : null}
               <Link
-                className={"vr-meta-chip is-link" + (pending.length > 0 ? " is-pending" : "")}
+                className={"vr-meta-chip is-link" + (visiblePendingCount > 0 ? " is-pending" : "")}
                 to="/versions/unscheduled"
               >
                 <span>待排期需求</span>
-                <strong>{requirements.data ? pending.length : "—"}</strong>
+                <strong>{requirements.data ? visiblePendingCount : "—"}</strong>
               </Link>
             </div>
           </div>
           <div className="agent-page-actions">
+            <OwnerFilterBar
+              compact
+              value={ownerFilter}
+              onChange={setOwnerFilter}
+              members={members.data?.items}
+              currentMember={currentMember}
+              ownersInList={activeRequirements.map((req) => req.owner)}
+              ariaLabel="按负责人筛选版本"
+            />
             {rows.length > 0 ? (
               <Search
                 ariaLabel="搜索版本"
@@ -151,15 +196,25 @@ export function VersionsPage() {
             </button>
           </div>
         ) : !visibleRows.length ? (
-          <Empty title="没有匹配的版本" detail="试试更换日期、需求编号、标题或仓库名搜索。" />
+          <Empty
+            title="没有匹配的版本"
+            detail={
+              ownerFilter !== "all" && !needle
+                ? "当前负责人视角下暂无版本，可切换为「全部」查看团队发布计划。"
+                : "试试更换日期、需求编号、标题或仓库名搜索。"
+            }
+          />
         ) : (
           <div className="vr-list">
             {visibleRows.map((batch) => {
               const linkedRequirements = activeRequirements.filter((item) =>
                 (batch.requirement_ids ?? []).includes(item.id),
               );
+              const displayedRequirements = linkedRequirements.filter((item) =>
+                matchesOwnerFilter(item.owner, ownerFilter, currentMember),
+              );
               const plannedRepos = plannedReleaseRepositories(
-                linkedRequirements,
+                displayedRequirements,
                 allWorkspaces,
                 allRepositories,
               );
@@ -178,11 +233,34 @@ export function VersionsPage() {
                   : batch.release_date
                     ? "待发布"
                     : "日期待定";
+              const reqCountLabel =
+                displayedRequirements.length !== linkedRequirements.length
+                  ? `${displayedRequirements.length}/${linkedRequirements.length}`
+                  : String(displayedRequirements.length);
               return (
-                <article className="vr-card" key={batch.id}>
+                <article
+                  className="vr-card is-draggable-entity"
+                  key={batch.id}
+                  draggable
+                  onDragStart={(event) =>
+                    startEntityDrag(event, { type: "release", id: batch.id, label: displayName })
+                  }
+                  onDragEnd={endEntityDrag}
+                >
                   <header className="vr-card-head">
                     <div className="vr-card-identity">
-                      <Link className="vr-card-title-link" to={"/versions/" + batch.id}>
+                      <span
+                        className="entity-drag-grip"
+                        aria-hidden="true"
+                        title="拖动版本到底部对话框快速引用"
+                      >
+                        <GripVertical size={13} />
+                      </span>
+                      <Link
+                        className="vr-card-title-link"
+                        to={"/versions/" + batch.id}
+                        draggable={false}
+                      >
                         <Calendar size={15} className="vr-cal-icon" />
                         <h2>{displayName}</h2>
                         {showDateTag ? (
@@ -199,7 +277,7 @@ export function VersionsPage() {
                     </div>
                     <div className="vr-card-tools">
                       <span className="vr-card-metrics">
-                        <strong>{linkedRequirements.length}</strong> 需求
+                        <strong>{reqCountLabel}</strong> 需求
                         <span className="vr-metric-dot" />
                         <strong>{plannedRepos.length}</strong> 仓
                       </span>
@@ -225,8 +303,8 @@ export function VersionsPage() {
                     <p className="vr-card-notes">{batch.notes_md.trim()}</p>
                   ) : null}
                   <div className="vr-req-list">
-                    {linkedRequirements.length ? (
-                      linkedRequirements.map((requirement) => {
+                    {displayedRequirements.length ? (
+                      displayedRequirements.map((requirement) => {
                         const meta = requirementWorkspaceMeta(
                           requirement.id,
                           allWorkspaces,
@@ -236,12 +314,34 @@ export function VersionsPage() {
                         const extraRepos = meta.repos.length - shownRepos.length;
                         return (
                           <Link
-                            className="vr-req-row"
+                            className="vr-req-row is-draggable-entity"
                             key={requirement.id}
                             to={"/requirements/" + requirement.id}
+                            draggable
+                            onDragStart={(event) =>
+                              startEntityDrag(
+                                event,
+                                {
+                                  type: "requirement",
+                                  id: requirement.id,
+                                  label: `${requirement.key} ${requirement.title}`,
+                                },
+                                { stopPropagation: true },
+                              )
+                            }
+                            onDragEnd={endEntityDrag}
                           >
                             <span className="vd-req-key">{requirement.key}</span>
-                            <span className="vr-req-title">{requirement.title}</span>
+                            <span className="vr-req-main">
+                              <span className="vr-req-title">{requirement.title}</span>
+                              {ownerFilter !== "mine" ? (
+                                <OwnerBadge
+                                  owner={requirement.owner}
+                                  memberMap={memberMap}
+                                  currentMember={currentMember}
+                                />
+                              ) : null}
+                            </span>
                             <span className="vr-req-repos" title={meta.tooltip || "未关联"}>
                               {shownRepos.length ? (
                                 <>
@@ -294,22 +394,31 @@ export function UnscheduledPage() {
   const releases = useReleases(100);
   const requirements = useRequirements(100);
   const workspaces = useWorkspaces(100);
+  const teamMode = useTeamMode();
+  const members = useMembers(teamMode.enabled);
   const create = useCreateRelease();
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const currentMember = teamMode.currentMember;
+  const [ownerFilter, setOwnerFilter] = useOwnerFilter(currentMember);
+  const memberMap = buildMemberDisplayMap(members.data?.items);
   const linked = new Set(
     (releases.data?.items ?? []).flatMap((item) => item.requirement_ids ?? []),
   );
   const pending = (requirements.data?.items ?? []).filter(
     (item) => !item.cancelled_at && !linked.has(item.id),
   );
+  const ownerScopedPending = pending.filter((item) =>
+    matchesOwnerFilter(item.owner, ownerFilter, currentMember),
+  );
   const keyword = search.trim().toLowerCase();
-  const visible = pending.filter((item) => {
+  const visible = ownerScopedPending.filter((item) => {
     const slugs = (workspaces.data?.items ?? [])
       .filter((workspace) => workspace.requirement_id === item.id)
       .map((workspace) => workspace.slug)
       .join(" ");
-    return `${item.key} ${item.title} ${slugs}`.toLowerCase().includes(keyword);
+    const ownerText = ownerSearchText(item.owner, memberMap);
+    return `${item.key} ${item.title} ${ownerText} ${slugs}`.toLowerCase().includes(keyword);
   });
   return (
     <AppShell>
@@ -322,9 +431,18 @@ export function UnscheduledPage() {
         <header className="agent-page-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">待排期</h1>
-            <span className="agent-count-pill">{pending.length}</span>
+            <span className="agent-count-pill">{ownerScopedPending.length}</span>
           </div>
           <div className="agent-page-actions">
+            <OwnerFilterBar
+              compact
+              value={ownerFilter}
+              onChange={setOwnerFilter}
+              members={members.data?.items}
+              currentMember={currentMember}
+              ownersInList={pending.map((item) => item.owner)}
+              ariaLabel="按负责人筛选待排期需求"
+            />
             <Search
               ariaLabel="搜索待排期需求"
               value={search}
@@ -362,7 +480,16 @@ export function UnscheduledPage() {
                     <Link className="vr-unscheduled-link" to={"/requirements/" + item.id}>
                       <span className="vd-req-key">{item.key}</span>
                       <span className="vr-unscheduled-main">
-                        <strong>{item.title}</strong>
+                        <span className="vr-unscheduled-headline">
+                          <strong>{item.title}</strong>
+                          {ownerFilter !== "mine" ? (
+                            <OwnerBadge
+                              owner={item.owner}
+                              memberMap={memberMap}
+                              currentMember={currentMember}
+                            />
+                          ) : null}
+                        </span>
                         <small>
                           {slugs ? "Workspace · " + slugs : "尚未关联 Workspace"} ·{" "}
                           {repositoryCount} 个仓库
@@ -387,9 +514,11 @@ export function UnscheduledPage() {
             <Empty
               title={pending.length ? "没有匹配的需求" : "暂无待排期需求"}
               detail={
-                pending.length
-                  ? "试试其他编号或关键词。"
-                  : "新建需求或解除版本关联后，会自动出现在这里。"
+                ownerFilter !== "all" && pending.length > 0 && !keyword
+                  ? "当前负责人视角下暂无待排期需求，可切换为「全部」查看团队成员的需求。"
+                  : pending.length
+                    ? "试试其他编号或关键词。"
+                    : "新建需求或解除版本关联后，会自动出现在这里。"
               }
             />
           )}
@@ -415,14 +544,22 @@ export function VersionDetailPage() {
   const requirements = useRequirements(100, true);
   const workspaces = useWorkspaces(100, true);
   const repositories = useRepositories(100);
+  const teamMode = useTeamMode();
+  const members = useMembers(teamMode.enabled);
   const numbering = useVersionNumbering();
   const releaseAudit = useReleaseAudit(id);
   const reviews = useReviews();
+  const currentMember = teamMode.currentMember;
+  const [ownerFilter, setOwnerFilter] = useOwnerFilter(currentMember);
+  const memberMap = buildMemberDisplayMap(members.data?.items);
   const numberingEnabled = numbering.data?.enabled !== false;
   const item = releases.data?.items.find((row) => row.id === id);
   const linked = (requirements.data?.items ?? []).filter(
     (requirement) =>
       !requirement.cancelled_at && (item?.requirement_ids ?? []).includes(requirement.id),
+  );
+  const visibleLinked = linked.filter((requirement) =>
+    matchesOwnerFilter(requirement.owner, ownerFilter, currentMember),
   );
   const allWorkspaces = workspaces.data?.items ?? [];
   const planned = plannedReleaseRepositories(linked, allWorkspaces, repositories.data?.items ?? []);
@@ -568,21 +705,39 @@ export function VersionDetailPage() {
                   <div className="vd-panel-title">
                     <Layers size={15} />
                     <h2>版本需求</h2>
-                    <span className="agent-count-pill">{linked.length}</span>
+                    <span className="agent-count-pill">
+                      {visibleLinked.length !== linked.length
+                        ? `${visibleLinked.length}/${linked.length}`
+                        : linked.length}
+                    </span>
                   </div>
-                  {item.archived_at ? null : (
-                    <VersionRequirementsDialog
-                      release={item}
-                      requirements={(requirements.data?.items ?? []).filter(
-                        (requirement) =>
-                          !requirement.cancelled_at && !ownedElsewhere.has(requirement.id),
-                      )}
-                    />
-                  )}
+                  <div className="vd-panel-actions">
+                    {linked.length > 0 ? (
+                      <OwnerFilterBar
+                        compact
+                        value={ownerFilter}
+                        onChange={setOwnerFilter}
+                        members={members.data?.items}
+                        currentMember={currentMember}
+                        ownersInList={linked.map((req) => req.owner)}
+                        ariaLabel="按负责人筛选版本需求"
+                      />
+                    ) : null}
+                    {item.archived_at ? null : (
+                      <VersionRequirementsDialog
+                        release={item}
+                        memberMap={memberMap}
+                        requirements={(requirements.data?.items ?? []).filter(
+                          (requirement) =>
+                            !requirement.cancelled_at && !ownedElsewhere.has(requirement.id),
+                        )}
+                      />
+                    )}
+                  </div>
                 </div>
-                {linked.length ? (
+                {visibleLinked.length ? (
                   <div className="vd-req-list">
-                    {linked.map((requirement) => {
+                    {visibleLinked.map((requirement) => {
                       const reqWorkspaces = allWorkspaces.filter(
                         (ws) => ws.requirement_id === requirement.id,
                       );
@@ -603,7 +758,16 @@ export function VersionDetailPage() {
                           title={requirement.key + " " + requirement.title}
                         >
                           <span className="vd-req-key">{requirement.key}</span>
-                          <span className="vd-req-title">{requirement.title}</span>
+                          <span className="vd-req-main">
+                            <span className="vd-req-title">{requirement.title}</span>
+                            {ownerFilter !== "mine" ? (
+                              <OwnerBadge
+                                owner={requirement.owner}
+                                memberMap={memberMap}
+                                currentMember={currentMember}
+                              />
+                            ) : null}
+                          </span>
                           <span className="vd-req-meta">
                             {uncovered ? (
                               <span className="vd-req-warn">未关联仓库</span>
@@ -619,6 +783,11 @@ export function VersionDetailPage() {
                       );
                     })}
                   </div>
+                ) : linked.length > 0 ? (
+                  <p className="vd-empty-copy">
+                    当前负责人视角下暂无需求，切换为「全部」可查看本版本其余 {linked.length}{" "}
+                    条需求。
+                  </p>
                 ) : (
                   <p className="vd-empty-copy">尚未关联需求，点击右上角「管理需求」添加。</p>
                 )}

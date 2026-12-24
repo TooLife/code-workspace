@@ -5,17 +5,27 @@ import {
   sanitizeMcpServerForPublic,
   UpdateConflictError,
   type ChatActionIntent,
+  type ClientUiEffect,
   type FlightRecorder,
   type McpApprovalPolicy,
   type UpdateManager,
 } from "./runtime/index.ts";
+import { clientBackendFetch } from "./api-client.ts";
+import {
+  executeSystemControlAction,
+  sanitizeSystemControlPayloadForPersist,
+} from "./agent-system-control.ts";
 import { normalizeIncomingMcpServer } from "./mcp-routes.ts";
+import type { PipelineWatcherManager } from "./pipeline-watcher.ts";
 import { stateDirectory, writeState, type ClientState } from "./state.ts";
+import { probeLocalTeamConnection, saveLocalTeamConfig } from "./team-service.ts";
 import {
   deriveWorkspaceSlug,
   fetchAllApiPages,
+  fetchTeamMembers,
   normalizeSubpathInput,
   parseTaskRef,
+  resolveOwnerSlug,
   validateRemoteUrl,
   type WorkspaceDto,
 } from "./agent-tool-helpers.ts";
@@ -59,6 +69,7 @@ export type ActionExecutionContext = {
   load: () => ClientState;
   recorder?: FlightRecorder;
   updateManager?: UpdateManager;
+  pipelineWatcher?: PipelineWatcherManager;
 };
 
 export type ActionExecuteRequestBody = {
@@ -98,18 +109,38 @@ type SingleActionHandler = (
   input: SingleActionExecutionInput,
 ) => Promise<SingleActionOutcome>;
 
+export function sanitizeActionCardPayloadForPersist(
+  intent: string,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  if (intent === "system_control") {
+    return sanitizeSystemControlPayloadForPersist(payload);
+  }
+  if (intent !== "configure_user") return payload;
+  const copy = { ...payload };
+  delete copy.teamToken;
+  delete copy.team_token;
+  return copy;
+}
+
 export async function apiJson<T>(
   apiOrigin: string,
   route: string,
   init?: RequestInit,
+  stateOverride?: ClientState,
 ): Promise<{ status: number; ok: boolean; body: T }> {
-  const response = await fetch(apiOrigin + route, {
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
+  const response = await clientBackendFetch(
+    apiOrigin,
+    route,
+    {
+      ...init,
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers ?? {}),
+      },
     },
-  });
+    stateOverride,
+  );
   const text = await response.text();
   let body: unknown = {};
   if (text) {
@@ -176,6 +207,7 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
       ? payload.acceptance_items.map((item) => String(item).trim()).filter(Boolean)
       : [];
 
+    const owner = typeof payload.owner === "string" ? payload.owner.trim() : undefined;
     const created = await apiJsonOrThrow<{
       id: string;
       key: string;
@@ -186,7 +218,12 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
       "/api/requirements",
       {
         method: "POST",
-        body: JSON.stringify({ key, title: reqTitle, content_md: contentMd }),
+        body: JSON.stringify({
+          key,
+          title: reqTitle,
+          content_md: contentMd,
+          ...(owner !== undefined ? { owner } : {}),
+        }),
       },
       "创建需求失败",
     );
@@ -209,8 +246,9 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
     let predevPersisted = false;
     if (predevMd || predevJson) {
       try {
-        const predevRes = await fetch(
-          `${apiOrigin}/api/requirements/${encodeURIComponent(created.id)}/predev-analysis`,
+        const predevRes = await clientBackendFetch(
+          apiOrigin,
+          `/api/requirements/${encodeURIComponent(created.id)}/predev-analysis`,
           {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
@@ -273,6 +311,7 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
           method: "POST",
           body: JSON.stringify({
             slug,
+            ...(typeof payload.owner === "string" ? { owner: payload.owner.trim() } : {}),
             description: String(payload.description || ""),
             kind,
             ...(payload.requirement_id ? { requirement_id: payload.requirement_id } : {}),
@@ -670,6 +709,9 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
       : [];
 
     const patchBody: Record<string, unknown> = { title: reqTitle, content_md: contentMd };
+    if (typeof payload.owner === "string") {
+      patchBody.owner = payload.owner.trim();
+    }
     if (nextKey && nextKey !== originalKey && preview.key_editable !== false) {
       patchBody.key = nextKey;
     }
@@ -744,6 +786,7 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
           method: "PATCH",
           body: JSON.stringify({
             slug,
+            ...(typeof payload.owner === "string" ? { owner: payload.owner.trim() } : {}),
             description,
             ...(payload.requirement_id ? { requirement_id: payload.requirement_id } : {}),
             repositories: repositories.map(({ branch_action: _ignore, ...rest }) => rest),
@@ -1424,6 +1467,340 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
       throw error;
     }
   },
+
+  configure_user: async (ctx, input) => {
+    const home = ctx.home || stateDirectory();
+    const raw = input.payload || {};
+    const dismiss = Boolean(raw.onboardingDismissed ?? raw.onboarding_dismissed);
+    const sanitizedPayload = sanitizeActionCardPayloadForPersist("configure_user", raw);
+
+    if (dismiss) {
+      const saved = await saveLocalTeamConfig(home, ctx.apiOrigin, {
+        onboardingDismissed: true,
+      });
+      if (!saved.enabled) {
+        ctx.pipelineWatcher?.dispose();
+      }
+      return {
+        status: "succeeded",
+        payload: { ...sanitizedPayload, onboarding_dismissed: true },
+        result: {
+          dismissed: true,
+          enabled: saved.enabled,
+          member: saved.member,
+          display_name: saved.displayName,
+          effective_api_origin: saved.effectiveApiOrigin,
+          member_changed: saved.memberChanged,
+          origin_changed: saved.originChanged,
+          client_effects: [
+            {
+              type: "team_mode_changed",
+              enabled: saved.enabled,
+              originChanged: saved.originChanged,
+              memberChanged: saved.memberChanged,
+              member: saved.member,
+              displayName: saved.displayName,
+              effectiveApiOrigin: saved.effectiveApiOrigin,
+            },
+          ] satisfies ClientUiEffect[],
+          href: "/settings#settings-team",
+          label: "前往团队与共享设置",
+        },
+        error_message: "",
+      };
+    }
+
+    const memberRaw = typeof raw.member === "string" ? raw.member.trim() : "";
+    if (!memberRaw) {
+      return {
+        status: "pending",
+        payload: sanitizedPayload,
+        error_message: "请填写本机成员标识（如 jason、alice），或点击「保持单机模式」",
+      };
+    }
+
+    const rawAliases = raw.aliases;
+    const aliases = Array.isArray(rawAliases)
+      ? rawAliases.map((item) => String(item ?? "").trim()).filter(Boolean)
+      : typeof rawAliases === "string"
+        ? rawAliases
+            .split(/[,\uFF0C、/\n]+/)
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : undefined;
+
+    const apiOrigin =
+      raw.apiOrigin !== undefined
+        ? String(raw.apiOrigin)
+        : raw.api_origin !== undefined
+          ? String(raw.api_origin)
+          : undefined;
+    const displayName =
+      raw.displayName !== undefined
+        ? String(raw.displayName)
+        : raw.display_name !== undefined
+          ? String(raw.display_name)
+          : undefined;
+    const teamToken =
+      raw.teamToken !== undefined
+        ? String(raw.teamToken)
+        : raw.team_token !== undefined
+          ? String(raw.team_token)
+          : undefined;
+    const clearTeamToken = Boolean(raw.clearTeamToken ?? raw.clear_team_token);
+    const claimUnowned = Boolean(raw.claimUnowned ?? raw.claim_unowned);
+    const allowMemberSwitch = Boolean(raw.allowMemberSwitch ?? raw.allow_member_switch);
+    const rawIm =
+      raw.imHandles && typeof raw.imHandles === "object"
+        ? (raw.imHandles as Record<string, unknown>)
+        : raw.im_handles && typeof raw.im_handles === "object"
+          ? (raw.im_handles as Record<string, unknown>)
+          : undefined;
+    const imHandles = rawIm
+      ? {
+          wecomUserId:
+            typeof rawIm.wecomUserId === "string"
+              ? rawIm.wecomUserId
+              : typeof rawIm.wecom_userid === "string"
+                ? rawIm.wecom_userid
+                : undefined,
+          mobile: typeof rawIm.mobile === "string" ? rawIm.mobile : undefined,
+          feishuOpenId:
+            typeof rawIm.feishuOpenId === "string"
+              ? rawIm.feishuOpenId
+              : typeof rawIm.feishu_open_id === "string"
+                ? rawIm.feishu_open_id
+                : undefined,
+        }
+      : undefined;
+
+    const saved = await saveLocalTeamConfig(home, ctx.apiOrigin, {
+      ...(apiOrigin !== undefined ? { apiOrigin } : {}),
+      member: memberRaw,
+      ...(displayName !== undefined ? { displayName } : {}),
+      ...(aliases !== undefined ? { aliases } : {}),
+      ...(imHandles ? { imHandles } : {}),
+      ...(teamToken !== undefined ? { teamToken } : {}),
+      clearTeamToken,
+      claimUnowned,
+      allowMemberSwitch,
+      onboardingDismissed: false,
+    });
+    if (!saved.enabled) {
+      ctx.pipelineWatcher?.dispose();
+    }
+    const probe = await probeLocalTeamConnection(home, ctx.apiOrigin, {
+      apiOrigin: saved.effectiveApiOrigin,
+    });
+
+    return {
+      status: "succeeded",
+      payload: {
+        ...sanitizedPayload,
+        api_origin: saved.apiOrigin,
+        member: saved.member,
+        display_name: saved.displayName,
+        aliases: saved.aliases,
+        claim_unowned: claimUnowned,
+        clear_team_token: false,
+      },
+      result: {
+        enabled: saved.enabled,
+        member: saved.member,
+        display_name: saved.displayName || saved.member,
+        aliases: saved.aliases,
+        api_origin: saved.apiOrigin,
+        effective_api_origin: saved.effectiveApiOrigin,
+        team_token_set: saved.teamTokenSet,
+        profile_synced: saved.profileSynced,
+        claimed: saved.claimed ?? null,
+        member_changed: saved.memberChanged,
+        origin_changed: saved.originChanged,
+        mcp_endpoint: saved.mcpEndpoint,
+        mcp_config_snippet: saved.mcpConfigSnippet,
+        probe,
+        client_effects: [
+          {
+            type: "team_mode_changed",
+            enabled: saved.enabled,
+            originChanged: saved.originChanged,
+            memberChanged: saved.memberChanged,
+            member: saved.member,
+            displayName: saved.displayName,
+            effectiveApiOrigin: saved.effectiveApiOrigin,
+          },
+        ] satisfies ClientUiEffect[],
+        href: "/settings#settings-team",
+        label: "前往团队与共享设置",
+      },
+      error_message: "",
+    };
+  },
+
+  create_handoff: async ({ apiOrigin }, { payload }) => {
+    const rawToMember = String(payload.to_member || "").trim();
+    const title = String(payload.title || "").trim();
+    if (!rawToMember) throw new Error("请选择要交付的目标成员");
+    if (!title) throw new Error("请填写交付单标题");
+    const members = await fetchTeamMembers(apiOrigin);
+    const toMember = resolveOwnerSlug(members, rawToMember) || rawToMember;
+    const created = await apiJsonOrThrow<{
+      id: string;
+      title: string;
+      to_member: string;
+      to_display_name: string;
+      status: string;
+      notification_state?: string;
+      missing_im_handles?: string[];
+      message?: string;
+    }>(
+      apiOrigin,
+      "/api/handoffs",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          to_member: toMember,
+          title,
+          summary_md: String(payload.summary_md || ""),
+          payload: payload.payload && typeof payload.payload === "object" ? payload.payload : {},
+          requirement_id: payload.requirement_id || null,
+          source_workspace_id: payload.source_workspace_id || null,
+          target_workspace_id: payload.target_workspace_id || null,
+          release_id: payload.release_id || null,
+          deploy_watch_id: payload.deploy_watch_id || null,
+          wait_for_deploy: Boolean(payload.wait_for_deploy),
+          notify_group: payload.notify_group !== false,
+        }),
+      },
+      "创建 Agent 交付单失败",
+    );
+    return {
+      status: "succeeded",
+      result: {
+        id: created.id,
+        title: created.title,
+        to_member: created.to_member,
+        to_display_name: created.to_display_name || created.to_member,
+        handoff_status: created.status,
+        notification_state: created.notification_state || "",
+        missing_im_handles: created.missing_im_handles ?? [],
+        href: "/inbox",
+        label: "前往协作收件箱查看",
+      },
+      error_message: "",
+    };
+  },
+
+  send_team_reminder: async ({ apiOrigin }, { payload }) => {
+    const rawTargets = Array.isArray(payload.target_members)
+      ? payload.target_members.map((item) => String(item ?? "").trim()).filter(Boolean)
+      : [];
+    const content = String(payload.content || "").trim();
+    if (!rawTargets.length) throw new Error("请选择至少一位需要 @提醒 的成员");
+    if (!content) throw new Error("提醒内容不能为空");
+    const members = await fetchTeamMembers(apiOrigin);
+    const targets = [
+      ...new Set(rawTargets.map((item) => resolveOwnerSlug(members, item) || item).filter(Boolean)),
+    ];
+    const sent = await apiJsonOrThrow<{
+      state: string;
+      message: string;
+      platform: string;
+      mentioned_members: string[];
+      missing_im_handles: string[];
+    }>(
+      apiOrigin,
+      "/api/notifications/team/remind",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          target_members: targets,
+          title: String(payload.title || "").trim(),
+          content,
+          event_type: "agent_manual_remind",
+          confirm_repeat: Boolean(payload.confirm_repeat),
+        }),
+      },
+      "发送公共群 @提醒 失败",
+    );
+    return {
+      status: sent.state === "failed" ? "failed" : "succeeded",
+      result: {
+        state: sent.state,
+        message: sent.message,
+        platform: sent.platform,
+        mentioned_members: sent.mentioned_members ?? [],
+        missing_im_handles: sent.missing_im_handles ?? [],
+        href: "/settings#settings-notifications",
+        label: "查看群机器人配置",
+      },
+      error_message: sent.state === "failed" ? sent.message || "发送群提醒失败" : "",
+    };
+  },
+
+  start_deploy_watch: async (ctx, { payload }) => {
+    const repoAlias = String(payload.repo_alias || "").trim();
+    if (!repoAlias && !payload.repository_id) {
+      throw new Error("请指定要追踪构建部署的仓库");
+    }
+    const rawNotifyMembers = Array.isArray(payload.notify_members)
+      ? payload.notify_members.map((item) => String(item ?? "").trim()).filter(Boolean)
+      : [];
+    const members = rawNotifyMembers.length ? await fetchTeamMembers(ctx.apiOrigin) : [];
+    const notifyMembers = [
+      ...new Set(
+        rawNotifyMembers.map((item) => resolveOwnerSlug(members, item) || item).filter(Boolean),
+      ),
+    ];
+    const input = {
+      repository_id:
+        typeof payload.repository_id === "string" ? payload.repository_id || null : null,
+      repo_alias: repoAlias,
+      workspace_id: typeof payload.workspace_id === "string" ? payload.workspace_id || null : null,
+      requirement_id:
+        typeof payload.requirement_id === "string" ? payload.requirement_id || null : null,
+      release_id: typeof payload.release_id === "string" ? payload.release_id || null : null,
+      source_branch: String(payload.source_branch || ""),
+      target_branch: String(payload.target_branch || payload.environment || "test"),
+      environment: String(payload.environment || payload.target_branch || "test"),
+      commit_sha: String(payload.commit_sha || ""),
+      track_ci: payload.track_ci !== false,
+      track_deploy: payload.track_deploy !== false,
+      notify_members: notifyMembers,
+    };
+    const watch = ctx.pipelineWatcher
+      ? await ctx.pipelineWatcher.startWatch(input)
+      : await apiJsonOrThrow<{
+          id: string;
+          repo_alias: string;
+          environment: string;
+          overall_status: string;
+          watch_mode: string;
+          message?: string;
+        }>(
+          ctx.apiOrigin,
+          "/api/pipelines/watches",
+          { method: "POST", body: JSON.stringify(input) },
+          "启动部署追踪失败",
+        );
+    return {
+      status: "succeeded",
+      result: {
+        id: watch.id,
+        repo_alias: watch.repo_alias,
+        environment: watch.environment,
+        overall_status: watch.overall_status,
+        watch_mode: watch.watch_mode,
+        href: "/inbox?tab=watches",
+        label: "前往追踪看板查看",
+      },
+      error_message: "",
+    };
+  },
+
+  system_control: async (ctx, input) => {
+    return await executeSystemControlAction(ctx, input);
+  },
 };
 
 const SINGLE_INTENTS = new Set<string>(Object.keys(SINGLE_ACTION_HANDLERS));
@@ -2094,6 +2471,41 @@ function summarizeCardResultBrief(
     }
     if (Array.isArray(result.applied_migrations) && result.applied_migrations.length > 0) {
       parts.push(`migrations=${result.applied_migrations.join(",")}`);
+    }
+  } else if (intent === "configure_user") {
+    if (typeof result.member === "string" && result.member) {
+      parts.push(`member=${result.member}`);
+    }
+    if (typeof result.effective_api_origin === "string" && result.effective_api_origin) {
+      parts.push(`origin=${result.effective_api_origin}`);
+    }
+  } else if (intent === "create_handoff") {
+    if (typeof result.to_member === "string" && result.to_member) {
+      parts.push(`to=${result.to_member}`);
+    }
+    if (typeof result.handoff_status === "string" && result.handoff_status) {
+      parts.push(`status=${result.handoff_status}`);
+    }
+  } else if (intent === "send_team_reminder") {
+    if (Array.isArray(result.mentioned_members) && result.mentioned_members.length) {
+      parts.push(`at=${(result.mentioned_members as string[]).join(",")}`);
+    }
+    if (typeof result.state === "string" && result.state) {
+      parts.push(`state=${result.state}`);
+    }
+  } else if (intent === "start_deploy_watch") {
+    if (typeof result.repo_alias === "string" && result.repo_alias) {
+      parts.push(`repo=${result.repo_alias}`);
+    }
+    if (typeof result.environment === "string" && result.environment) {
+      parts.push(`env=${result.environment}`);
+    }
+  } else if (intent === "system_control") {
+    if (typeof result.operation === "string" && result.operation) {
+      parts.push(`op=${result.operation}`);
+    }
+    if (typeof result.summary === "string" && result.summary) {
+      parts.push(`summary=${clipHistoryField(result.summary, 240)}`);
     }
   }
   return parts.join(", ");

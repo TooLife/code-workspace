@@ -9,3 +9,33 @@ const DEFAULT_DISABLED_SKILL_SET = new Set<string>(DEFAULT_DISABLED_SKILLS);
 export function isDefaultDisabledSkill(id: string): boolean {
   return DEFAULT_DISABLED_SKILL_SET.has(id);
 }
+
+/**
+ * 仅在「团队协作模式」开启时暴露的内置 Skill 列表。
+ * 关闭团队协作模式时对 `/` 菜单、Skills 管理目录、Prompt 路由与直调入口完全隐藏，100% 对齐单机版。
+ */
+export const TEAM_ONLY_SKILLS = ["config-user", "team-sync", "handoff", "watch-deploy"] as const;
+
+const TEAM_ONLY_SKILL_SET = new Set<string>(TEAM_ONLY_SKILLS);
+
+export function isTeamOnlySkill(id: string): boolean {
+  return TEAM_ONLY_SKILL_SET.has(id);
+}
+
+/**
+ * 仅在「团队协作模式」开启时注册给主 Agent 的工具列表，关闭时自动省略以节省上下文 Token。
+ */
+export const TEAM_ONLY_CHAT_TOOLS = [
+  "list_team_members",
+  "list_agent_handoffs",
+  "list_deploy_watches",
+  "propose_create_handoff",
+  "propose_send_team_reminder",
+  "propose_start_deploy_watch",
+] as const;
+
+const TEAM_ONLY_CHAT_TOOL_SET = new Set<string>(TEAM_ONLY_CHAT_TOOLS);
+
+export function isTeamOnlyChatTool(name: string): boolean {
+  return TEAM_ONLY_CHAT_TOOL_SET.has(name);
+}

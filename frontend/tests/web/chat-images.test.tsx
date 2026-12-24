@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { resetChatDraftStore, setChatDraft } from "../../src/lib/chat-draft-store.ts";
+import { claimPasteEvent, extractImagesFromClipboard } from "../../src/lib/chat-image-upload.ts";
 import { buildContextUsageSnapshot } from "../../src/lib/context-usage.ts";
 import { ChatPage } from "../../src/pages/chat/ChatPage.tsx";
 import { XRayWireInspector } from "../../src/pages/chat/xray/XRayWireInspector.tsx";
@@ -392,4 +393,132 @@ test("XRayWireInspector 渲染多模态图片报文不出现 [object Object]，C
   );
   expect(screen.getByLabelText("角色路由 vision")).toBeTruthy();
   expect(screen.getByText("图片理解与视觉解析")).toBeTruthy();
+});
+
+test("extractImagesFromClipboard 在 items 与 files 返回不同 lastModified 的同一截图时只提取 1 张，多图复制与原生事件单次认领均正常", () => {
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+  const fromItems = new File([bytes], "image.png", {
+    type: "image/png",
+    lastModified: 1700000000001,
+  });
+  const fromFiles = new File([bytes], "image.png", {
+    type: "image/png",
+    lastModified: 1700000000018,
+  });
+  const singleShot = extractImagesFromClipboard({
+    items: [{ kind: "file", type: "image/png", getAsFile: () => fromItems }],
+    files: [fromFiles],
+    getData: () => "",
+  } as unknown as DataTransfer);
+  expect(singleShot.files).toHaveLength(1);
+  expect(singleShot.shouldPreventDefaultText).toBe(true);
+
+  const imgA = new File([bytes], "a.png", { type: "image/png", lastModified: 1700000000100 });
+  const imgB = new File([bytes, new Uint8Array([0x01])], "b.png", {
+    type: "image/png",
+    lastModified: 1700000000101,
+  });
+  const multiFiles = extractImagesFromClipboard({
+    items: [
+      { kind: "file", type: "image/png", getAsFile: () => imgA },
+      { kind: "file", type: "image/png", getAsFile: () => imgB },
+    ],
+    files: [imgA, imgB],
+    getData: () => "a.png\nb.png",
+  } as unknown as DataTransfer);
+  expect(multiFiles.files).toHaveLength(2);
+  expect(multiFiles.files.map((file) => file.name)).toEqual(["a.png", "b.png"]);
+
+  const nativeEvent = new Event("paste");
+  const anotherEvent = new Event("paste");
+  expect(claimPasteEvent(nativeEvent)).toBe(true);
+  expect(claimPasteEvent(nativeEvent)).toBe(false);
+  expect(claimPasteEvent(anotherEvent)).toBe(true);
+});
+
+test("ChatPage 按一次 Cmd+V 粘贴单张截图（items 与 files 的 lastModified 不同）仅上传 1 张图片", async () => {
+  let uploadCount = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit): Promise<MockFetchResponse> => {
+      const target = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (target === "/local/settings") {
+        return json({
+          root: "/tmp/work",
+          ai: { baseUrl: "https://llm.test", model: "gpt-4o", apiKeySet: true },
+        });
+      }
+      if (target.startsWith("/local/agent/context-meta")) {
+        return json({
+          model: "gpt-4o",
+          context_limit: 128000,
+          context_limit_source: "known_model",
+          history_window_messages: 16,
+          system_prompt: { tokens: 100, chars: 300, preview: "" },
+          rules: { tokens: 50, chars: 150, count: 1, preview: "" },
+          tools: { tokens: 100, count: 2, items: [] },
+          mcp_tools: { tokens: 0, count: 0, items: [] },
+          vision_hint: { likely_text_only: false, model: "gpt-4o" },
+          last_turn_usage: null,
+        });
+      }
+      if (target === "/local/agent/active-sessions") return json({ items: [] });
+      if (target === "/local/skills") return json({ items: [] });
+      if (target === "/local/mounts") return json({ items: [] });
+      if (target.startsWith("/api/chats/attachments") && method === "POST") {
+        uploadCount += 1;
+        return json(
+          {
+            id: `att-once-${uploadCount}`,
+            filename: `screenshot-${uploadCount}.png`,
+            mime_type: "image/png",
+            size_bytes: 1024,
+            width: 400,
+            height: 300,
+            vision_summary: "",
+            vision_model: "",
+            url: `/api/chats/attachments/att-once-${uploadCount}`,
+          },
+          201,
+        );
+      }
+      if (target === "/api/chats/sess-img-1") {
+        return json({
+          id: "sess-img-1",
+          title: "粘贴防重",
+          pinned: false,
+          last_message_at: null,
+          messages: [],
+          created_at: "2026-12-23T02:00:00Z",
+          updated_at: "2026-12-23T02:00:00Z",
+        });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  renderChat();
+  const textarea = await screen.findByRole("textbox", { name: "对话输入框" });
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const fromItems = new File([bytes], "image.png", {
+    type: "image/png",
+    lastModified: 1700000001001,
+  });
+  const fromFiles = new File([bytes], "image.png", {
+    type: "image/png",
+    lastModified: 1700000001025,
+  });
+
+  fireEvent.paste(textarea, {
+    clipboardData: {
+      items: [{ kind: "file", type: "image/png", getAsFile: () => fromItems }],
+      files: [fromFiles],
+      getData: () => "",
+    },
+  });
+
+  await screen.findByRole("button", { name: "预览图片 screenshot-1.png" });
+  expect(uploadCount).toBe(1);
+  expect(screen.queryByRole("button", { name: "预览图片 screenshot-2.png" })).toBeNull();
 });
