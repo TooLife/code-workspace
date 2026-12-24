@@ -116,6 +116,7 @@ def present_message(row: ChatMessageModel) -> ChatMessageResponse:
 def present_session_summary(row: ChatSessionModel) -> ChatSessionSummaryResponse:
     return ChatSessionSummaryResponse(
         id=row.id,
+        owner=row.owner or "",
         title=row.title,
         pinned=row.pinned,
         last_message_at=row.last_message_at,
@@ -130,6 +131,7 @@ def present_session_summary(row: ChatSessionModel) -> ChatSessionSummaryResponse
 def present_session_detail(row: ChatSessionModel) -> ChatSessionDetailResponse:
     return ChatSessionDetailResponse(
         id=row.id,
+        owner=row.owner or "",
         title=row.title,
         pinned=row.pinned,
         last_message_at=row.last_message_at,
@@ -147,10 +149,10 @@ class ChatService:
         self.session = session
 
     async def list_sessions(
-        self, page: int, page_size: int, query: str | None = None
+        self, page: int, page_size: int, query: str | None = None, *, owner: str = ""
     ) -> tuple[list[ChatSessionModel], int]:
-        stmt = select(ChatSessionModel)
-        count_stmt = select(func.count(ChatSessionModel.id))
+        stmt = select(ChatSessionModel).where(ChatSessionModel.owner == owner)
+        count_stmt = select(func.count(ChatSessionModel.id)).where(ChatSessionModel.owner == owner)
         keyword = (query or "").strip()
         if keyword:
             pattern = f"%{_escape_like(keyword.lower())}%"
@@ -174,17 +176,23 @@ class ChatService:
         query: str,
         session_id: uuid.UUID | None = None,
         limit: int = 12,
+        *,
+        owner: str = "",
     ) -> tuple[list[ChatMessageSearchHit], int]:
         keyword = (query or "").strip()
         if not keyword:
             return [], 0
         pattern = f"%{_escape_like(keyword.lower())}%"
         cond = func.lower(ChatMessageModel.content_md).like(pattern, escape="\\")
-        base_filter = [cond]
+        base_filter = [cond, ChatSessionModel.owner == owner]
         if session_id is not None:
             base_filter.append(ChatMessageModel.session_id == session_id)
 
-        count_stmt = select(func.count(ChatMessageModel.id)).where(*base_filter)
+        count_stmt = (
+            select(func.count(ChatMessageModel.id))
+            .join(ChatSessionModel, ChatMessageModel.session_id == ChatSessionModel.id)
+            .where(*base_filter)
+        )
         total = int((await self.session.execute(count_stmt)).scalar_one())
         if total == 0:
             return [], 0
@@ -223,17 +231,19 @@ class ChatService:
             )
         return hits, total
 
-    async def create_session(self, body: CreateChatSessionRequest) -> ChatSessionModel:
-        row = ChatSessionModel(title=body.title.strip() or "新对话")
+    async def create_session(
+        self, body: CreateChatSessionRequest, *, owner: str = ""
+    ) -> ChatSessionModel:
+        row = ChatSessionModel(owner=owner, title=body.title.strip() or "新对话")
         self.session.add(row)
         await self.session.commit()
         await self.session.refresh(row)
         return row
 
-    async def get_session(self, session_id: uuid.UUID) -> ChatSessionModel:
+    async def get_session(self, session_id: uuid.UUID, *, owner: str = "") -> ChatSessionModel:
         stmt = (
             select(ChatSessionModel)
-            .where(ChatSessionModel.id == session_id)
+            .where(ChatSessionModel.id == session_id, ChatSessionModel.owner == owner)
             .options(
                 selectinload(ChatSessionModel.messages).selectinload(ChatMessageModel.action_cards),
                 selectinload(ChatSessionModel.messages)
@@ -247,9 +257,15 @@ class ChatService:
         return row
 
     async def update_session(
-        self, session_id: uuid.UUID, body: UpdateChatSessionRequest
+        self, session_id: uuid.UUID, body: UpdateChatSessionRequest, *, owner: str = ""
     ) -> ChatSessionModel:
-        row = await self.session.get(ChatSessionModel, session_id)
+        row = (
+            await self.session.execute(
+                select(ChatSessionModel).where(
+                    ChatSessionModel.id == session_id, ChatSessionModel.owner == owner
+                )
+            )
+        ).scalar_one_or_none()
         if row is None:
             raise NotFoundError("对话会话不存在", code="CHAT_SESSION_NOT_FOUND")
         if body.title is not None:
@@ -271,9 +287,11 @@ class ChatService:
         await self.session.refresh(row)
         return row
 
-    async def delete_session(self, session_id: uuid.UUID) -> None:
+    async def delete_session(self, session_id: uuid.UUID, *, owner: str = "") -> None:
         exists = await self.session.scalar(
-            select(ChatSessionModel.id).where(ChatSessionModel.id == session_id)
+            select(ChatSessionModel.id).where(
+                ChatSessionModel.id == session_id, ChatSessionModel.owner == owner
+            )
         )
         if exists is None:
             raise NotFoundError("对话会话不存在", code="CHAT_SESSION_NOT_FOUND")
@@ -296,11 +314,15 @@ class ChatService:
         raw: bytes,
         filename: str | None = None,
         session_id: uuid.UUID | None = None,
+        *,
+        owner: str = "",
     ) -> ChatAttachmentModel:
         mime_type, width, height = inspect_image_bytes(raw)
         if session_id is not None:
             exists = await self.session.scalar(
-                select(ChatSessionModel.id).where(ChatSessionModel.id == session_id)
+                select(ChatSessionModel.id).where(
+                    ChatSessionModel.id == session_id, ChatSessionModel.owner == owner
+                )
             )
             if exists is None:
                 raise NotFoundError("对话会话不存在", code="CHAT_SESSION_NOT_FOUND")
@@ -314,6 +336,7 @@ class ChatService:
         )
 
         row = ChatAttachmentModel(
+            owner=owner,
             session_id=session_id,
             message_id=None,
             filename=sanitize_filename(filename, mime_type),
@@ -332,18 +355,26 @@ class ChatService:
         await self.session.refresh(row)
         return row
 
-    async def get_attachment(self, attachment_id: uuid.UUID) -> ChatAttachmentModel:
-        row = await self.session.get(ChatAttachmentModel, attachment_id)
+    async def get_attachment(
+        self, attachment_id: uuid.UUID, *, owner: str = ""
+    ) -> ChatAttachmentModel:
+        row = (
+            await self.session.execute(
+                select(ChatAttachmentModel).where(
+                    ChatAttachmentModel.id == attachment_id, ChatAttachmentModel.owner == owner
+                )
+            )
+        ).scalar_one_or_none()
         if row is None:
             raise NotFoundError("对话图片附件不存在", code="CHAT_ATTACHMENT_NOT_FOUND")
         return row
 
     async def update_attachment_vision(
-        self, attachment_id: uuid.UUID, body: UpdateChatAttachmentRequest
+        self, attachment_id: uuid.UUID, body: UpdateChatAttachmentRequest, *, owner: str = ""
     ) -> ChatAttachmentModel:
         stmt = (
             select(ChatAttachmentModel)
-            .where(ChatAttachmentModel.id == attachment_id)
+            .where(ChatAttachmentModel.id == attachment_id, ChatAttachmentModel.owner == owner)
             .options(defer(ChatAttachmentModel.data))
         )
         row = (await self.session.execute(stmt)).scalar_one_or_none()
@@ -361,10 +392,12 @@ class ChatService:
         await self.session.refresh(row)
         return row
 
-    async def delete_unbound_attachment(self, attachment_id: uuid.UUID) -> None:
+    async def delete_unbound_attachment(
+        self, attachment_id: uuid.UUID, *, owner: str = ""
+    ) -> None:
         stmt = (
             select(ChatAttachmentModel)
-            .where(ChatAttachmentModel.id == attachment_id)
+            .where(ChatAttachmentModel.id == attachment_id, ChatAttachmentModel.owner == owner)
             .options(defer(ChatAttachmentModel.data))
         )
         row = (await self.session.execute(stmt)).scalar_one_or_none()
@@ -379,12 +412,12 @@ class ChatService:
         await self.session.commit()
 
     async def add_message(
-        self, session_id: uuid.UUID, body: CreateChatMessageRequest
+        self, session_id: uuid.UUID, body: CreateChatMessageRequest, *, owner: str = ""
     ) -> ChatMessageModel:
         chat = (
             await self.session.execute(
                 select(ChatSessionModel)
-                .where(ChatSessionModel.id == session_id)
+                .where(ChatSessionModel.id == session_id, ChatSessionModel.owner == owner)
                 .with_for_update()
             )
         ).scalar_one_or_none()
@@ -408,7 +441,10 @@ class ChatService:
         if unique_attachment_ids:
             att_stmt = (
                 select(ChatAttachmentModel)
-                .where(ChatAttachmentModel.id.in_(unique_attachment_ids))
+                .where(
+                    ChatAttachmentModel.id.in_(unique_attachment_ids),
+                    ChatAttachmentModel.owner == owner,
+                )
                 .options(defer(ChatAttachmentModel.data))
             )
             found = {row.id: row for row in (await self.session.execute(att_stmt)).scalars().all()}
@@ -467,16 +503,23 @@ class ChatService:
         await self.session.commit()
         return await self._load_message(message.id)
 
-    async def get_action_card(self, card_id: uuid.UUID) -> ChatActionCardModel:
-        card = await self.session.get(ChatActionCardModel, card_id)
+    async def get_action_card(
+        self, card_id: uuid.UUID, *, owner: str = ""
+    ) -> ChatActionCardModel:
+        stmt = (
+            select(ChatActionCardModel)
+            .join(ChatSessionModel, ChatActionCardModel.session_id == ChatSessionModel.id)
+            .where(ChatActionCardModel.id == card_id, ChatSessionModel.owner == owner)
+        )
+        card = (await self.session.execute(stmt)).scalar_one_or_none()
         if card is None:
             raise NotFoundError("动作卡片不存在", code="ACTION_CARD_NOT_FOUND")
         return card
 
     async def update_action_card(
-        self, card_id: uuid.UUID, body: UpdateActionCardRequest
+        self, card_id: uuid.UUID, body: UpdateActionCardRequest, *, owner: str = ""
     ) -> ChatActionCardModel:
-        card = await self.get_action_card(card_id)
+        card = await self.get_action_card(card_id, owner=owner)
         if (
             body.status is not None
             and card.status in _TERMINAL_CARD_STATUSES

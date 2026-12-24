@@ -3,18 +3,24 @@ import {
   useCreateRepositoryGroup,
   useDeleteRepository,
   useDeleteRepositoryGroup,
+  useMembers,
   useRepositories,
   useRepositoryGroups,
   useRepositoryRequirements,
   useUpdateRepository,
   useUpdateRepositoryGroup,
 } from "../../api/hooks.ts";
-import { useCloneRepository, type GeneratedRepositorySummary } from "../../api/local.ts";
+import {
+  useCloneRepository,
+  useTeamMode,
+  type GeneratedRepositorySummary,
+} from "../../api/local.ts";
 import type { Repository, RepositoryGroup } from "../../api/types.ts";
 import { ApiClientError } from "../../api/client.ts";
 import {
   FolderKanban,
   GitBranch,
+  GripVertical,
   Layers,
   Pencil,
   Plus,
@@ -26,6 +32,14 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { AppShell } from "../../components/AppShell.tsx";
+import { endEntityDrag, startEntityDrag } from "../../lib/entity-dnd.ts";
+import {
+  buildMemberDisplayMap,
+  matchesOwnerFilter,
+  OwnerBadge,
+  OwnerFilterBar,
+  useOwnerFilter,
+} from "../../components/OwnerFilter.tsx";
 import {
   Empty,
   ErrorState,
@@ -332,13 +346,30 @@ export function RepositoriesPage() {
                     return (
                       <Link
                         className={
-                          "repo-list-row" + (activeGroup ? " is-group-view" : " is-all-view")
+                          "repo-list-row is-draggable-entity" +
+                          (activeGroup ? " is-group-view" : " is-all-view")
                         }
                         to={"/repositories/" + repo.id}
                         key={repo.id}
+                        draggable
+                        onDragStart={(event) =>
+                          startEntityDrag(event, {
+                            type: "repository",
+                            id: repo.id,
+                            label: repo.alias,
+                          })
+                        }
+                        onDragEnd={endEntityDrag}
                       >
                         <div className="repo-row-main">
                           <div className="repo-row-head">
+                            <span
+                              className="entity-drag-grip"
+                              aria-hidden="true"
+                              title="拖动仓库到底部对话框快速引用"
+                            >
+                              <GripVertical size={13} />
+                            </span>
                             <GitBranch size={14} className="repo-row-icon" />
                             <h2 className="repo-row-alias">{repo.alias}</h2>
                             {repo.subpath ? (
@@ -487,6 +518,8 @@ export function RepositoryDetailPage() {
   const { id = "" } = useParams();
   const repositories = useRepositories(100);
   const linked = useRepositoryRequirements(id);
+  const teamMode = useTeamMode();
+  const members = useMembers(teamMode.enabled);
   const update = useUpdateRepository();
   const remove = useDeleteRepository();
   const clone = useCloneRepository();
@@ -494,6 +527,16 @@ export function RepositoryDetailPage() {
   const registered = Boolean((useLocation().state as { registered?: boolean } | null)?.registered);
   const item = repositories.data?.items.find((row) => row.id === id);
   const [editing, setEditing] = useState(false);
+  const currentMember = teamMode.currentMember;
+  const [ownerFilter, setOwnerFilter] = useOwnerFilter(currentMember);
+  const memberMap = useMemo(
+    () => buildMemberDisplayMap(members.data?.items),
+    [members.data?.items],
+  );
+  const linkedItems = Array.isArray(linked.data) ? linked.data : [];
+  const visibleLinked = linkedItems.filter((requirement) =>
+    matchesOwnerFilter(requirement.owner, ownerFilter, currentMember),
+  );
   return (
     <AppShell>
       <section className="page enter unified-detail repository-detail repository-focused">
@@ -587,22 +630,53 @@ export function RepositoryDetailPage() {
               <RepositorySummary repository={item} />
               <div className="panel repository-requirements-panel">
                 <div className="panel-heading">
-                  <h3>关联需求</h3>
-                  <span>{(linked.data ?? []).length}</span>
+                  <div className="vd-panel-title">
+                    <h3>关联需求</h3>
+                    <span>
+                      {visibleLinked.length !== linkedItems.length
+                        ? `${visibleLinked.length}/${linkedItems.length}`
+                        : linkedItems.length}
+                    </span>
+                  </div>
+                  {linkedItems.length > 0 ? (
+                    <OwnerFilterBar
+                      compact
+                      value={ownerFilter}
+                      onChange={setOwnerFilter}
+                      members={members.data?.items}
+                      currentMember={currentMember}
+                      ownersInList={linkedItems.map((req) => req.owner)}
+                      ariaLabel="按负责人筛选关联需求"
+                    />
+                  ) : null}
                 </div>
                 <div className="repository-requirement-list">
-                  {(linked.data ?? []).length ? (
-                    linked.data?.map((requirement) => (
+                  {visibleLinked.length ? (
+                    visibleLinked.map((requirement) => (
                       <Link
                         className="repository-requirement-row"
                         key={requirement.id}
                         to={"/requirements/" + requirement.id}
                       >
                         <b>{requirement.key}</b>
-                        <strong>{requirement.title}</strong>
+                        <span className="vr-req-main">
+                          <strong>{requirement.title}</strong>
+                          {ownerFilter !== "mine" ? (
+                            <OwnerBadge
+                              owner={requirement.owner}
+                              memberMap={memberMap}
+                              currentMember={currentMember}
+                            />
+                          ) : null}
+                        </span>
                         <Icon name="arrow" />
                       </Link>
                     ))
+                  ) : linkedItems.length > 0 ? (
+                    <p className="muted">
+                      当前负责人视角下暂无关联需求，切换为「全部」可查看其余 {linkedItems.length}{" "}
+                      条需求。
+                    </p>
                   ) : (
                     <p className="muted">尚未关联需求</p>
                   )}

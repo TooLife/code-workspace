@@ -77,7 +77,7 @@ class NotificationService:
         return await self.list_channels()
 
     async def delete_purpose(self, purpose: str) -> list[NotificationChannelModel]:
-        if purpose not in {"plan", "review"}:
+        if purpose not in {"plan", "review", "team"}:
             raise AppError("功能无效")
         await self.session.execute(
             delete(NotificationChannelModel).where(NotificationChannelModel.purpose == purpose)

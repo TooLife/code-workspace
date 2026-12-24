@@ -32,11 +32,16 @@ ActionIntent = Literal[
     "call_mcp_tool",
     "upsert_mcp_server",
     "system_upgrade",
+    "configure_user",
+    "create_handoff",
+    "send_team_reminder",
+    "start_deploy_watch",
+    "system_control",
 ]
 
 
 class ChatMention(BaseModel):
-    type: Literal["requirement", "repository", "workspace", "release"]
+    type: Literal["requirement", "repository", "workspace", "release", "member"]
     id: str = Field(min_length=1, max_length=120)
     label: str = Field(min_length=1, max_length=200)
 
@@ -146,6 +151,7 @@ class UpdateChatSessionRequest(BaseModel):
 
 class ChatSessionSummaryResponse(BaseModel):
     id: uuid.UUID
+    owner: str = ""
     title: str
     pinned: bool
     last_message_at: datetime | None = None

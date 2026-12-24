@@ -15,6 +15,7 @@ class RequirementModel(TimestampMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     key: Mapped[str] = mapped_column(String(64), unique=True)
     title: Mapped[str] = mapped_column(String(200))
+    owner: Mapped[str] = mapped_column(String(64), default="", server_default="", index=True)
     content_md: Mapped[str] = mapped_column(Text, default="")
     predev_analysis_md: Mapped[str] = mapped_column(Text, default="")
     predev_analysis_json: Mapped[str] = mapped_column(Text, default="")

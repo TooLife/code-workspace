@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { isNewerVersion } from "./semver.ts";
@@ -24,6 +25,23 @@ export function isLoopbackOrigin(apiOrigin: string): boolean {
     const parsed = new URL(apiOrigin);
     const host = parsed.hostname.toLowerCase();
     return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+export function isLocalMachineOrigin(
+  apiOrigin: string,
+  machineHostname: string = os.hostname(),
+): boolean {
+  if (isLoopbackOrigin(apiOrigin)) return true;
+  try {
+    const parsed = new URL(apiOrigin);
+    const host = parsed.hostname.toLowerCase();
+    const localName = machineHostname.trim().toLowerCase();
+    if (!localName) return false;
+    const bare = localName.replace(/\.local$/i, "");
+    return host === localName || host === bare || host === `${bare}.local`;
   } catch {
     return false;
   }
@@ -63,6 +81,7 @@ function normalizeSchemaStatus(value?: string): BackendSchemaStatus {
 
 export async function probeBackendTopology(options: {
   apiOrigin: string;
+  apiHeaders?: Record<string, string>;
   clientRepoRoot: string;
   clientVersion: string;
   fetchImpl?: typeof fetch;
@@ -73,7 +92,7 @@ export async function probeBackendTopology(options: {
   const fetchImpl = options.fetchImpl ?? fetch;
   const platform = options.platform ?? process.platform;
   const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
-  const loopback = isLoopbackOrigin(options.apiOrigin);
+  const loopback = isLocalMachineOrigin(options.apiOrigin);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3000);
@@ -81,7 +100,11 @@ export async function probeBackendTopology(options: {
 
   try {
     const url = new URL("/api/system/version", options.apiOrigin).toString();
-    const response = await fetchImpl(url, { method: "GET", signal: controller.signal });
+    const response = await fetchImpl(url, {
+      method: "GET",
+      ...(options.apiHeaders ? { headers: options.apiHeaders } : {}),
+      signal: controller.signal,
+    });
     if (!response.ok) {
       // 老版本后端可能尚未提供 /api/system/version，再补查 /health 判断是否可达
       const healthRes = await fetchImpl(new URL("/health", options.apiOrigin).toString(), {

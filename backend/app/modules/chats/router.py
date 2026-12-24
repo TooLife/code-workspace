@@ -4,6 +4,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
+from app.api.context import RequestContext, require_api_context
 from app.api.deps import chat_service
 from app.core.exceptions import LocalExecutionRequired
 from app.modules.chats.image_utils import build_content_disposition
@@ -38,9 +39,10 @@ async def list_sessions(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
     q: str | None = Query(default=None, max_length=200),
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> PaginatedChatSessionsResponse:
-    rows, total = await service.list_sessions(page, page_size, query=q)
+    rows, total = await service.list_sessions(page, page_size, query=q, owner=ctx.member)
     return PaginatedChatSessionsResponse(
         items=[present_session_summary(row) for row in rows],
         total=total,
@@ -52,9 +54,10 @@ async def list_sessions(
 @router.post("", response_model=ChatSessionSummaryResponse, status_code=201)
 async def create_session(
     body: CreateChatSessionRequest,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatSessionSummaryResponse:
-    row = await service.create_session(body)
+    row = await service.create_session(body, owner=ctx.member)
     return present_session_summary(row)
 
 
@@ -63,9 +66,12 @@ async def search_messages(
     q: str = Query(min_length=1, max_length=200),
     session_id: uuid.UUID | None = Query(default=None),
     limit: int = Query(default=12, ge=1, le=50),
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatMessageSearchResponse:
-    items, total = await service.search_messages(q, session_id=session_id, limit=limit)
+    items, total = await service.search_messages(
+        q, session_id=session_id, limit=limit, owner=ctx.member
+    )
     return ChatMessageSearchResponse(query=q.strip(), items=items, total=total)
 
 
@@ -74,10 +80,13 @@ async def upload_attachment(
     request: Request,
     filename: str | None = Query(default=None, max_length=255),
     session_id: uuid.UUID | None = Query(default=None),
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatAttachmentResponse:
     raw = await request.body()
-    row = await service.create_attachment(raw, filename=filename, session_id=session_id)
+    row = await service.create_attachment(
+        raw, filename=filename, session_id=session_id, owner=ctx.member
+    )
     return present_attachment(row)
 
 
@@ -85,12 +94,13 @@ async def upload_attachment(
 async def download_attachment(
     attachment_id: uuid.UUID,
     request: Request,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> Response:
-    row = await service.get_attachment(attachment_id)
+    row = await service.get_attachment(attachment_id, owner=ctx.member)
     etag = f'"{row.sha256}"'
     headers = {
-        "Cache-Control": "public, max-age=31536000, immutable",
+        "Cache-Control": "private, max-age=31536000, immutable",
         "ETag": etag,
         "X-Content-Type-Options": "nosniff",
         "Content-Disposition": build_content_disposition(row.filename),
@@ -105,61 +115,68 @@ async def download_attachment(
 async def update_attachment_vision(
     attachment_id: uuid.UUID,
     body: UpdateChatAttachmentRequest,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatAttachmentResponse:
-    row = await service.update_attachment_vision(attachment_id, body)
+    row = await service.update_attachment_vision(attachment_id, body, owner=ctx.member)
     return present_attachment(row)
 
 
 @router.delete("/attachments/{attachment_id}", status_code=204)
 async def delete_attachment(
     attachment_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> Response:
-    await service.delete_unbound_attachment(attachment_id)
+    await service.delete_unbound_attachment(attachment_id, owner=ctx.member)
     return Response(status_code=204)
 
 
 @router.get("/actions/{card_id}", response_model=ChatActionCardResponse)
 async def get_action_card(
     card_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatActionCardResponse:
-    return present_action_card(await service.get_action_card(card_id))
+    return present_action_card(await service.get_action_card(card_id, owner=ctx.member))
 
 
 @router.patch("/actions/{card_id}", response_model=ChatActionCardResponse)
 async def update_action_card(
     card_id: uuid.UUID,
     body: UpdateActionCardRequest,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatActionCardResponse:
-    return present_action_card(await service.update_action_card(card_id, body))
+    return present_action_card(await service.update_action_card(card_id, body, owner=ctx.member))
 
 
 @router.get("/{session_id}", response_model=ChatSessionDetailResponse)
 async def get_session(
     session_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatSessionDetailResponse:
-    return present_session_detail(await service.get_session(session_id))
+    return present_session_detail(await service.get_session(session_id, owner=ctx.member))
 
 
 @router.patch("/{session_id}", response_model=ChatSessionSummaryResponse)
 async def update_session(
     session_id: uuid.UUID,
     body: UpdateChatSessionRequest,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatSessionSummaryResponse:
-    return present_session_summary(await service.update_session(session_id, body))
+    return present_session_summary(await service.update_session(session_id, body, owner=ctx.member))
 
 
 @router.delete("/{session_id}", status_code=204)
 async def delete_session(
     session_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> Response:
-    await service.delete_session(session_id)
+    await service.delete_session(session_id, owner=ctx.member)
     return Response(status_code=204)
 
 
@@ -167,9 +184,10 @@ async def delete_session(
 async def add_message(
     session_id: uuid.UUID,
     body: CreateChatMessageRequest,
+    ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> ChatMessageResponse:
-    return present_message(await service.add_message(session_id, body))
+    return present_message(await service.add_message(session_id, body, owner=ctx.member))
 
 
 @router.post("/{session_id}/turns")

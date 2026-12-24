@@ -7,6 +7,7 @@ export type PredevCollisionItem = {
   requirement_id: string;
   requirement_key: string;
   requirement_title: string;
+  owner?: string;
   shared_repository_ids?: string[];
   shared_repository_aliases: string[];
   workspace_slugs?: string[];
@@ -48,6 +49,7 @@ export type Requirement = {
   id: string;
   key: string;
   title: string;
+  owner?: string;
   content_md: string;
   predev_analysis_md?: string;
   predev_analysis_json?: string;
@@ -154,6 +156,13 @@ export type RepositoryGroup = {
   updated_at?: string;
 };
 
+export type RepositoryPipelineConfig = {
+  ci_project_key?: string;
+  argocd_app_test?: string;
+  argocd_app_staging?: string;
+  wiki_url?: string;
+};
+
 export type Repository = {
   id: string;
   alias: string;
@@ -166,6 +175,7 @@ export type Repository = {
   ai_summary_head?: string;
   ai_summary_error?: string;
   ai_summary_updated_at?: string | null;
+  pipeline_config?: RepositoryPipelineConfig;
   groups?: RepositoryGroupBrief[];
 };
 
@@ -173,13 +183,40 @@ export type Review = {
   id: string;
   release_id: string;
   result: string;
+  reviewer?: string;
   summary: string;
 };
+
+export type MemberImHandles = {
+  wecom_userid?: string;
+  mobile?: string;
+  feishu_open_id?: string;
+};
+
+export type TeamMember = {
+  slug: string;
+  display_name: string;
+  aliases: string[];
+  im_handles?: MemberImHandles;
+  active_requirement_count: number;
+  active_workspace_count: number;
+  last_seen_at?: string | null;
+};
+
+export type ClaimUnownedResult = {
+  member: string;
+  requirements: number;
+  workspaces: number;
+  chat_sessions: number;
+  chat_attachments: number;
+};
+
+export type NotificationPurpose = "plan" | "review" | "team";
 
 export type NotificationChannel = {
   id: string;
   platform: string;
-  purpose?: string;
+  purpose?: NotificationPurpose;
   webhook: string;
   secret_set: boolean;
 };
@@ -187,6 +224,7 @@ export type NotificationChannel = {
 export type WorkspaceDefinition = {
   id: string;
   slug: string;
+  owner?: string;
   description: string;
   kind: string;
   requirement_id?: string | null;

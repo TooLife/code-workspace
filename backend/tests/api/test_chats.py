@@ -706,3 +706,108 @@ async def test_chat_attachment_lifecycle_vision_summary_and_security(client, ses
     assert (await client.delete(f"/api/chats/{session_id}")).status_code == 204
     assert (await client.get(f"/api/chats/attachments/{att['id']}")).status_code == 404
 
+
+@pytest.mark.anyio
+async def test_chat_mentions_member_and_configure_user_action_card(client):
+    created = await client.post("/api/chats", json={"title": "团队协同与配置"})
+    assert created.status_code == 201
+    session_id = created.json()["id"]
+
+    user_msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={
+            "role": "user",
+            "content_md": "看看 @Alice 这周有哪些需求",
+            "mentions": [{"type": "member", "id": "alice", "label": "Alice"}],
+        },
+    )
+    assert user_msg.status_code == 201
+    assert user_msg.json()["mentions"] == [{"type": "member", "id": "alice", "label": "Alice"}]
+
+    assistant_msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已探测本机环境，请核对下方配置卡片。",
+            "action_cards": [
+                {
+                    "intent": "configure_user",
+                    "title": "配置本机成员与团队共享",
+                    "payload": {
+                        "api_origin": "http://192.168.1.10:8000",
+                        "member": "jason",
+                        "display_name": "Jason",
+                        "aliases": ["杰森"],
+                    },
+                    "preview": {"is_onboarding": False},
+                }
+            ],
+        },
+    )
+    assert assistant_msg.status_code == 201
+    card = assistant_msg.json()["action_cards"][0]
+    assert card["intent"] == "configure_user"
+    assert card["status"] == "pending"
+
+    updated = await client.patch(
+        f"/api/chats/actions/{card['id']}",
+        json={
+            "status": "succeeded",
+            "result": {"member": "jason", "effective_api_origin": "http://192.168.1.10:8000"},
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "succeeded"
+    assert updated.json()["result"]["member"] == "jason"
+
+
+@pytest.mark.anyio
+async def test_chat_action_cards_accept_system_control_intent(client):
+    created = await client.post("/api/chats", json={"title": "全系统对话控制卡片"})
+    assert created.status_code == 201
+    session_id = created.json()["id"]
+
+    msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已为你关闭团队协作模式，如需恢复可一键撤销。",
+            "action_cards": [
+                {
+                    "intent": "system_control",
+                    "title": "团队协作模式已关闭",
+                    "payload": {
+                        "operation": "set_team_mode",
+                        "params": {"enabled": True},
+                    },
+                    "preview": {
+                        "operation": "set_team_mode",
+                        "quick_receipt": True,
+                        "applied": True,
+                    },
+                }
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    card = msg.json()["action_cards"][0]
+    assert card["intent"] == "system_control"
+    assert card["status"] == "pending"
+
+    updated = await client.patch(
+        f"/api/chats/actions/{card['id']}",
+        json={
+            "status": "succeeded",
+            "result": {
+                "operation": "set_team_mode",
+                "enabled": True,
+                "client_effects": [{"type": "team_mode_changed", "enabled": True}],
+            },
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "succeeded"
+    assert updated.json()["result"]["enabled"] is True
+
+
+

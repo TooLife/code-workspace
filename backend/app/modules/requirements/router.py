@@ -4,9 +4,11 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, Response
 
-from app.api.deps import release_service, requirement_service
+from app.api.context import RequestContext, require_api_context
+from app.api.deps import member_service, release_service, requirement_service
 from app.core.exceptions import AppError
 from app.modules.archive.guard import reject_archived_mutation
+from app.modules.members.service import MemberService
 from app.modules.releases.schemas import (
     PlanPreviewResponse,
     ReleaseResponse,
@@ -39,10 +41,18 @@ async def list_requirements(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     include_archived: bool = False,
+    owner: str | None = Query(default=None, max_length=64),
+    q: str | None = Query(default=None, max_length=200),
     service: RequirementService = Depends(requirement_service),
+    members: MemberService = Depends(member_service),
 ) -> PaginatedRequirementsResponse:
+    resolved_owner = await members.resolve_member_slug(owner) if owner is not None else None
     rows, total = await service.list_requirements(
-        page, page_size, include_archived=include_archived
+        page,
+        page_size,
+        include_archived=include_archived,
+        owner=resolved_owner,
+        query=q,
     )
     return PaginatedRequirementsResponse(
         items=[RequirementResponse.model_validate(row, from_attributes=True) for row in rows],
@@ -55,9 +65,10 @@ async def list_requirements(
 @router.post("", response_model=RequirementResponse, status_code=201)
 async def create_requirement(
     body: CreateRequirementRequest,
+    ctx: RequestContext = Depends(require_api_context),
     service: RequirementService = Depends(requirement_service),
 ) -> RequirementResponse:
-    row = await service.create_requirement(body)
+    row = await service.create_requirement(body, default_owner=ctx.member)
     return RequirementResponse.model_validate(row, from_attributes=True)
 
 
@@ -71,9 +82,10 @@ async def get_next_draft_key(
 @router.post("/import", response_model=ImportRequirementsResponse)
 async def import_requirements(
     body: ImportRequirementsRequest,
+    ctx: RequestContext = Depends(require_api_context),
     service: RequirementService = Depends(requirement_service),
 ) -> ImportRequirementsResponse:
-    return await service.import_requirements(body)
+    return await service.import_requirements(body, default_owner=ctx.member)
 
 
 @router.get("/collisions", response_model=RequirementCollisionsResponse)

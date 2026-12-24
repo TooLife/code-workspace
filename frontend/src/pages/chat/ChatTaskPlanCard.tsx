@@ -69,6 +69,11 @@ const INTENT_TAG_LABEL: Record<SingleActionIntent, string> = {
   call_mcp_tool: "调用 MCP 工具",
   upsert_mcp_server: "配置 MCP Server",
   system_upgrade: "系统升级",
+  configure_user: "配置本机用户",
+  create_handoff: "发起 Agent 交付",
+  send_team_reminder: "公共群 @提醒",
+  start_deploy_watch: "追踪构建部署",
+  system_control: "系统控制",
 };
 
 const UPDATE_INTENTS = new Set<SingleActionIntent>([
@@ -86,6 +91,10 @@ const WORKFLOW_INTENTS = new Set<SingleActionIntent>([
   "call_mcp_tool",
   "upsert_mcp_server",
   "system_upgrade",
+  "configure_user",
+  "create_handoff",
+  "send_team_reminder",
+  "start_deploy_watch",
 ]);
 
 function readTasks(card: ChatActionCard): TaskPlanItem[] {

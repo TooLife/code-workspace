@@ -44,6 +44,8 @@ const ACTIVE_STAGES = new Set<UpdateStage>([
 export type UpdateManagerOptions = {
   home: string;
   apiOrigin: string;
+  getApiOrigin?: () => string;
+  getApiHeaders?: () => Record<string, string>;
   repoRoot?: string;
   repoSlug?: string;
   listenConfig?: { host: string; port: number };
@@ -205,13 +207,15 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       ? ""
       : job.error + (job.rolledBack ? "（已自动回滚至原版本）" : "");
 
+    const resolvedApiOrigin = options.getApiOrigin?.() || options.apiOrigin;
+    const apiHeaders = options.getApiHeaders?.() ?? {};
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const res = await fetchImpl(
-          new URL(`/api/chats/actions/${encodeURIComponent(job.actionCardId)}`, options.apiOrigin),
+          new URL(`/api/chats/actions/${encodeURIComponent(job.actionCardId)}`, resolvedApiOrigin),
           {
             method: "PATCH",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...apiHeaders },
             body: JSON.stringify({ status, result, error_message: errorMessage }),
           },
         );
@@ -276,8 +280,10 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       env,
       platform,
     });
+    const resolvedApiOrigin = options.getApiOrigin?.() || options.apiOrigin;
     const backend = await probeBackendTopology({
-      apiOrigin: options.apiOrigin,
+      apiOrigin: resolvedApiOrigin,
+      apiHeaders: options.getApiHeaders?.(),
       clientRepoRoot: repoRoot,
       clientVersion: preflight.currentVersion,
       fetchImpl,
@@ -551,7 +557,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
       host: options.listenConfig?.host || "127.0.0.1",
       port: options.listenConfig?.port || 4317,
       repoRoot,
-      apiOrigin: options.apiOrigin,
+      apiOrigin: options.getApiOrigin?.() || options.apiOrigin,
       gitExe,
       gitFetchTarget: fetchTarget,
       backendPid: plan.backend.pid,
@@ -583,7 +589,7 @@ export function createUpdateManager(options: UpdateManagerOptions) {
         const outcome = await executeUpdatePipeline({
           repoRoot,
           home: options.home,
-          apiOrigin: options.apiOrigin,
+          apiOrigin: options.getApiOrigin?.() || options.apiOrigin,
           targetTag: plan.targetTag,
           targetVersion: plan.targetVersion,
           fromVersion: plan.currentVersion,

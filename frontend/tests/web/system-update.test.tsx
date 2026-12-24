@@ -184,6 +184,7 @@ test("侧边栏发现新版本时亮起更新标识，点击打开升级弹窗�
     </QueryClientProvider>,
   );
 
+  fireEvent.click(screen.getByRole("button", { name: "打开叠层菜单" }));
   const trigger = await screen.findByRole("button", {
     name: /发现新版本 v0\.2\.0，点击自动安装并重启/,
   });

@@ -23,12 +23,18 @@ import { Link } from "react-router-dom";
 import remarkGfm from "remark-gfm";
 import { useAgentSkills } from "../../api/chat.ts";
 import { ApiClientError } from "../../api/client.ts";
+import { buildMemberDisplayMap, OwnerBadge } from "../../components/OwnerFilter.tsx";
 import {
   useClearRequirementPredevAnalysis,
+  useMembers,
   useRequirementCollisions,
   useUpdateRequirement,
 } from "../../api/hooks.ts";
-import { useRequirementPredevJob, useTriggerRequirementPredevAnalysis } from "../../api/local.ts";
+import {
+  useRequirementPredevJob,
+  useTeamMode,
+  useTriggerRequirementPredevAnalysis,
+} from "../../api/local.ts";
 import type { PredevAnalysisStructured, Requirement } from "../../api/types.ts";
 import { formatShortStamp, notify } from "../../components/Ui.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
@@ -81,6 +87,13 @@ export function RequirementPredevPanel({
   const trigger = useTriggerRequirementPredevAnalysis();
   const clear = useClearRequirementPredevAnalysis();
   const updateReq = useUpdateRequirement();
+  const teamMode = useTeamMode();
+  const membersQuery = useMembers(teamMode.enabled);
+  const currentMember = teamMode.currentMember;
+  const memberMap = useMemo(
+    () => buildMemberDisplayMap(membersQuery.data?.items),
+    [membersQuery.data?.items],
+  );
   const jobQuery = useRequirementPredevJob(
     requirement.id,
     !readOnly && !requirement.cancelled_at && canRunImpactAnalysis,
@@ -309,6 +322,11 @@ export function RequirementPredevPanel({
                     <Link className="rd-collision-title" to={"/requirements/" + hit.requirement_id}>
                       {hit.requirement_title}
                     </Link>
+                    <OwnerBadge
+                      owner={hit.owner}
+                      memberMap={memberMap}
+                      currentMember={currentMember}
+                    />
                     <span className="rd-collision-release">
                       {hit.release_name ? `排期 ${hit.release_name}` : "待排期"}
                     </span>

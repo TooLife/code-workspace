@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AppShell } from "../../src/components/AppShell.tsx";
+import { SettingsPage } from "../../src/pages/settings/SettingsPage.tsx";
 import {
   clearSessionRunning,
   markSessionRunning,
   resetChatDraftStore,
 } from "../../src/lib/chat-draft-store.ts";
+import { resetThemeStoreForTests } from "../../src/lib/theme-store.ts";
 
 beforeEach(() => {
   resetChatDraftStore();
@@ -21,7 +23,7 @@ function json(body: unknown) {
   };
 }
 
-test("左侧导航栏支持折叠展开持久化、展示业务计数与历史对话搜索", async () => {
+test("无边栏苹果毛玻璃外壳支持 #05 透视叠牌开关、业务计数、牌内历史搜索与浅深主题切换", async () => {
   const store = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => store.get(key) ?? null,
@@ -33,6 +35,7 @@ test("左侧导航栏支持折叠展开持久化、展示业务计数与历史�
     },
     clear: () => store.clear(),
   });
+  resetThemeStoreForTests();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
@@ -73,7 +76,7 @@ test("左侧导航栏支持折叠展开持久化、展示业务计数与历史�
   );
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const { container } = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/chat"]}>
         <Routes>
@@ -90,31 +93,48 @@ test("左侧导航栏支持折叠展开持久化、展示业务计数与历史�
     </QueryClientProvider>,
   );
 
-  expect(await screen.findByText("创建订单限流需求")).toBeTruthy();
-  expect(screen.getByText("glm-5.3-flash")).toBeTruthy();
-  expect(
-    screen.getByRole("navigation", { name: "工作台" }).textContent?.replace(/\s/g, ""),
-  ).toContain("仓库1");
+  // 无固定侧边栏与移动端顶栏
+  expect(container.querySelector(".app-sidebar")).toBeNull();
+  expect(container.querySelector(".mobile-bar")).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "叠层导航菜单" })).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "搜索对话" }));
-  fireEvent.change(screen.getByLabelText("搜索历史对话"), { target: { value: "排期" } });
+  // 点击左侧 52px 叠层按钮展开 #05 透视叠牌
+  fireEvent.click(screen.getByRole("button", { name: "打开叠层菜单" }));
+  const stageDialog = await screen.findByRole("dialog", { name: "叠层导航菜单" });
+  expect(await within(stageDialog).findByText("glm-5.3-flash")).toBeTruthy();
+  const nav = within(stageDialog).getByRole("navigation", { name: "工作台" });
+  expect(within(nav).getByRole("link", { name: /仓库/ }).textContent).toContain("1");
+
+  // 牌内展开并搜索历史对话
+  fireEvent.click(within(stageDialog).getByRole("button", { name: "搜索对话" }));
+  expect(await within(stageDialog).findByText("创建订单限流需求")).toBeTruthy();
+  fireEvent.change(within(stageDialog).getByLabelText("搜索历史对话"), {
+    target: { value: "排期" },
+  });
   await waitFor(() => {
-    expect(screen.queryByText("创建订单限流需求")).toBeNull();
-    expect(screen.getByText("V1.9.15 版本排期")).toBeTruthy();
+    expect(within(stageDialog).queryByText("创建订单限流需求")).toBeNull();
+    expect(within(stageDialog).getByText("V1.9.15 版本排期")).toBeTruthy();
   });
 
-  fireEvent.click(screen.getByRole("button", { name: "折叠侧边栏" }));
-  expect(localStorage.getItem("cwm.sidebar.collapsed")).toBe("1");
-  expect(screen.getByRole("button", { name: "展开侧边栏" })).toBeTruthy();
-  expect(screen.queryByText("历史对话")).toBeNull();
+  // 切换深色/浅色苹果毛玻璃并持久化
+  fireEvent.click(within(stageDialog).getByRole("button", { name: "切换深色毛玻璃" }));
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(localStorage.getItem("cwm.appearance.theme")).toBe("dark");
 
-  fireEvent.click(screen.getByRole("button", { name: "展开侧边栏" }));
-  expect(localStorage.getItem("cwm.sidebar.collapsed")).toBe("0");
-  expect(await screen.findByText("历史对话")).toBeTruthy();
+  fireEvent.click(within(stageDialog).getByRole("button", { name: "切换浅色毛玻璃" }));
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(localStorage.getItem("cwm.appearance.theme")).toBe("light");
+
+  // 按 Escape 收起，按 ⌘B 重新展开
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "叠层导航菜单" })).toBeNull();
+
+  fireEvent.keyDown(window, { key: "b", metaKey: true });
+  expect(screen.getByRole("dialog", { name: "叠层导航菜单" })).toBeTruthy();
   vi.unstubAllGlobals();
 });
 
-test("左侧历史对话在会话进行中（后台或前台流式）时展示 Beautiful UI 进行中标识", async () => {
+test("叠牌内历史对话在会话进行中（后台或前台流式）时展示 Beautiful UI 进行中标识", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
@@ -184,6 +204,9 @@ test("左侧历史对话在会话进行中（后台或前台流式）时展示 B
     </QueryClientProvider>,
   );
 
+  fireEvent.click(screen.getByRole("button", { name: "打开叠层菜单" }));
+  fireEvent.click(screen.getByRole("button", { name: /历史对话/ }));
+
   const row1Link = await screen.findByRole("link", {
     name: /录入需求：新品准入的审核流程接入企微应用消息/,
   });
@@ -210,6 +233,95 @@ test("左侧历史对话在会话进行中（后台或前台流式）时展示 B
   await waitFor(() => {
     expect(row2Link.closest(".sidebar-chat-row")?.getAttribute("data-running")).toBeNull();
   });
+
+  vi.unstubAllGlobals();
+});
+
+test("聚焦底栏快捷输入框时叠层按钮无缝融入底栏左端，且设置页外观与毛玻璃支持三档切换", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    clear: () => store.clear(),
+  });
+  resetThemeStoreForTests();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target === "/local/settings") {
+        return json({
+          root: "/tmp/work",
+          git: "git",
+          tools: {},
+          paths: { workspaces: "/tmp/work", reports: "/tmp/r", skills: "/tmp/s" },
+          ai: { baseUrl: "https://llm.test", model: "glm-5.3-flash", apiKeySet: true },
+          aiProfiles: [],
+          aiRouting: {},
+          mcpServers: [],
+          disabledTools: [],
+          disabledSkills: [],
+        });
+      }
+      if (target === "/api/notifications") return json([]);
+      if (target === "/api/settings/version-numbering") {
+        return json({
+          enabled: true,
+          baseline: "V1.9.12",
+          start_version: "V1.9.12",
+          latest: "",
+          published_count: 0,
+          items: [],
+        });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/settings#settings-appearance"]}>
+        <Routes>
+          <Route path="/settings" element={<SettingsPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  // 静止态：外侧 52px 叠层按钮可见，未融入底栏
+  expect(container.querySelector(".glass-dock-row.is-editing")).toBeNull();
+  expect(container.querySelector(".glass-embedded-orb-btn")).toBeNull();
+
+  // 聚焦底栏快捷输入框：外侧叠层收起，叠层按钮无缝融入底栏左端，且仍可一键打开 #05 叠牌
+  const quickInput = await screen.findByLabelText("快捷对话输入框");
+  fireEvent.focus(quickInput);
+  expect(container.querySelector(".glass-dock-row.is-editing")).toBeTruthy();
+  expect(container.querySelector(".glass-embedded-orb-btn")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "打开叠层菜单" }));
+  expect(screen.getByRole("dialog", { name: "叠层导航菜单" })).toBeTruthy();
+  fireEvent.keyDown(window, { key: "Escape" });
+
+  // 按 Escape 收起快捷输入框后回到静止态
+  fireEvent.keyDown(quickInput, { key: "Escape" });
+  expect(container.querySelector(".glass-dock-row.is-editing")).toBeNull();
+
+  // 设置页「外观与毛玻璃」三档切换
+  const darkRadio = await screen.findByRole("radio", { name: /深色苹果毛玻璃/ });
+  fireEvent.click(darkRadio);
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(localStorage.getItem("cwm.appearance.theme")).toBe("dark");
+
+  const lightRadio = screen.getByRole("radio", { name: /浅色苹果毛玻璃/ });
+  fireEvent.click(lightRadio);
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(localStorage.getItem("cwm.appearance.theme")).toBe("light");
 
   vi.unstubAllGlobals();
 });

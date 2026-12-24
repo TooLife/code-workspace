@@ -83,15 +83,13 @@ test("工作台用卡片列出 Workspace", async () => {
   renderWorkbench();
   expect(await screen.findByRole("heading", { name: "交易平台-新产品准入" })).toBeTruthy();
   expect(screen.getByText("requirement-33019")).toBeTruthy();
-  expect(
-    screen.getByRole("navigation", { name: "工作台" }).textContent?.replace(/\s/g, ""),
-  ).toContain("工作台1");
   expect(screen.getByText("已关联 · 33019")).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "zhhcs" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "打开叠层菜单" }));
+  const nav = screen.getByRole("navigation", { name: "工作台" });
+  expect(within(nav).getByRole("link", { name: /工作台/ }).textContent).toContain("1");
   await waitFor(() => {
-    expect(
-      screen.getByRole("navigation", { name: "工作台" }).textContent?.replace(/\s/g, ""),
-    ).toContain("仓库1");
+    expect(within(nav).getByRole("link", { name: /仓库/ }).textContent).toContain("1");
   });
   fireEvent.change(screen.getByLabelText("搜索"), { target: { value: "trade-api" } });
   expect(screen.getByRole("heading", { name: "交易平台-新产品准入" })).toBeTruthy();

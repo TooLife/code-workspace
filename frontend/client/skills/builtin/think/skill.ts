@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { clientBackendFetch } from "../../../api-client.ts";
 import { fetchRepositoryGroups } from "../../../agent-tool-helpers.ts";
 import {
   EvidenceLedger,
@@ -39,9 +40,10 @@ async function fetchRepoCollisions(
 ): Promise<PredevCollisionWarning[]> {
   if (repoIds.length === 0) return [];
   const query = new URLSearchParams({ repository_ids: repoIds.join(",") });
-  const res = await fetch(`${apiOrigin}/api/requirements/collisions?${query.toString()}`).catch(
-    () => null,
-  );
+  const res = await clientBackendFetch(
+    apiOrigin,
+    `/api/requirements/collisions?${query.toString()}`,
+  ).catch(() => null);
   if (!res?.ok) return [];
   const body = (await res.json().catch(() => null)) as { items?: unknown } | null;
   return normalizeCollisionWarnings(body?.items);

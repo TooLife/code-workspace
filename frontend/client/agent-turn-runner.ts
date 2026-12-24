@@ -3,12 +3,13 @@ import type {
   ChatAgentStep,
   ChatAgentTurnUsage,
   ChatAttachmentMeta,
+  ClientUiEffect,
 } from "./runtime/index.ts";
 
 export type ActiveTurnKind = "chat" | "skill";
 
 export type ActiveTurnMention = {
-  type: "requirement" | "repository" | "workspace" | "release";
+  type: "requirement" | "repository" | "workspace" | "release" | "member";
   id: string;
   label: string;
 };
@@ -34,6 +35,7 @@ export type ActiveTurnSnapshot = {
   assistantContent: string;
   steps: ChatAgentStep[];
   pendingProposals: ChatActionProposal[];
+  uiEffects: ClientUiEffect[];
   usage?: ChatAgentTurnUsage | null;
   skillJob?: ActiveTurnSkillJob | null;
   error: string;
@@ -163,6 +165,7 @@ export class AgentTurnHandle {
       assistantContent: "",
       steps: [],
       pendingProposals: [],
+      uiEffects: [],
       usage: null,
       skillJob: null,
       error: "",
@@ -185,6 +188,7 @@ export class AgentTurnHandle {
       userAttachments: this.snapshot.userAttachments.map((item) => ({ ...item })),
       steps: this.snapshot.steps.map((step) => ({ ...step })),
       pendingProposals: this.snapshot.pendingProposals.map((item) => ({ ...item })),
+      uiEffects: this.snapshot.uiEffects.map((item) => ({ ...item })),
       usage: this.snapshot.usage ? { ...this.snapshot.usage } : null,
       skillJob: this.snapshot.skillJob ? { ...this.snapshot.skillJob } : null,
     };
@@ -216,6 +220,8 @@ export class AgentTurnHandle {
       this.snapshot.assistantContent += data.delta;
     } else if (event === "action_card" && data.proposal && typeof data.proposal === "object") {
       this.snapshot.pendingProposals.push(data.proposal as ChatActionProposal);
+    } else if (event === "ui_effect" && data.effect && typeof data.effect === "object") {
+      this.snapshot.uiEffects.push(data.effect as ClientUiEffect);
     } else if (event === "usage" && data.usage && typeof data.usage === "object") {
       this.snapshot.usage = data.usage as ChatAgentTurnUsage;
     } else if (event === "error" && typeof data.message === "string") {

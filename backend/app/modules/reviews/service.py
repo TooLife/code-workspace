@@ -26,13 +26,16 @@ class ReviewService:
         ).all()
         return list(rows), int(total or 0)
 
-    async def create_review(self, body: CreateReviewRequest) -> ReviewModel:
+    async def create_review(
+        self, body: CreateReviewRequest, *, reviewer: str = ""
+    ) -> ReviewModel:
         release = await self.session.get(ReleaseModel, body.release_id)
         if release is None:
             raise NotFoundError("版本不存在")
         row = ReviewModel(
             release_id=body.release_id,
             result=body.result,
+            reviewer=reviewer,
             summary=body.summary,
             created_at=utcnow(),
         )

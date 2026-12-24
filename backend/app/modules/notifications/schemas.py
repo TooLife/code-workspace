@@ -17,7 +17,7 @@ class NotificationChannelResponse(BaseModel):
 
 class NotificationChannelInput(BaseModel):
     platform: Literal["wecom", "feishu"]
-    purpose: Literal["plan", "review"] = "plan"
+    purpose: Literal["plan", "review", "team"] = "plan"
     webhook: str = Field(min_length=8, max_length=500)
     secret: str = ""
 
@@ -52,3 +52,20 @@ class NotificationDeliveryResponse(BaseModel):
 
 class ReplaceNotificationsRequest(BaseModel):
     channels: list[NotificationChannelInput] = Field(default_factory=list, max_length=10)
+
+
+class TeamReminderRequest(BaseModel):
+    target_members: list[str] = Field(default_factory=list, max_length=20)
+    title: str = Field(default="", max_length=200)
+    content: str = Field(min_length=1, max_length=4000)
+    event_type: str = Field(default="team_remind", max_length=40)
+    ref_id: str | None = Field(default=None, max_length=120)
+    confirm_repeat: bool = False
+
+
+class TeamReminderResponse(BaseModel):
+    state: str
+    message: str
+    platform: str = ""
+    mentioned_members: list[str] = Field(default_factory=list)
+    missing_im_handles: list[str] = Field(default_factory=list)

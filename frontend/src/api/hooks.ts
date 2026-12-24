@@ -1,17 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client.ts";
 import type {
+  ClaimUnownedResult,
   NotificationChannel,
+  NotificationPurpose,
   Page,
   PushPlanDraft,
   PushPlanSettings,
   Release,
   Repository,
   RepositoryGroup,
+  RepositoryPipelineConfig,
   VersionNumbering,
   Requirement,
   RequirementCollisionsResponse,
   Review,
+  TeamMember,
   WorkspaceDefinition,
 } from "./types.ts";
 
@@ -57,10 +61,11 @@ export function useRequirements(pageSize?: number, includeArchived = false) {
 export function useCreateRequirement() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: { key?: string; title: string; content_md?: string }) =>
+    mutationFn: (body: { key?: string; title: string; owner?: string; content_md?: string }) =>
       apiFetch<Requirement>("/api/requirements", { method: "POST", body: JSON.stringify(body) }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["requirements"] });
+      client.invalidateQueries({ queryKey: ["members"] });
     },
   });
 }
@@ -71,6 +76,7 @@ export function useUpdateRequirement() {
     mutationFn: (body: {
       id: string;
       title?: string;
+      owner?: string;
       content_md?: string;
       key?: string;
       acceptance_items?: string[];
@@ -81,7 +87,10 @@ export function useUpdateRequirement() {
         body: JSON.stringify(patch),
       });
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["requirements"] }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["requirements"] });
+      client.invalidateQueries({ queryKey: ["members"] });
+    },
   });
 }
 
@@ -370,6 +379,7 @@ export function useCreateRepository() {
       commit_compare_branch?: string;
       review_enabled?: boolean;
       ai_summary_enabled?: boolean;
+      pipeline_config?: RepositoryPipelineConfig;
     }) => apiFetch<Repository>("/api/repositories", { method: "POST", body: JSON.stringify(body) }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["repositories"] }),
   });
@@ -398,6 +408,7 @@ export function useUpdateRepository() {
       review_enabled?: boolean;
       ai_summary_enabled?: boolean;
       ai_summary_json?: string;
+      pipeline_config?: RepositoryPipelineConfig;
     }) => {
       const { id, ...patch } = body;
       return apiFetch<Repository>(`/api/repositories/${id}`, {
@@ -415,10 +426,12 @@ export function useUpdateRepository() {
 export function useRepositoryRequirements(repositoryId: string) {
   return useQuery({
     queryKey: ["repository-requirements", repositoryId],
-    queryFn: () =>
-      apiFetch<Array<{ id: string; key: string; title: string }>>(
-        `/api/repositories/${repositoryId}/requirements`,
-      ),
+    queryFn: async () => {
+      const data = await apiFetch<unknown>(`/api/repositories/${repositoryId}/requirements`);
+      return Array.isArray(data)
+        ? (data as Array<{ id: string; key: string; title: string; owner?: string }>)
+        : [];
+    },
     enabled: Boolean(repositoryId),
     staleTime: 15_000,
   });
@@ -528,6 +541,7 @@ export function useUpdateWorkspace() {
     mutationFn: (body: {
       id: string;
       slug?: string;
+      owner?: string;
       description?: string;
       requirement_id?: string;
       repositories?: Array<{
@@ -544,7 +558,10 @@ export function useUpdateWorkspace() {
         body: JSON.stringify(patch),
       });
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["workspaces"] }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["workspaces"] });
+      client.invalidateQueries({ queryKey: ["members"] });
+    },
   });
 }
 
@@ -594,7 +611,7 @@ export function useSaveNotificationChannels() {
     mutationFn: (
       channels: Array<{
         platform: "wecom" | "feishu";
-        purpose?: "plan" | "review";
+        purpose?: NotificationPurpose;
         webhook: string;
         secret: string;
       }>,
@@ -610,7 +627,7 @@ export function useSaveNotificationChannels() {
 export function useClearNotification() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (purpose: "plan" | "review") =>
+    mutationFn: (purpose: NotificationPurpose) =>
       apiFetch<NotificationChannel[]>(`/api/notifications/${purpose}`, { method: "DELETE" }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["notifications"] }),
   });
@@ -618,7 +635,7 @@ export function useClearNotification() {
 
 export function useTestNotification() {
   return useMutation({
-    mutationFn: (purpose: "plan" | "review") =>
+    mutationFn: (purpose: NotificationPurpose) =>
       apiFetch<{ state: string; message: string }>(`/api/notifications/${purpose}/test`, {
         method: "POST",
       }),
@@ -661,4 +678,42 @@ export function useWorkspaces(pageSize?: number, includeArchived = false) {
     pageSize,
     includeArchived,
   );
+}
+
+export function useMembers(enabled = true) {
+  return useQuery({
+    queryKey: ["members"],
+    queryFn: async () => {
+      const res = await apiFetch<{ items?: unknown[] }>("/api/members");
+      const items = Array.isArray(res?.items)
+        ? res.items.filter(
+            (entry): entry is TeamMember =>
+              Boolean(entry) &&
+              typeof entry === "object" &&
+              typeof (entry as TeamMember).slug === "string" &&
+              typeof (entry as TeamMember).display_name === "string" &&
+              Array.isArray((entry as TeamMember).aliases),
+          )
+        : [];
+      return { items };
+    },
+    enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useClaimUnownedData() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<ClaimUnownedResult>("/api/members/claim-unowned", {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["members"] });
+      void client.invalidateQueries({ queryKey: ["requirements"] });
+      void client.invalidateQueries({ queryKey: ["workspaces"] });
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+    },
+  });
 }

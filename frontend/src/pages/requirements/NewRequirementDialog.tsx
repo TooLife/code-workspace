@@ -2,7 +2,8 @@ import { AlertTriangle, FolderGit2, FolderKanban, Sparkles } from "lucide-react"
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAgentSkills } from "../../api/chat.ts";
-import { useRepositoryGroups, useRequirementCollisions } from "../../api/hooks.ts";
+import { useMembers, useRepositoryGroups, useRequirementCollisions } from "../../api/hooks.ts";
+import { useTeamMode } from "../../api/local.ts";
 import type { Repository, RepositoryGroup } from "../../api/types.ts";
 import { ModalPortal } from "../../components/Ui.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
@@ -11,6 +12,7 @@ import { isTemporaryRequirementKey } from "../../lib/requirement-key.ts";
 export type NewRequirementSubmission = {
   key: string;
   title: string;
+  owner?: string;
   content: string;
   acceptance: string[];
   repositoryIds: string[];
@@ -41,9 +43,16 @@ export function NewRequirementDialog({
   const canRunImpactAnalysis = activeSkillIds.has("impact-analysis");
   const canDraftRequirement = activeSkillIds.has("requirement-draft");
   const groupsQuery = useRepositoryGroups();
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
+  const membersQuery = useMembers(teamEnabled);
+  const members = teamEnabled ? (membersQuery.data?.items ?? []) : [];
+  const currentMember = teamMode.currentMember;
   const groups: RepositoryGroup[] = groupsQuery.data?.items ?? [];
   const [key, setKey] = useState("");
   const [title, setTitle] = useState("");
+  const [ownerOverride, setOwnerOverride] = useState<string | null>(null);
+  const owner = ownerOverride ?? currentMember;
   const [content, setContent] = useState("");
   const [acceptance, setAcceptance] = useState("");
   const [repoSearch, setRepoSearch] = useState("");
@@ -130,6 +139,7 @@ export function NewRequirementDialog({
             onCreate({
               key: trimmedKey,
               title: title.trim(),
+              ...(teamEnabled && owner.trim() ? { owner: owner.trim() } : {}),
               content,
               acceptance: acceptance
                 .split("\n")
@@ -167,6 +177,26 @@ export function NewRequirementDialog({
                 />
               </label>
             </div>
+            {teamEnabled && (currentMember || members.length > 0) ? (
+              <label>
+                负责人（可选）
+                <input
+                  aria-label="负责人"
+                  list="cwm-new-req-members"
+                  value={owner}
+                  placeholder={currentMember ? `默认 ${currentMember}` : "例如 jason"}
+                  disabled={pending}
+                  onChange={(event) => setOwnerOverride(event.target.value)}
+                />
+                <datalist id="cwm-new-req-members">
+                  {members.map((m) => (
+                    <option key={m.slug} value={m.slug}>
+                      {m.display_name || m.slug}
+                    </option>
+                  ))}
+                </datalist>
+              </label>
+            ) : null}
 
             <label>
               需求内容

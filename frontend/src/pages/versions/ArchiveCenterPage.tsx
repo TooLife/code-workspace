@@ -1,16 +1,25 @@
 import {
   useArchivedRequirements,
   useArchivedWorkspaces,
+  useMembers,
   useReleases,
   useRepositories,
   useRestoreRequirement,
   useVersionNumbering,
   useWorkspaces,
 } from "../../api/hooks.ts";
-import { effectiveWorkspaceKind, useLocalMounts } from "../../api/local.ts";
+import { effectiveWorkspaceKind, useLocalMounts, useTeamMode } from "../../api/local.ts";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AppShell } from "../../components/AppShell.tsx";
+import {
+  buildMemberDisplayMap,
+  matchesOwnerFilter,
+  OwnerBadge,
+  OwnerFilterBar,
+  ownerSearchText,
+  useOwnerFilter,
+} from "../../components/OwnerFilter.tsx";
 import { Empty, ErrorState, formatShortStamp, Icon, Search } from "../../components/Ui.tsx";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { ArchiveReleaseDialog } from "./ArchiveReleaseDialog.tsx";
@@ -25,11 +34,19 @@ export function ArchiveCenterPage() {
   const repositories = useRepositories(100);
   const requirements = useArchivedRequirements();
   const archivedWorkspaces = useArchivedWorkspaces();
+  const teamMode = useTeamMode();
+  const members = useMembers(teamMode.enabled);
   const numbering = useVersionNumbering();
   const numberingEnabled = numbering.data?.enabled !== false;
   const workspaces = useWorkspaces(100, true);
   const mounts = useLocalMounts();
   const restoreRequirement = useRestoreRequirement();
+  const currentMember = teamMode.currentMember;
+  const [ownerFilter, setOwnerFilter] = useOwnerFilter(currentMember);
+  const memberMap = useMemo(
+    () => buildMemberDisplayMap(members.data?.items),
+    [members.data?.items],
+  );
   const [view, setView] = useState<View>("versions");
   const [search, setSearch] = useState("");
   const [versionId, setVersionId] = useState("");
@@ -40,13 +57,6 @@ export function ArchiveCenterPage() {
   const archivedReleases = (releases.data?.items ?? []).filter((item) => item.archived_at);
   const inRange = (date?: string | null) =>
     (!from && !until) || Boolean(date && (!from || date >= from) && (!until || date <= until));
-  const visibleReleases = archivedReleases
-    .filter(
-      (item) =>
-        (!needle || `${item.name} ${item.notes_md}`.toLowerCase().includes(needle)) &&
-        inRange(item.release_date),
-    )
-    .sort((left, right) => (right.release_date || "").localeCompare(left.release_date || ""));
   const requirementRows = useMemo(() => {
     const releaseItems = releases.data?.items ?? [];
     const workspaceItems = workspaces.data?.items ?? [];
@@ -67,19 +77,40 @@ export function ArchiveCenterPage() {
       return { requirement, linkedReleases, linkedWorkspaces, repositoryIds };
     });
   }, [releases.data?.items, requirements.data?.items, workspaces.data?.items]);
+  const ownerScopedReleases = archivedReleases.filter((release) => {
+    if (ownerFilter === "all") return true;
+    const releaseReqs = requirementRows.filter(
+      ({ requirement, linkedReleases }) =>
+        !requirement.cancelled_at && linkedReleases.some((item) => item.id === release.id),
+    );
+    return releaseReqs.some(({ requirement }) =>
+      matchesOwnerFilter(requirement.owner, ownerFilter, currentMember),
+    );
+  });
+  const visibleReleases = ownerScopedReleases
+    .filter(
+      (item) =>
+        (!needle || `${item.name} ${item.notes_md}`.toLowerCase().includes(needle)) &&
+        inRange(item.release_date),
+    )
+    .sort((left, right) => (right.release_date || "").localeCompare(left.release_date || ""));
+  const ownerScopedRequirementRows = requirementRows.filter(({ requirement }) =>
+    matchesOwnerFilter(requirement.owner, ownerFilter, currentMember),
+  );
   const repositoryOptions = useMemo(() => {
     const aliases = new Map(
       (repositories.data?.items ?? []).map((repository) => [repository.id, repository.alias]),
     );
-    return [...new Set(requirementRows.flatMap((row) => row.repositoryIds))]
+    return [...new Set(ownerScopedRequirementRows.flatMap((row) => row.repositoryIds))]
       .map((id) => ({ id, alias: aliases.get(id) || id }))
       .sort((left, right) => left.alias.localeCompare(right.alias));
-  }, [repositories.data?.items, requirementRows]);
-  const visibleRequirements = requirementRows.filter(
+  }, [repositories.data?.items, ownerScopedRequirementRows]);
+  const visibleRequirements = ownerScopedRequirementRows.filter(
     ({ requirement, linkedReleases, linkedWorkspaces, repositoryIds }) => {
       const text = [
         requirement.key,
         requirement.title,
+        ownerSearchText(requirement.owner, memberMap),
         ...linkedWorkspaces.map((workspace) => workspace.slug),
         ...linkedReleases.map((release) => release.name),
         ...repositoryIds.map(
@@ -104,10 +135,20 @@ export function ArchiveCenterPage() {
       ),
     ),
   ].sort((left, right) => (!left ? 1 : !right ? -1 : right.localeCompare(left)));
-  const visibleWorkspaces = (archivedWorkspaces.data?.items ?? []).filter(
-    (workspace) =>
-      !needle || `${workspace.slug} ${workspace.description}`.toLowerCase().includes(needle),
+  const ownerScopedWorkspaces = (archivedWorkspaces.data?.items ?? []).filter((workspace) =>
+    matchesOwnerFilter(workspace.owner, ownerFilter, currentMember),
   );
+  const visibleWorkspaces = ownerScopedWorkspaces.filter(
+    (workspace) =>
+      !needle ||
+      `${workspace.slug} ${workspace.description} ${ownerSearchText(workspace.owner, memberMap)}`
+        .toLowerCase()
+        .includes(needle),
+  );
+  const archiveOwners = [
+    ...requirementRows.map((row) => row.requirement.owner),
+    ...(archivedWorkspaces.data?.items ?? []).map((ws) => ws.owner),
+  ];
 
   return (
     <AppShell>
@@ -122,6 +163,15 @@ export function ArchiveCenterPage() {
             <h1 className="agent-page-title">归档中心</h1>
           </div>
           <div className="agent-page-actions">
+            <OwnerFilterBar
+              compact
+              value={ownerFilter}
+              onChange={setOwnerFilter}
+              members={members.data?.items}
+              currentMember={currentMember}
+              ownersInList={archiveOwners}
+              ariaLabel="按负责人筛选归档"
+            />
             <Search
               ariaLabel="搜索归档"
               value={search}
@@ -176,9 +226,9 @@ export function ArchiveCenterPage() {
           <div className="archive-view-switch" role="group" aria-label="归档视图">
             {(
               [
-                ["versions", "版本", archivedReleases.length],
-                ["requirements", "需求", requirementRows.length],
-                ["workspaces", "Workspace", archivedWorkspaces.data?.items.length ?? 0],
+                ["versions", "版本", ownerScopedReleases.length],
+                ["requirements", "需求", ownerScopedRequirementRows.length],
+                ["workspaces", "Workspace", ownerScopedWorkspaces.length],
               ] as const
             ).map(([key, label, count]) => (
               <button
@@ -212,7 +262,8 @@ export function ArchiveCenterPage() {
                   const linkedReqs = requirementRows.filter(
                     ({ requirement, linkedReleases }) =>
                       !requirement.cancelled_at &&
-                      linkedReleases.some((item) => item.id === release.id),
+                      linkedReleases.some((item) => item.id === release.id) &&
+                      matchesOwnerFilter(requirement.owner, ownerFilter, currentMember),
                   );
                   const workspaceCount = new Set(
                     linkedReqs.flatMap(({ linkedWorkspaces }) =>
@@ -252,6 +303,13 @@ export function ArchiveCenterPage() {
                             >
                               <b>{requirement.key}</b>
                               <strong>{requirement.title}</strong>
+                              {ownerFilter !== "mine" ? (
+                                <OwnerBadge
+                                  owner={requirement.owner}
+                                  memberMap={memberMap}
+                                  currentMember={currentMember}
+                                />
+                              ) : null}
                             </Link>
                           ))
                         ) : (
@@ -307,6 +365,13 @@ export function ArchiveCenterPage() {
                             >
                               <b>{requirement.key}</b>
                               <strong>{requirement.title}</strong>
+                              {ownerFilter !== "mine" ? (
+                                <OwnerBadge
+                                  owner={requirement.owner}
+                                  memberMap={memberMap}
+                                  currentMember={currentMember}
+                                />
+                              ) : null}
                               {requirement.cancelled_at ? (
                                 <span className="archive-label">需求取消</span>
                               ) : null}

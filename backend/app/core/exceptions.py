@@ -21,6 +21,16 @@ class ConflictError(AppError):
         super().__init__(message, code=code, status_code=409)
 
 
+class UnauthorizedError(AppError):
+    def __init__(self, message: str, code: str = "UNAUTHORIZED") -> None:
+        super().__init__(message, code=code, status_code=401)
+
+
+class ForbiddenError(AppError):
+    def __init__(self, message: str, code: str = "FORBIDDEN") -> None:
+        super().__init__(message, code=code, status_code=403)
+
+
 class LocalExecutionRequired(AppError):
     """Filesystem and Git work belongs to the client process, never this API."""
 

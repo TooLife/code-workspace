@@ -176,6 +176,7 @@ export {
   type ChatAgentTurnUsage,
   type ChatStreamEvent,
   type ChatToolApprovalRequest,
+  type ClientUiEffect,
   type PendingToolApproval,
   type ToolApprovalResolution,
 } from "./ai/chat-agent.ts";
@@ -341,6 +342,7 @@ export {
   writeWorkspaceHandoffBrief,
   type HandoffRepoContext,
   type HandoffRequirementContext,
+  type UpstreamAgentHandoff,
   type WorkspaceHandoffInput,
   type WorkspaceHandoffResult,
 } from "./workspaces/handoff.ts";

@@ -44,6 +44,7 @@ import {
   isDistinctVisionRoute,
   sanitizeAttachmentIds,
 } from "./agent-attachments.ts";
+import { clientBackendFetch } from "./api-client.ts";
 import { buildChatAgentSystemPromptParts, createChatAgentTools } from "./agent-tools.ts";
 import { createAgentTurnManager, type AgentTurnManager } from "./agent-turn-runner.ts";
 import {
@@ -52,25 +53,37 @@ import {
   executeTaskPlan,
   formatActionCardsForHistory,
   isSingleActionIntent,
+  sanitizeActionCardPayloadForPersist,
   type ActionCardDto,
   type ActionExecuteRequestBody,
 } from "./agent-action-executor.ts";
+import { resolveApiOrigin } from "./api-client.ts";
 import { buildMcpChatTools } from "./mcp-routes.ts";
+import type { PipelineWatcherManager } from "./pipeline-watcher.ts";
 import { DECLARATIVE_TOOL_CATALOG } from "./skills/declarative-runner.ts";
 import { buildSkillIndexPrompt } from "./skills/registry.ts";
 import {
   getSkillDocument,
   getSkillJob,
+  isSkillBlockedByTeamMode,
   isSkillDisabled,
   isSkillRunnableIsolated,
   listActiveSkillSummaries,
   listRunnableIsolatedSkillIds,
   startSkillChatJob,
 } from "./skills/runner.ts";
-import { readState, stateDirectory, writeState } from "./state.ts";
+import { isTeamModeEnabled, readState, stateDirectory, writeState } from "./state.ts";
+
+const DETERMINISTIC_LOCAL_SKILLS = new Set([
+  "upgrade",
+  "config-user",
+  "team-sync",
+  "handoff",
+  "watch-deploy",
+]);
 
 type MentionInput = {
-  type: "requirement" | "repository" | "workspace" | "release";
+  type: "requirement" | "repository" | "workspace" | "release" | "member";
   id: string;
   label: string;
 };
@@ -116,7 +129,13 @@ function deriveSessionTitle(content: string, attachments: ChatAttachmentMeta[] =
 
 function formatMentionsContext(mentions: MentionInput[]): string {
   if (!mentions.length) return "";
-  return mentions.map((item) => `- [${item.type}] ${item.label} (id: ${item.id})`).join("\n");
+  return mentions
+    .map((item) =>
+      item.type === "member"
+        ? `- [member] ${item.label} (owner_slug: ${item.id})`
+        : `- [${item.type}] ${item.label} (id: ${item.id})`,
+    )
+    .join("\n");
 }
 
 function clampText(value: string, max: number): string {
@@ -147,7 +166,7 @@ function sanitizeActionCards(proposals: ChatActionProposal[]) {
   return proposals.map((proposal) => ({
     intent: proposal.intent,
     title: clampText(String(proposal.title || ""), 200),
-    payload: proposal.payload,
+    payload: sanitizeActionCardPayloadForPersist(proposal.intent, proposal.payload),
     preview: proposal.preview,
   }));
 }
@@ -224,6 +243,7 @@ export function registerAgentRoutes(
   apiOrigin = process.env.CWM_API_ORIGIN || "http://127.0.0.1:8000",
   turnManager: AgentTurnManager = createAgentTurnManager(),
   updateManager?: UpdateManager,
+  pipelineWatcher?: PipelineWatcherManager,
 ) {
   const load = () => readState(home);
   const sessionUsage = new Map<string, RecordedTurnUsage>();
@@ -526,6 +546,11 @@ export function registerAgentRoutes(
           const skillId = String(args.skill_id || "").trim();
           const doc = getSkillDocument(skillId, home);
           if (!doc) throw new Error(`未找到 Skill：${skillId}`);
+          if (isSkillBlockedByTeamMode(skillId, home)) {
+            throw new Error(
+              `Skill「/${skillId}」属于团队协作模式，请先前往「设置 → 团队与共享」开启团队协作模式。`,
+            );
+          }
           if (isSkillDisabled(skillId, home)) {
             throw new Error(
               `Skill「/${skillId}」已在设置中停用，可在「设置 → Skills 管理」重新启用。`,
@@ -560,12 +585,22 @@ export function registerAgentRoutes(
     const limitInfo = chatRoute.contextLimitOverride
       ? { limit: chatRoute.contextLimitOverride, source: "known_model" as const }
       : baseLimitInfo;
+    const teamEnabled = isTeamModeEnabled(state);
     const skillSummaries = listActiveSkillSummaries(home);
     const parts = buildChatAgentSystemPromptParts({
       today: todayDateString(),
       localRoot: state.root,
       mentionsContext: "",
       enabledSkillIds: skillSummaries.map((item) => item.id),
+      teamEnabled,
+      teamIdentity: teamEnabled
+        ? {
+            member: state.team?.member || "",
+            displayName: state.team?.displayName || "",
+            aliases: state.team?.aliases ?? [],
+            effectiveApiOrigin: resolveApiOrigin(state, apiOrigin),
+          }
+        : undefined,
     });
     const skillIndexText = buildSkillIndexPrompt(skillSummaries);
     const activeSkills = sessionId
@@ -602,7 +637,12 @@ export function registerAgentRoutes(
     }
     const disabledToolsSet = new Set(state.disabledTools ?? []);
     const allBuiltInAndMetaTools = [
-      ...createChatAgentTools(apiOrigin, load),
+      ...createChatAgentTools(apiOrigin, load, {
+        app,
+        home,
+        ...(updateManager ? { updateManager } : {}),
+        ...(pipelineWatcher ? { pipelineWatcher } : {}),
+      }),
       ...buildSkillMetaTools({
         sessionId: sessionId || "meta",
         mentions: [],
@@ -832,7 +872,12 @@ export function registerAgentRoutes(
   ];
 
   const buildChatToolsCatalog = () => [
-    ...createChatAgentTools(apiOrigin, load),
+    ...createChatAgentTools(apiOrigin, load, {
+      app,
+      home,
+      ...(updateManager ? { updateManager } : {}),
+      ...(pipelineWatcher ? { pipelineWatcher } : {}),
+    }),
     ...buildSkillMetaTools({
       sessionId: "catalog",
       mentions: [],
@@ -859,7 +904,9 @@ export function registerAgentRoutes(
         },
       });
       const access: "read" | "write_confirm" | "meta" =
-        tool.name === "run_skill" || tool.name === "load_skill"
+        tool.name === "run_skill" ||
+        tool.name === "load_skill" ||
+        tool.name === "execute_system_quick_action"
           ? "meta"
           : tool.name.startsWith("propose_")
             ? "write_confirm"
@@ -1153,7 +1200,7 @@ export function registerAgentRoutes(
     const coordinatorRoute = resolveRole("coordinator");
     const compactRoute = resolveRole("compact");
     const visionRoute = resolveRole("vision");
-    const isDeterministicLocalSkill = requestedSkillId === "upgrade";
+    const isDeterministicLocalSkill = DETERMINISTIC_LOCAL_SKILLS.has(requestedSkillId);
     if (
       !isDeterministicLocalSkill &&
       (!chatRoute.settings.baseUrl || !chatRoute.settings.model || !chatRoute.settings.apiKey)
@@ -1551,6 +1598,17 @@ export function registerAgentRoutes(
         return;
       }
 
+      if (requestedSkillId && isSkillBlockedByTeamMode(requestedSkillId, home)) {
+        const message = `Skill「/${requestedSkillId}」属于团队协作模式，请先前往「设置 → 团队与共享」开启团队协作模式。`;
+        recorder.finish("failed", message, {
+          stage: "skill_team_mode_guard",
+          skillId: requestedSkillId,
+        });
+        await persistErrorMessage(message);
+        activeTurn.emit("error", { message });
+        return;
+      }
+
       if (requestedSkillId && isSkillDisabled(requestedSkillId, home)) {
         const message = `Skill「/${requestedSkillId}」已在设置中停用，可在「设置 → Skills 管理」重新启用。`;
         recorder.finish("failed", message, {
@@ -1790,11 +1848,21 @@ export function registerAgentRoutes(
               return `\n[已激活 Skill：/${explicitSkillDoc.manifest.id}（${explicitSkillDoc.manifest.name}）]\n${explicitSkillDoc.prompt}`;
             })()
           : "";
+      const teamEnabled = isTeamModeEnabled(state);
       const systemParts = buildChatAgentSystemPromptParts({
         today: todayDateString(),
         localRoot: state.root,
         mentionsContext: formatMentionsContext(mentions),
         enabledSkillIds: skillSummaries.map((item) => item.id),
+        teamEnabled,
+        teamIdentity: teamEnabled
+          ? {
+              member: state.team?.member || "",
+              displayName: state.team?.displayName || "",
+              aliases: state.team?.aliases ?? [],
+              effectiveApiOrigin: resolveApiOrigin(state, apiOrigin),
+            }
+          : undefined,
       });
       const baseSystemWithoutMemory = [
         systemParts.systemBase,
@@ -2141,10 +2209,13 @@ export function registerAgentRoutes(
         const tools = [
           ...[
             ...createChatAgentTools(apiOrigin, load, {
+              app,
               previewReviewNotification,
               home,
               sessionId,
               recorder,
+              ...(updateManager ? { updateManager } : {}),
+              ...(pipelineWatcher ? { pipelineWatcher } : {}),
             }),
             ...buildSkillMetaTools({
               sessionId,
@@ -2221,6 +2292,7 @@ export function registerAgentRoutes(
           },
         });
 
+        const turnInitialState = load();
         const turnThreadId = `chat-turn-${sessionId.slice(0, 8)}-${randomUUID().slice(0, 8)}`;
         const turnCheckpointer = new LazyInterruptFileCheckpointer<ChatAgentGraphState>(home);
         const result = await runChatAgentTurn({
@@ -2248,6 +2320,11 @@ export function registerAgentRoutes(
         });
         const allSteps = streamedSteps.length > 0 ? streamedSteps : result.steps;
         const allProposals = [...collectedSkillProposals, ...result.proposals];
+        const postTurnState = load();
+        const persistWithInitialState =
+          resolveApiOrigin(postTurnState, apiOrigin) !==
+            resolveApiOrigin(turnInitialState, apiOrigin) ||
+          isTeamModeEnabled(postTurnState) !== isTeamModeEnabled(turnInitialState);
 
         const savedAssistant = await apiJson<ChatMessageDto & { action_cards?: ActionCardDto[] }>(
           apiOrigin,
@@ -2262,6 +2339,7 @@ export function registerAgentRoutes(
               action_cards: sanitizeActionCards(allProposals),
             }),
           },
+          persistWithInitialState ? turnInitialState : undefined,
         );
         if (!savedAssistant.ok) {
           const endpoint = `/api/chats/${encodeURIComponent(sessionId)}/messages`;
@@ -2614,10 +2692,13 @@ export function registerAgentRoutes(
         const tools = [
           ...[
             ...createChatAgentTools(apiOrigin, load, {
+              app,
               previewReviewNotification,
               home,
               sessionId,
               recorder,
+              ...(updateManager ? { updateManager } : {}),
+              ...(pipelineWatcher ? { pipelineWatcher } : {}),
             }),
             ...buildSkillMetaTools({
               sessionId,
@@ -2634,6 +2715,7 @@ export function registerAgentRoutes(
           ...liveMcpTools,
         ];
 
+        const resumeInitialState = load();
         const result = await runChatAgentTurn({
           settings: chatRoute.settings,
           system: "",
@@ -2655,6 +2737,11 @@ export function registerAgentRoutes(
 
         const allSteps = streamedSteps.length > 0 ? streamedSteps : result.steps;
         const allProposals = [...collectedSkillProposals, ...result.proposals];
+        const postResumeState = load();
+        const persistResumeWithInitial =
+          resolveApiOrigin(postResumeState, apiOrigin) !==
+            resolveApiOrigin(resumeInitialState, apiOrigin) ||
+          isTeamModeEnabled(postResumeState) !== isTeamModeEnabled(resumeInitialState);
 
         if (result.content.trim() || allSteps.length > 0 || allProposals.length > 0) {
           const savedAssistant = await apiJson<ChatMessageDto & { action_cards?: ActionCardDto[] }>(
@@ -2670,6 +2757,7 @@ export function registerAgentRoutes(
                 action_cards: sanitizeActionCards(allProposals),
               }),
             },
+            persistResumeWithInitial ? resumeInitialState : undefined,
           );
           if (!savedAssistant.ok) {
             throw new AgentApiError(
@@ -2792,12 +2880,23 @@ export function registerAgentRoutes(
     }
 
     executingCards.add(cardId);
+    const initialState = load();
     try {
       const persistCard = async (patch: Record<string, unknown>) => {
-        const sanitized =
+        const sanitizedTitle =
           typeof patch.title === "string"
             ? { ...patch, title: clampText(patch.title, 200) }
             : patch;
+        const sanitized =
+          sanitizedTitle.payload && typeof sanitizedTitle.payload === "object"
+            ? {
+                ...sanitizedTitle,
+                payload: sanitizeActionCardPayloadForPersist(
+                  card.intent,
+                  sanitizedTitle.payload as Record<string, unknown>,
+                ),
+              }
+            : sanitizedTitle;
         const updated = await apiJson<ActionCardDto>(
           apiOrigin,
           `/api/chats/actions/${encodeURIComponent(cardId)}`,
@@ -2805,6 +2904,9 @@ export function registerAgentRoutes(
             method: "PATCH",
             body: JSON.stringify(sanitized),
           },
+          card.intent === "configure_user" || card.intent === "system_control"
+            ? initialState
+            : undefined,
         );
         if (!updated.ok) {
           throw new Error(
@@ -2834,8 +2936,16 @@ export function registerAgentRoutes(
         load,
         recorder: actionRecorder,
         ...(updateManager ? { updateManager } : {}),
+        ...(pipelineWatcher ? { pipelineWatcher } : {}),
       };
 
+      const sanitizedRequestBody =
+        body.payload && typeof body.payload === "object"
+          ? {
+              ...body,
+              payload: sanitizeActionCardPayloadForPersist(card.intent, body.payload),
+            }
+          : body;
       actionRecorder.emit({
         agentId: card.intent === "task_plan" ? "action:task_plan" : `action:${card.intent}`,
         kind: "action_execution",
@@ -2849,8 +2959,8 @@ export function registerAgentRoutes(
           cardId: card.id,
           intent: card.intent,
           initialStatus: card.status,
-          requestBody: body,
-          cardPayload: card.payload,
+          requestBody: sanitizedRequestBody,
+          cardPayload: sanitizeActionCardPayloadForPersist(card.intent, card.payload || {}),
           cardPreview: card.preview,
         },
       });
@@ -2891,7 +3001,8 @@ export function registerAgentRoutes(
       }
 
       const payload = { ...(card.payload || {}), ...(body.payload || {}) };
-      await persistCard({ status: "executing", payload, error_message: "" });
+      const persistablePayload = sanitizeActionCardPayloadForPersist(card.intent, payload);
+      await persistCard({ status: "executing", payload: persistablePayload, error_message: "" });
 
       const singleStarted = Date.now();
       try {
@@ -2960,7 +3071,7 @@ export function registerAgentRoutes(
             cardId: card.id,
             intent: card.intent,
             status: outcome.status,
-            payload: outcome.payload ?? payload,
+            payload: sanitizeActionCardPayloadForPersist(card.intent, outcome.payload ?? payload),
             preview: outcome.preview,
             result: outcome.result,
             error_message: outcome.error_message,
@@ -3044,8 +3155,9 @@ export function registerAgentRoutes(
       });
     }
 
-    const reqRes = await fetch(
-      `${apiOrigin}/api/requirements/${encodeURIComponent(requirementId)}`,
+    const reqRes = await clientBackendFetch(
+      apiOrigin,
+      `/api/requirements/${encodeURIComponent(requirementId)}`,
     ).catch(() => null);
     if (!reqRes?.ok) {
       return reply.code(404).send({

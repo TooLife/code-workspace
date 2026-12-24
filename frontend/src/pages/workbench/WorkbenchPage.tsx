@@ -1,5 +1,6 @@
 import {
   useCreateWorkspace,
+  useMembers,
   useReleases,
   useRepositories,
   useRepositoryGroups,
@@ -16,6 +17,7 @@ import {
   useMaterializeWorkspace,
   useRecognizeWorkspace,
   useSelectDirectory,
+  useTeamMode,
 } from "../../api/local.ts";
 import type { Release, Repository, WorkspaceDefinition } from "../../api/types.ts";
 import { ApiClientError } from "../../api/client.ts";
@@ -24,6 +26,7 @@ import {
   Calendar,
   FolderGit2,
   FolderOpen,
+  GripVertical,
   LayoutGrid,
   Link2,
   List,
@@ -33,8 +36,17 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AppShell } from "../../components/AppShell.tsx";
+import {
+  buildMemberDisplayMap,
+  matchesOwnerFilter,
+  OwnerBadge,
+  OwnerFilterBar,
+  ownerSearchText,
+  useOwnerFilter,
+} from "../../components/OwnerFilter.tsx";
 import { Empty, ErrorState, ModalPortal, Search } from "../../components/Ui.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
+import { endEntityDrag, startEntityDrag } from "../../lib/entity-dnd.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { releaseDisplayName } from "../versions/release-calendar.ts";
 import {
@@ -102,12 +114,21 @@ export function WorkbenchPage() {
     Boolean(creatingWorkspace),
   );
   const settings = useLocalSettings();
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
+  const members = useMembers(teamEnabled);
   const mounts = useLocalMounts();
   const discovered = useDiscoveredWorkspaces();
   const recognize = useRecognizeWorkspace();
   const selectDirectory = useSelectDirectory();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<WorkbenchFilter>("all");
+  const currentMember = teamMode.currentMember;
+  const [ownerFilter, setOwnerFilter] = useOwnerFilter(currentMember);
+  const memberMap = useMemo(
+    () => buildMemberDisplayMap(members.data?.items),
+    [members.data?.items],
+  );
   const [viewMode, setViewMode] = useState<WorkbenchViewMode>(loadWorkbenchViewMode);
   const [creating, setCreating] = useState(false);
   const [slug, setSlug] = useState("");
@@ -187,6 +208,9 @@ export function WorkbenchPage() {
   const items = (workspaces.data?.items ?? []).filter((item) =>
     isOpenWorkspace(item, archivedRequirements),
   );
+  const ownerScopedItems = items.filter((item) =>
+    matchesOwnerFilter(item.owner, ownerFilter, currentMember),
+  );
   const openRequirements = (requirements.data?.items ?? []).filter(
     (item) => !archivedRequirements.has(item.id),
   );
@@ -199,15 +223,15 @@ export function WorkbenchPage() {
     let virtual = 0;
     let linked = 0;
     let unlinked = 0;
-    for (const item of items) {
+    for (const item of ownerScopedItems) {
       if (kindById.get(item.id) === "virtual") virtual += 1;
       else local += 1;
       if (item.requirement_id) linked += 1;
       else unlinked += 1;
     }
-    return { all: items.length, local, virtual, linked, unlinked };
-  }, [items, kindById]);
-  const visible = items.filter((item) => {
+    return { all: ownerScopedItems.length, local, virtual, linked, unlinked };
+  }, [ownerScopedItems, kindById]);
+  const visible = ownerScopedItems.filter((item) => {
     const kind = kindById.get(item.id) ?? "local";
     if (filter === "local" && kind !== "local") return false;
     if (filter === "virtual" && kind !== "virtual") return false;
@@ -226,8 +250,9 @@ export function WorkbenchPage() {
       .map((repo) => repoAliases.get(repo.repository_id))
       .filter(Boolean)
       .join(" ");
+    const ownerText = ownerSearchText(item.owner, memberMap);
     const text =
-      `${item.slug} ${item.description} ${requirementKey ?? ""} ${requirementTitle ?? ""} ${versions} ${aliases}`.toLowerCase();
+      `${item.slug} ${item.description} ${ownerText} ${requirementKey ?? ""} ${requirementTitle ?? ""} ${versions} ${aliases}`.toLowerCase();
     return text.includes(search.trim().toLowerCase());
   });
   const discoveredUnregistered = (discovered.data?.items ?? []).filter(
@@ -240,7 +265,7 @@ export function WorkbenchPage() {
         <header className="agent-page-header">
           <div className="agent-page-title-group">
             <h1 className="agent-page-title">工作台</h1>
-            <span className="agent-count-pill">{items.length}</span>
+            <span className="agent-count-pill">{ownerScopedItems.length}</span>
           </div>
           <div className="agent-page-actions">
             <Search
@@ -249,7 +274,7 @@ export function WorkbenchPage() {
               placeholder={
                 workspaces.isLoading
                   ? "加载 Workspace…"
-                  : `搜索 ${items.length} 个 Workspace、需求、版本或仓库`
+                  : `搜索 ${ownerScopedItems.length} 个 Workspace、需求、版本或仓库`
               }
               onChange={setSearch}
             />
@@ -283,25 +308,35 @@ export function WorkbenchPage() {
                 </button>
               ))}
             </div>
-            <div className="wb-view-switch" role="group" aria-label="视图切换">
-              <button
-                type="button"
-                className={"wb-view-btn" + (viewMode === "grid" ? " is-active" : "")}
-                aria-pressed={viewMode === "grid"}
-                onClick={() => switchViewMode("grid")}
-              >
-                <LayoutGrid size={13} />
-                <span>卡片</span>
-              </button>
-              <button
-                type="button"
-                className={"wb-view-btn" + (viewMode === "list" ? " is-active" : "")}
-                aria-pressed={viewMode === "list"}
-                onClick={() => switchViewMode("list")}
-              >
-                <List size={13} />
-                <span>列表</span>
-              </button>
+            <div className="wb-toolbar-right">
+              <OwnerFilterBar
+                value={ownerFilter}
+                onChange={setOwnerFilter}
+                members={members.data?.items}
+                currentMember={currentMember}
+                ownersInList={items.map((row) => row.owner)}
+                ariaLabel="按负责人筛选 Workspace"
+              />
+              <div className="wb-view-switch" role="group" aria-label="视图切换">
+                <button
+                  type="button"
+                  className={"wb-view-btn" + (viewMode === "grid" ? " is-active" : "")}
+                  aria-pressed={viewMode === "grid"}
+                  onClick={() => switchViewMode("grid")}
+                >
+                  <LayoutGrid size={13} />
+                  <span>卡片</span>
+                </button>
+                <button
+                  type="button"
+                  className={"wb-view-btn" + (viewMode === "list" ? " is-active" : "")}
+                  aria-pressed={viewMode === "list"}
+                  onClick={() => switchViewMode("list")}
+                >
+                  <List size={13} />
+                  <span>列表</span>
+                </button>
+              </div>
             </div>
           </div>
         ) : null}
@@ -349,11 +384,17 @@ export function WorkbenchPage() {
           />
         ) : !visible.length && !creatingWorkspace ? (
           <Empty
-            title={search.trim() || filter !== "all" ? "没有匹配的 Workspace" : "还没有 Workspace"}
+            title={
+              search.trim() || filter !== "all" || (ownerFilter !== "all" && items.length > 0)
+                ? "没有匹配的 Workspace"
+                : "还没有 Workspace"
+            }
             detail={
-              search.trim() || filter !== "all"
-                ? "试试切换筛选条件，或按名称、需求编号、版本号或仓库名搜索。"
-                : "点击「创建 Workspace」选择仓库并生成本地目录；已存在于本机的工作台目录会自动识别。"
+              ownerFilter !== "all" && items.length > 0 && !search.trim() && filter === "all"
+                ? "当前负责人视角下暂无 Workspace，可切换为「全部」查看团队成员的 Workspace。"
+                : search.trim() || filter !== "all"
+                  ? "试试切换筛选条件，或按名称、需求编号、版本号或仓库名搜索。"
+                  : "点击「创建 Workspace」选择仓库并生成本地目录；已存在于本机的工作台目录会自动识别。"
             }
           />
         ) : viewMode === "list" ? (
@@ -399,6 +440,9 @@ export function WorkbenchPage() {
                     requirementTitle={requirementTitle}
                     releaseLabel={releaseLabel}
                     mountedRepos={mountedRepos}
+                    memberMap={memberMap}
+                    currentMember={currentMember}
+                    showOwner={teamEnabled && ownerFilter !== "mine"}
                   />
                 );
               })}
@@ -436,6 +480,9 @@ export function WorkbenchPage() {
                   requirementTitle={titles.get(item.requirement_id || "")}
                   releaseLabel={releaseLabel}
                   mountedRepos={mountedRepos}
+                  memberMap={memberMap}
+                  currentMember={currentMember}
+                  showOwner={teamEnabled && ownerFilter !== "mine"}
                 />
               );
             })}
@@ -955,6 +1002,9 @@ function WorkspaceCard({
   requirementTitle,
   releaseLabel,
   mountedRepos,
+  memberMap,
+  currentMember,
+  showOwner,
 }: {
   item: WorkspaceDefinition;
   index: number;
@@ -963,16 +1013,41 @@ function WorkspaceCard({
   requirementTitle?: string;
   releaseLabel?: string;
   mountedRepos: string[];
+  memberMap?: Map<
+    string,
+    {
+      slug: string;
+      display_name: string;
+      aliases: string[];
+      active_requirement_count: number;
+      active_workspace_count: number;
+    }
+  >;
+  currentMember?: string;
+  showOwner?: boolean;
 }) {
   const linked = Boolean(item.requirement_id);
   const displayTitle = workspaceDisplayTitle(item, requirementTitle);
   const secondarySlug = workspaceSecondarySlug(item, requirementTitle);
   const shownRepos = mountedRepos.slice(0, 3);
   const extraRepos = mountedRepos.length - shownRepos.length;
+  const formattedTime = formatTime(item.updated_at || item.created_at);
+  const hasOwnerFooter = Boolean(showOwner && item.owner);
   return (
-    <article className="workspace-card wb-card" style={{ animationDelay: `${index * 35}ms` }}>
-      <Link to={"/workspaces/" + item.id} className="wb-card-main">
+    <article
+      className="workspace-card wb-card is-draggable-entity"
+      style={{ animationDelay: `${index * 35}ms` }}
+      draggable
+      onDragStart={(event) =>
+        startEntityDrag(event, { type: "workspace", id: item.id, label: displayTitle })
+      }
+      onDragEnd={endEntityDrag}
+    >
+      <Link to={"/workspaces/" + item.id} className="wb-card-main" draggable={false}>
         <div className="wb-card-top">
+          <span className="entity-drag-grip" aria-hidden="true" title="拖动到底部对话框快速引用">
+            <GripVertical size={13} />
+          </span>
           <h2 title={displayTitle}>{displayTitle}</h2>
           <span
             className={
@@ -1024,7 +1099,18 @@ function WorkspaceCard({
       </Link>
       <footer className="wb-card-foot">
         <span className="wb-card-foot-meta">
-          <span>{formatTime(item.updated_at || item.created_at)}</span>
+          {hasOwnerFooter ? (
+            <>
+              <OwnerBadge
+                owner={item.owner}
+                memberMap={memberMap}
+                currentMember={currentMember}
+                variant="inline"
+              />
+              {formattedTime ? <span className="wb-foot-dot" aria-hidden="true" /> : null}
+            </>
+          ) : null}
+          <span>{formattedTime}</span>
         </span>
         <Link
           className="wb-chat-quick"
@@ -1049,6 +1135,9 @@ function WorkspaceListRow({
   requirementTitle,
   releaseLabel,
   mountedRepos,
+  memberMap,
+  currentMember,
+  showOwner,
 }: {
   item: WorkspaceDefinition;
   effectiveKind: "local" | "virtual";
@@ -1056,20 +1145,50 @@ function WorkspaceListRow({
   requirementTitle?: string;
   releaseLabel?: string;
   mountedRepos: string[];
+  memberMap?: Map<
+    string,
+    {
+      slug: string;
+      display_name: string;
+      aliases: string[];
+      active_requirement_count: number;
+      active_workspace_count: number;
+    }
+  >;
+  currentMember?: string;
+  showOwner?: boolean;
 }) {
   const linked = Boolean(item.requirement_id);
   const displayTitle = workspaceDisplayTitle(item, requirementTitle);
   const secondarySlug = workspaceSecondarySlug(item, requirementTitle);
   const shownRepos = mountedRepos.slice(0, 2);
   const extraRepos = mountedRepos.length - shownRepos.length;
+  const showSubRow = Boolean(secondarySlug || (showOwner && item.owner));
   return (
-    <div className="wb-table-row">
-      <Link to={"/workspaces/" + item.id} className="wb-table-primary">
+    <div
+      className="wb-table-row is-draggable-entity"
+      draggable
+      onDragStart={(event) =>
+        startEntityDrag(event, { type: "workspace", id: item.id, label: displayTitle })
+      }
+      onDragEnd={endEntityDrag}
+    >
+      <Link to={"/workspaces/" + item.id} className="wb-table-primary" draggable={false}>
+        <span className="entity-drag-grip" aria-hidden="true" title="拖动到底部对话框快速引用">
+          <GripVertical size={13} />
+        </span>
         <strong title={displayTitle}>{displayTitle}</strong>
-        {secondarySlug ? (
-          <code className="wb-slug-code" title={secondarySlug}>
-            {secondarySlug}
-          </code>
+        {showSubRow ? (
+          <span className="wb-table-primary-sub">
+            {secondarySlug ? (
+              <code className="wb-slug-code" title={secondarySlug}>
+                {secondarySlug}
+              </code>
+            ) : null}
+            {showOwner ? (
+              <OwnerBadge owner={item.owner} memberMap={memberMap} currentMember={currentMember} />
+            ) : null}
+          </span>
         ) : null}
       </Link>
       <div className="wb-table-req">

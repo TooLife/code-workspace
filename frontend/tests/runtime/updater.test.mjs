@@ -386,6 +386,36 @@ test("后端拓扑探测精准区分 local_source、docker_local 与 remote，�
     assert.equal(localSrc.mode, "local_source");
     assert.equal(localSrc.willSyncBackend, true);
 
+    const localHostBare = os
+      .hostname()
+      .trim()
+      .replace(/\.local$/i, "");
+    if (localHostBare) {
+      const mdnsLocalSrc = await probeBackendTopology({
+        apiOrigin: `http://${localHostBare}.local:8000`,
+        clientRepoRoot: repoDir,
+        clientVersion: "0.1.93",
+        isPidAlive: () => true,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              version: "0.1.93",
+              commit: "abc1234",
+              runtime_mode: "source",
+              repo_root: repoDir,
+              pid: 99999,
+              started_at: "2026-12-23T00:00:00Z",
+              alembic_current: "0015",
+              alembic_head: "0015",
+              schema_status: "up_to_date",
+            }),
+            { status: 200 },
+          ),
+      });
+      assert.equal(mdnsLocalSrc.mode, "local_source");
+      assert.equal(mdnsLocalSrc.willSyncBackend, true);
+    }
+
     const dockerLocal = await probeBackendTopology({
       apiOrigin: "http://127.0.0.1:8000",
       clientRepoRoot: repoDir,

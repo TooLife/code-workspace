@@ -5,6 +5,7 @@ import {
   FolderGit2,
   GitBranchPlus,
   Pencil,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
@@ -62,10 +63,15 @@ export function ActionIntentIcon({
     intent === "manage_repository_group" ||
     intent === "call_mcp_tool" ||
     intent === "upsert_mcp_server" ||
-    intent === "system_upgrade"
+    intent === "system_upgrade" ||
+    intent === "configure_user" ||
+    intent === "create_handoff" ||
+    intent === "send_team_reminder" ||
+    intent === "start_deploy_watch"
   ) {
     return <WorkflowIntentIcon intent={intent} />;
   }
+  if (intent === "system_control") return <SlidersHorizontal size={size} />;
   return <GitBranchPlus size={size} />;
 }
 

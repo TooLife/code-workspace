@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
+from app.api.context import RequestContext, require_api_context
 from app.api.deps import review_service
 from app.modules.archive.guard import reject_archived_mutation
 from app.modules.reviews.schemas import (
@@ -36,7 +37,8 @@ async def list_reviews(
 @router.post("", response_model=ReviewResponse, status_code=201)
 async def create_review(
     body: CreateReviewRequest,
+    ctx: RequestContext = Depends(require_api_context),
     service: ReviewService = Depends(review_service),
 ) -> ReviewResponse:
-    row = await service.create_review(body)
+    row = await service.create_review(body, reviewer=ctx.member)
     return ReviewResponse.model_validate(row, from_attributes=True)

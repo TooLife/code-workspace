@@ -31,6 +31,28 @@ export type HandoffRequirementContext = {
   liveCollisions?: PredevCollisionWarning[];
 };
 
+export type UpstreamAgentHandoff = {
+  id: string;
+  title: string;
+  fromMember: string;
+  fromDisplayName: string;
+  status: string;
+  summaryMd: string;
+  repositories?: Array<{
+    alias: string;
+    branch?: string;
+    targetBranch?: string;
+    commitSha?: string;
+    changedFiles?: string[];
+    apiContracts?: string[];
+  }>;
+  wikiLinks?: Array<{ title?: string; url: string }>;
+  checklist?: Array<{ text: string; done?: boolean }>;
+  downstreamPrompt?: string;
+  deployStatusSummary?: string;
+  createdAt?: string;
+};
+
 export type WorkspaceHandoffInput = {
   workspaceSlug: string;
   workspaceDescription?: string;
@@ -38,6 +60,7 @@ export type WorkspaceHandoffInput = {
   requirement?: HandoffRequirementContext | null;
   repositories: HandoffRepoContext[];
   sessionDigests?: AgentSessionDigest[];
+  upstreamHandoffs?: UpstreamAgentHandoff[];
   customNote?: string;
   generatedAt?: string;
 };
@@ -238,6 +261,63 @@ export function buildWorkspaceHandoffBrief(input: WorkspaceHandoffInput): {
     lines.push("");
   }
 
+  const upstreamList = input.upstreamHandoffs ?? [];
+  if (upstreamList.length > 0) {
+    lines.push("## 上游队友 Agent 交付上下文", "");
+    for (const item of upstreamList.slice(0, 5)) {
+      const sender = item.fromDisplayName
+        ? `${item.fromDisplayName} (${item.fromMember})`
+        : item.fromMember || "上游成员";
+      lines.push(`### ${item.title}（来自 ${sender} · 状态：${item.status}）`, "");
+      if (item.deployStatusSummary) {
+        lines.push(`- **环境部署状态**：${item.deployStatusSummary}`);
+      }
+      if (item.summaryMd.trim()) {
+        lines.push("", item.summaryMd.trim().slice(0, 3000), "");
+      }
+      if (item.repositories?.length) {
+        lines.push("- **上游涉及仓库与改动**：");
+        for (const repo of item.repositories) {
+          const branchInfo = [
+            repo.branch ? `分支 \`${repo.branch}\`` : "",
+            repo.targetBranch ? `已合入 \`${repo.targetBranch}\`` : "",
+            repo.commitSha ? `提交 \`${repo.commitSha.slice(0, 7)}\`` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          lines.push(`  - \`${repo.alias}\`${branchInfo ? `（${branchInfo}）` : ""}`);
+          if (repo.apiContracts?.length) {
+            lines.push(`    - 接口契约：${repo.apiContracts.map((c) => `\`${c}\``).join("、")}`);
+          }
+          if (repo.changedFiles?.length) {
+            lines.push(
+              `    - 改动文件：${repo.changedFiles
+                .slice(0, 10)
+                .map((f) => `\`${f}\``)
+                .join("、")}`,
+            );
+          }
+        }
+      }
+      if (item.wikiLinks?.length) {
+        lines.push("- **关联 Wiki / 文档**：");
+        for (const link of item.wikiLinks) {
+          lines.push(`  - [${link.title || link.url}](${link.url})`);
+        }
+      }
+      if (item.checklist?.length) {
+        lines.push("- **上游交接核对清单**：");
+        for (const chk of item.checklist) {
+          lines.push(`  - [${chk.done ? "x" : " "}] ${chk.text}`);
+        }
+      }
+      if (item.downstreamPrompt?.trim()) {
+        lines.push("", `> **给下游 Agent 的接力指引**：${item.downstreamPrompt.trim()}`, "");
+      }
+      lines.push("");
+    }
+  }
+
   lines.push(
     "## 协作约定",
     "",
@@ -248,9 +328,12 @@ export function buildWorkspaceHandoffBrief(input: WorkspaceHandoffInput): {
   );
 
   const markdown = lines.join("\n").trim() + "\n";
-  const launchPrompt = hasPredevBlock
-    ? `请先阅读当前工作目录根下的 ${HANDOFF_BRIEF_FILENAME}，优先按其中的前置代码入口坐标、跨仓契约与碰撞提醒，结合需求正文与验收项推进「${title}」。`
-    : `请先阅读当前工作目录根下的 ${HANDOFF_BRIEF_FILENAME}，结合其中的需求正文、验收项与仓库画像继续推进「${title}」。`;
+  const hasUpstream = upstreamList.length > 0;
+  const launchPrompt = hasUpstream
+    ? `请先阅读当前工作目录根下的 ${HANDOFF_BRIEF_FILENAME}，优先核对「上游队友 Agent 交付上下文」中的接口契约、分支改动、Wiki 与 test 环境状态，再结合需求正文与验收项推进「${title}」。`
+    : hasPredevBlock
+      ? `请先阅读当前工作目录根下的 ${HANDOFF_BRIEF_FILENAME}，优先按其中的前置代码入口坐标、跨仓契约与碰撞提醒，结合需求正文与验收项推进「${title}」。`
+      : `请先阅读当前工作目录根下的 ${HANDOFF_BRIEF_FILENAME}，结合其中的需求正文、验收项与仓库画像继续推进「${title}」。`;
   return { markdown, launchPrompt, updatedAt };
 }
 

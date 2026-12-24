@@ -8,6 +8,7 @@ import {
   Sparkles,
   Square,
   Tag,
+  User,
   X,
 } from "lucide-react";
 import {
@@ -29,8 +30,14 @@ import {
   type ChatAttachment,
   type ChatMention,
 } from "../../api/chat.ts";
-import { useReleases, useRepositories, useRequirements, useWorkspaces } from "../../api/hooks.ts";
-import { effectiveWorkspaceKind, useLocalMounts } from "../../api/local.ts";
+import {
+  useMembers,
+  useReleases,
+  useRepositories,
+  useRequirements,
+  useWorkspaces,
+} from "../../api/hooks.ts";
+import { effectiveWorkspaceKind, useLocalMounts, useTeamMode } from "../../api/local.ts";
 import { notify } from "../../components/Ui.tsx";
 import {
   ACCEPTED_IMAGE_INPUT,
@@ -39,19 +46,21 @@ import {
   isAcceptedImageFile,
   MAX_CHAT_IMAGES,
 } from "../../lib/chat-image-upload.ts";
+import {
+  ENTITY_QUICK_ACTIONS,
+  ENTITY_TYPE_LABELS,
+  extractEntityFromDrop,
+  hasEntityDragPayload,
+} from "../../lib/entity-dnd.ts";
 import { ComposerAttachmentStrip, type ComposerAttachmentItem } from "./ChatAttachmentStrip.tsx";
 
-export const COMPOSER_MIN_HEIGHT = 48;
+export const COMPOSER_IDLE_HEIGHT = 24;
+export const COMPOSER_MIN_HEIGHT = 36;
 export const COMPOSER_MAX_HEIGHT = 240;
 
-type MentionCandidate = ChatMention & { meta: string };
+type MentionCandidate = ChatMention & { meta: string; searchText?: string };
 
-const TYPE_LABEL: Record<ChatMention["type"], string> = {
-  requirement: "需求",
-  repository: "仓库",
-  workspace: "工作台",
-  release: "版本",
-};
+const TYPE_LABEL = ENTITY_TYPE_LABELS;
 
 const TARGET_HINT: Record<AgentSkillSummary["targetEntity"], string> = {
   release: "选择 @版本",
@@ -61,127 +70,11 @@ const TARGET_HINT: Record<AgentSkillSummary["targetEntity"], string> = {
   none: "",
 };
 
-type EntityQuickAction = {
-  id: string;
-  label: string;
-  mode: "send" | "prefill";
-  prompt: string;
-  skillId?: string;
-};
-
-const ENTITY_QUICK_ACTIONS: Record<ChatMention["type"], EntityQuickAction[]> = {
-  workspace: [
-    {
-      id: "ws-git-status",
-      label: "检查代码改动与风险",
-      mode: "send",
-      prompt: "检查当前 Workspace 的本机 Git 状态、未推送提交与相对基线分支的改动风险",
-    },
-    {
-      id: "ws-sessions",
-      label: "回顾 Agent 会话",
-      mode: "send",
-      prompt:
-        "聚合当前 Workspace 的外部 Coding Agent 会话进度、本机 Git 改动与关联需求验收项，汇报目前进展和阻塞点",
-    },
-    {
-      id: "ws-code-search",
-      label: "检索相关代码链路",
-      mode: "prefill",
-      skillId: "code-search",
-      prompt: "",
-    },
-    {
-      id: "ws-open-tool",
-      label: "打开本地开发工具",
-      mode: "prefill",
-      prompt: "写入交接简报并用 Cursor Agent 打开当前 Workspace",
-    },
-  ],
-  requirement: [
-    {
-      id: "req-impact",
-      label: "影响面分析与方案评估",
-      mode: "send",
-      skillId: "impact-analysis",
-      prompt: "",
-    },
-    {
-      id: "req-progress",
-      label: "汇总外部 Agent 进度",
-      mode: "send",
-      prompt: "聚合这个需求关联 Workspace 的外部 Agent 会话进展与验收项完成度",
-    },
-    {
-      id: "req-code-search",
-      label: "检索相关代码链路",
-      mode: "prefill",
-      skillId: "code-search",
-      prompt: "",
-    },
-    {
-      id: "req-create-ws",
-      label: "生成本地 Workspace",
-      mode: "send",
-      prompt: "基于这个需求规划生成本地 Workspace 并挂载相关仓库",
-    },
-    {
-      id: "req-schedule",
-      label: "安排发布排期",
-      mode: "prefill",
-      prompt: "把这个需求排期到 ",
-    },
-  ],
-  release: [
-    {
-      id: "rel-staging-review",
-      label: "Staging 内容审查",
-      mode: "send",
-      skillId: "staging-review",
-      prompt: "",
-    },
-    {
-      id: "rel-notify",
-      label: "预览并发送群通知",
-      mode: "prefill",
-      prompt: "帮我预览并发送这个版本的审查通知",
-    },
-  ],
-  repository: [
-    {
-      id: "repo-draft-requirement",
-      label: "结合代码录入需求",
-      mode: "prefill",
-      skillId: "requirement-draft",
-      prompt: "录入需求：",
-    },
-    {
-      id: "repo-summary",
-      label: "生成仓库画像",
-      mode: "send",
-      skillId: "repo-summary",
-      prompt: "",
-    },
-    {
-      id: "repo-code-search",
-      label: "检索核心代码链路",
-      mode: "prefill",
-      skillId: "code-search",
-      prompt: "",
-    },
-    {
-      id: "repo-group",
-      label: "查看所属业务分组",
-      mode: "send",
-      prompt: "查看这个仓库当前的配置与所属业务模块分组",
-    },
-  ],
-};
-
 function MentionIcon({ type }: { type: ChatMention["type"] }) {
   if (type === "requirement") return <FileText size={13} />;
   if (type === "repository") return <GitBranch size={13} />;
   if (type === "workspace") return <LayoutGrid size={13} />;
+  if (type === "member") return <User size={13} />;
   return <Tag size={13} />;
 }
 
@@ -195,7 +88,10 @@ export function ChatComposer({
   disabled,
   contextTrigger,
   contextPopover,
+  leadingToolSlot,
   onDismissContext,
+  onFocusComposer,
+  onEditingChange,
   onChange,
   onMentionsChange,
   onAddFiles,
@@ -216,7 +112,10 @@ export function ChatComposer({
   disabled: boolean;
   contextTrigger?: ReactNode;
   contextPopover?: ReactNode;
+  leadingToolSlot?: ReactNode;
   onDismissContext?: () => void;
+  onFocusComposer?: () => void;
+  onEditingChange?: (editing: boolean) => void;
   onChange: (next: string) => void;
   onMentionsChange: (next: ChatMention[]) => void;
   onAddFiles?: (files: File[], rejectedCount?: number) => void;
@@ -237,9 +136,13 @@ export function ChatComposer({
   const workspaces = useWorkspaces(100);
   const mounts = useLocalMounts();
   const releases = useReleases(100);
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
+  const members = useMembers(teamEnabled);
   const skillsQuery = useAgentSkills();
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const menuPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -252,6 +155,37 @@ export function ChatComposer({
   const [activeIndex, setActiveIndex] = useState(0);
   const [scrollable, setScrollable] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [focused, setFocused] = useState(false);
+
+  const isEditing = Boolean(
+    focused ||
+    value.trim().length > 0 ||
+    mentions.length > 0 ||
+    attachments.length > 0 ||
+    selectedSkill ||
+    streaming ||
+    contextPopover ||
+    mentionQuery !== null ||
+    skillQuery !== null ||
+    dragOver,
+  );
+
+  useEffect(() => {
+    onEditingChange?.(isEditing);
+  }, [isEditing, onEditingChange]);
+
+  useEffect(() => {
+    if (!focused) return;
+    const handleOutside = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (composerRootRef.current?.contains(target)) return;
+      if (target.closest(".stage-stack-popover, .glass-orb-btn, .glass-embedded-orb-btn")) return;
+      setFocused(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [focused]);
 
   useEffect(() => {
     if (!onDismissContext) return;
@@ -308,7 +242,8 @@ export function ChatComposer({
     const prevScrollTop = el.scrollTop;
     el.style.height = "0px";
     const measured = el.scrollHeight;
-    const nextHeight = Math.min(Math.max(measured, COMPOSER_MIN_HEIGHT), COMPOSER_MAX_HEIGHT);
+    const minHeight = isEditing ? COMPOSER_MIN_HEIGHT : COMPOSER_IDLE_HEIGHT;
+    const nextHeight = Math.min(Math.max(measured, minHeight), COMPOSER_MAX_HEIGHT);
     const shouldScroll = measured > COMPOSER_MAX_HEIGHT;
     el.style.height = `${nextHeight}px`;
     el.style.overflowY = shouldScroll ? "auto" : "hidden";
@@ -319,7 +254,7 @@ export function ChatComposer({
       el.scrollTop = 0;
     }
     setScrollable(shouldScroll);
-  }, []);
+  }, [isEditing]);
 
   useLayoutEffect(() => {
     syncTextareaHeight();
@@ -376,8 +311,29 @@ export function ChatComposer({
         meta: rel.release_date || "待定",
       });
     }
+    if (teamEnabled) {
+      for (const member of members.data?.items ?? []) {
+        const displayName = member.display_name || member.slug;
+        const aliases = member.aliases ?? [];
+        list.push({
+          type: "member",
+          id: member.slug,
+          label: displayName,
+          meta: `${member.active_requirement_count} 需求 · ${member.active_workspace_count} 工作台`,
+          searchText: [member.slug, displayName, ...aliases].join(" "),
+        });
+      }
+    }
     return list;
-  }, [requirements.data, repositories.data, workspaces.data, mounts.data, releases.data]);
+  }, [
+    requirements.data,
+    repositories.data,
+    workspaces.data,
+    mounts.data,
+    releases.data,
+    teamEnabled,
+    members.data,
+  ]);
 
   const filteredMentions = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -386,7 +342,9 @@ export function ChatComposer({
       selectedSkill && selectedSkill.targetEntity !== "none" ? selectedSkill.targetEntity : null;
     const matched = candidates.filter((item) =>
       needle
-        ? `${item.label} ${item.meta} ${TYPE_LABEL[item.type]}`.toLowerCase().includes(needle)
+        ? `${item.label} ${item.meta} ${item.searchText ?? ""} ${TYPE_LABEL[item.type]}`
+            .toLowerCase()
+            .includes(needle)
         : true,
     );
     if (preferredType) {
@@ -397,6 +355,14 @@ export function ChatComposer({
 
   const skills = skillsQuery.data?.items ?? [];
   const activeSkillIds = useMemo(() => new Set(skills.map((item) => item.id)), [skills]);
+  const hasPromptTextBeyondMentions = useMemo(() => {
+    let remaining = value;
+    for (const item of mentions) {
+      if (!item.label) continue;
+      remaining = remaining.split(`@${item.label}`).join("");
+    }
+    return remaining.trim().length > 0;
+  }, [value, mentions]);
   const visibleEntityActions = useMemo(() => {
     if (!mentions.length) return [];
     const targetType = mentions[mentions.length - 1].type;
@@ -548,6 +514,17 @@ export function ChatComposer({
       if (!streaming && !disabled && (value.trim() || selectedSkill || readyAttachmentCount > 0)) {
         onSend();
       }
+    } else if (
+      event.key === "Escape" &&
+      mentionQuery === null &&
+      skillQuery === null &&
+      !value.trim() &&
+      mentions.length === 0 &&
+      attachments.length === 0 &&
+      !selectedSkill
+    ) {
+      setFocused(false);
+      textareaRef.current?.blur();
     }
   }
 
@@ -569,34 +546,50 @@ export function ChatComposer({
     }
   }
 
+  function acceptsDrop(dataTransfer: DataTransfer | null | undefined): boolean {
+    if (hasEntityDragPayload(dataTransfer)) return true;
+    return Boolean(onAddFiles && dataTransfer?.types?.includes("Files"));
+  }
+
   function handleDragEnter(event: DragEvent<HTMLDivElement>) {
-    if (!onAddFiles) return;
-    if (!event.dataTransfer?.types?.includes("Files")) return;
+    if (!acceptsDrop(event.dataTransfer)) return;
     event.preventDefault();
     dragDepthRef.current += 1;
     setDragOver(true);
   }
 
   function handleDragOver(event: DragEvent<HTMLDivElement>) {
-    if (!onAddFiles) return;
-    if (!event.dataTransfer?.types?.includes("Files")) return;
+    if (!acceptsDrop(event.dataTransfer)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   }
 
   function handleDragLeave(event: DragEvent<HTMLDivElement>) {
-    if (!onAddFiles) return;
-    if (!event.dataTransfer?.types?.includes("Files")) return;
+    if (!acceptsDrop(event.dataTransfer)) return;
     event.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) setDragOver(false);
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
-    if (!onAddFiles) return;
+    if (!acceptsDrop(event.dataTransfer)) return;
     event.preventDefault();
     dragDepthRef.current = 0;
     setDragOver(false);
+    if (hasEntityDragPayload(event.dataTransfer)) {
+      const entity = extractEntityFromDrop(event);
+      if (entity) {
+        const exists = mentions.some((item) => item.type === entity.type && item.id === entity.id);
+        if (!exists) {
+          onMentionsChange([...mentions, entity]);
+        }
+        requestAnimationFrame(() => {
+          textareaRef.current?.focus();
+        });
+      }
+      return;
+    }
+    if (!onAddFiles) return;
     const dropped = Array.from(event.dataTransfer?.files ?? []);
     if (!dropped.length) return;
     const accepted = dropped.filter(isAcceptedImageFile);
@@ -648,7 +641,10 @@ export function ChatComposer({
 
   return (
     <div
-      className={"chat-composer-wrap" + (dragOver ? " is-drag-over" : "")}
+      ref={composerRootRef}
+      className={
+        "chat-composer-wrap" + (dragOver ? " is-drag-over" : "") + (isEditing ? " is-editing" : "")
+      }
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -740,11 +736,15 @@ export function ChatComposer({
               >
                 <MentionIcon type={item.type} />
                 <span className="chat-mention-label">{item.label}</span>
-                <small className="chat-mention-tag">{TYPE_LABEL[item.type]}</small>
+                <small className="chat-mention-tag">
+                  {item.type === "member" && item.meta
+                    ? `${TYPE_LABEL[item.type]} · ${item.meta}`
+                    : TYPE_LABEL[item.type]}
+                </small>
               </button>
             ))
           ) : (
-            <p className="chat-mention-empty">没有匹配的需求、仓库、工作台或版本</p>
+            <p className="chat-mention-empty">没有匹配的需求、仓库、工作台、版本或成员</p>
           )}
         </div>
       ) : null}
@@ -757,7 +757,7 @@ export function ChatComposer({
 
       {mentions.length > 0 &&
       visibleEntityActions.length > 0 &&
-      !value.trim() &&
+      !hasPromptTextBeyondMentions &&
       !selectedSkill &&
       !streaming &&
       skillQuery === null &&
@@ -813,6 +813,7 @@ export function ChatComposer({
       <div
         className={
           "chat-composer" +
+          (isEditing ? " is-editing" : "") +
           (value || selectedSkill || attachments.length > 0 ? " has-value" : "") +
           (scrollable ? " is-scrollable" : "") +
           (dragOver ? " is-drag-over" : "")
@@ -882,119 +883,150 @@ export function ChatComposer({
           />
         ) : null}
 
-        <textarea
-          ref={textareaRef}
-          aria-label="对话输入框"
-          rows={1}
-          value={value}
-          disabled={disabled && !streaming}
-          placeholder={
-            selectedSkill
-              ? `已选 /${selectedSkill.id}，${needsTargetHint ? `输入 @ ${TARGET_HINT[selectedSkill.targetEntity]} 或直接补充说明…` : "补充要求或按 Enter 直接执行…"}`
-              : "描述你想做的事，可直接粘贴截图，输入 / 调用 Skills，或 @ 引用实体"
-          }
-          onChange={(event) => {
-            const next = event.target.value;
-            onChange(next);
-            detectTriggers(next, event.target.selectionStart ?? next.length);
-          }}
-          onSelect={(event) => {
-            if (mentionQuery !== null || skillQuery !== null) {
-              const target = event.currentTarget;
-              detectTriggers(target.value, target.selectionStart ?? target.value.length);
+        <div className="chat-composer-input-row">
+          <textarea
+            ref={textareaRef}
+            aria-label="对话输入框"
+            rows={1}
+            value={value}
+            disabled={disabled && !streaming}
+            placeholder={
+              selectedSkill
+                ? `已选 /${selectedSkill.id}，${needsTargetHint ? `输入 @ ${TARGET_HINT[selectedSkill.targetEntity]} 或直接补充说明…` : "补充要求或按 Enter 直接执行…"}`
+                : isEditing
+                  ? "描述你想做的事，可直接粘贴截图，输入 / 调用 Skills，或 @ 引用实体"
+                  : "输入你的想法…"
             }
-          }}
-          onPaste={handlePaste}
-          onKeyDown={handleKeyDown}
-        />
-
-        <div className="chat-composer-bar">
-          <div className="chat-composer-tools">
-            {skills.length > 0 ? (
-              <button
-                type="button"
-                className="chat-composer-at chat-composer-slash"
-                title="调用应用内 Skills（如代码检索、Staging 审查、仓库画像）"
-                onClick={triggerSlashMenu}
-              >
-                <Sparkles size={13} />
-                <span>Skills</span>
-              </button>
-            ) : null}
+            onFocus={() => {
+              setFocused(true);
+              onFocusComposer?.();
+            }}
+            onChange={(event) => {
+              const next = event.target.value;
+              onChange(next);
+              detectTriggers(next, event.target.selectionStart ?? next.length);
+            }}
+            onSelect={(event) => {
+              if (mentionQuery !== null || skillQuery !== null) {
+                const target = event.currentTarget;
+                detectTriggers(target.value, target.selectionStart ?? target.value.length);
+              }
+            }}
+            onPaste={handlePaste}
+            onKeyDown={handleKeyDown}
+          />
+          {!isEditing ? (
             <button
               type="button"
-              className="chat-composer-at"
-              title="引用需求、仓库、Workspace 或版本"
-              onClick={triggerAtMenu}
+              className="chat-send-btn chat-inline-send"
+              aria-label="发送消息"
+              title="发送消息"
+              disabled={!canSend}
+              onClick={onSend}
             >
-              <AtSign size={14} />
-              <span>引用实体</span>
+              <ArrowUp size={15} />
             </button>
-            {onAddFiles ? (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={ACCEPTED_IMAGE_INPUT}
-                  multiple
-                  className="chat-file-input-hidden"
-                  aria-label="选择图片文件"
-                  onChange={(event) => {
-                    const picked = Array.from(event.target.files ?? []);
-                    event.target.value = "";
-                    if (!picked.length) return;
-                    const accepted = picked.filter(isAcceptedImageFile);
-                    onAddFiles(accepted, picked.length - accepted.length);
-                  }}
-                />
+          ) : null}
+        </div>
+
+        <div className="chat-composer-bar-wrap">
+          <div className="chat-composer-bar-inner">
+            <div className="chat-composer-bar">
+              <div className="chat-composer-tools">
+                {leadingToolSlot}
+                {skills.length > 0 ? (
+                  <button
+                    type="button"
+                    className="chat-composer-at chat-composer-slash"
+                    title="调用应用内 Skills（如代码检索、Staging 审查、仓库画像）"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={triggerSlashMenu}
+                  >
+                    <Sparkles size={13} />
+                    <span>Skills</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="chat-composer-at"
-                  disabled={disabled || reachedImageLimit}
-                  title={
-                    reachedImageLimit
-                      ? `单条消息最多附加 ${MAX_CHAT_IMAGES} 张图片`
-                      : "添加图片（支持直接粘贴截图或拖入图片）"
-                  }
-                  onClick={() => fileInputRef.current?.click()}
+                  title="引用需求、仓库、Workspace 或版本"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={triggerAtMenu}
                 >
-                  <ImagePlus size={14} />
-                  <span>图片</span>
+                  <AtSign size={14} />
+                  <span>引用实体</span>
                 </button>
-              </>
-            ) : null}
-            <small className="chat-composer-hint">
-              Enter 发送 · Shift+Enter 换行 · 支持粘贴截图
-            </small>
-          </div>
-          <div className="chat-composer-right">
-            {contextTrigger ? (
-              <div className="chat-ctx-trigger-wrap" ref={contextTriggerRef}>
-                {contextTrigger}
+                {onAddFiles ? (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept={ACCEPTED_IMAGE_INPUT}
+                      multiple
+                      className="chat-file-input-hidden"
+                      aria-label="选择图片文件"
+                      onChange={(event) => {
+                        const picked = Array.from(event.target.files ?? []);
+                        event.target.value = "";
+                        if (!picked.length) return;
+                        const accepted = picked.filter(isAcceptedImageFile);
+                        onAddFiles(accepted, picked.length - accepted.length);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="chat-composer-at"
+                      disabled={disabled || reachedImageLimit}
+                      title={
+                        reachedImageLimit
+                          ? `单条消息最多附加 ${MAX_CHAT_IMAGES} 张图片`
+                          : "添加图片（支持直接粘贴截图或拖入图片）"
+                      }
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <ImagePlus size={14} />
+                      <span>图片</span>
+                    </button>
+                  </>
+                ) : null}
+                <small className="chat-composer-hint">
+                  Enter 发送 · Shift+Enter 换行 · 支持粘贴截图
+                </small>
               </div>
-            ) : null}
-            {streaming ? (
-              <button
-                type="button"
-                className="chat-send-btn is-stop"
-                aria-label="停止生成"
-                title="停止生成"
-                onClick={onStop}
-              >
-                <Square size={13} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="chat-send-btn"
-                aria-label="发送消息"
-                title="发送消息"
-                disabled={!canSend}
-                onClick={onSend}
-              >
-                <ArrowUp size={15} />
-              </button>
-            )}
+              <div className="chat-composer-right">
+                {contextTrigger ? (
+                  <div className="chat-ctx-trigger-wrap" ref={contextTriggerRef}>
+                    {contextTrigger}
+                  </div>
+                ) : null}
+                {isEditing ? (
+                  streaming ? (
+                    <button
+                      type="button"
+                      className="chat-send-btn is-stop"
+                      aria-label="停止生成"
+                      title="停止生成"
+                      onClick={onStop}
+                    >
+                      <Square size={13} />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="chat-send-btn"
+                      aria-label="发送消息"
+                      title="发送消息"
+                      disabled={!canSend}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={onSend}
+                    >
+                      <ArrowUp size={15} />
+                    </button>
+                  )
+                ) : null}
+              </div>
+            </div>
           </div>
         </div>
       </div>

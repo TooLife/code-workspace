@@ -1422,3 +1422,199 @@ export function useStartSystemUpdate() {
     },
   });
 }
+
+export type LocalTeamMemberBrief = {
+  slug: string;
+  display_name: string;
+  aliases: string[];
+  active_requirement_count: number;
+  active_workspace_count: number;
+};
+
+export type LocalTeamImHandles = {
+  wecomUserId?: string;
+  mobile?: string;
+  feishuOpenId?: string;
+};
+
+export type LocalTeamConfig = {
+  enabled?: boolean;
+  apiOrigin: string;
+  effectiveApiOrigin: string;
+  defaultApiOrigin: string;
+  member: string;
+  displayName: string;
+  aliases: string[];
+  imHandles?: LocalTeamImHandles;
+  teamTokenSet: boolean;
+  onboardingDismissed?: boolean;
+  needsOnboarding?: boolean;
+  deviceId: string;
+  mcpEndpoint: string;
+  mcpConfigSnippet: string;
+  profileSynced?: boolean;
+};
+
+export type LocalTeamTestResult = {
+  ok: boolean;
+  apiOrigin: string;
+  latencyMs: number;
+  health: { ok: boolean; error?: string };
+  api: {
+    ok: boolean;
+    memberCount: number;
+    members?: LocalTeamMemberBrief[];
+    error?: string;
+  };
+  mcp: { ok: boolean; endpoint: string; toolCount: number; error?: string };
+};
+
+export type LocalOnboardingBootstrapResponse = {
+  steps: Array<{
+    id: string;
+    kind: "thinking" | "tool" | "mcp";
+    title: string;
+    subtitle: string;
+    tool_name?: string;
+    server_name?: string;
+    duration_ms: number;
+    status: "running" | "completed" | "error";
+    summary: string;
+    detail: string;
+  }>;
+  markdown: string;
+  proposal: {
+    intent: "configure_user";
+    title: string;
+    payload: Record<string, unknown>;
+    preview: Record<string, unknown>;
+  };
+  team: LocalTeamConfig;
+  probe: LocalTeamTestResult;
+};
+
+export type LocalOnboardingApplyResponse = {
+  status: "succeeded" | "dismissed";
+  team: LocalTeamConfig;
+  probe?: LocalTeamTestResult;
+  result: Record<string, unknown>;
+};
+
+export function useLocalTeam() {
+  return useQuery({
+    queryKey: ["local-team"],
+    queryFn: () => apiFetch<LocalTeamConfig>("/local/team"),
+    staleTime: 15_000,
+  });
+}
+
+export function resolveTeamModeEnabled(team?: LocalTeamConfig | null): boolean {
+  if (!team) return false;
+  if (typeof team.enabled === "boolean") return team.enabled;
+  return Boolean(team.member?.trim() || team.apiOrigin?.trim());
+}
+
+export function useTeamMode() {
+  const query = useLocalTeam();
+  const enabled = resolveTeamModeEnabled(query.data);
+  const currentMember = enabled ? query.data?.member || "" : "";
+  return {
+    enabled,
+    currentMember,
+    displayName: enabled ? query.data?.displayName || currentMember : "",
+    isLoading: query.isLoading,
+    data: query.data,
+  };
+}
+
+export function useSaveLocalTeam() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      enabled?: boolean;
+      apiOrigin?: string;
+      member?: string;
+      displayName?: string;
+      aliases?: string[];
+      imHandles?: LocalTeamImHandles;
+      teamToken?: string;
+      clearTeamToken?: boolean;
+      onboardingDismissed?: boolean;
+      claimUnowned?: boolean;
+      allowMemberSwitch?: boolean;
+    }) =>
+      apiFetch<LocalTeamConfig>("/local/team", {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (saved) => {
+      client.setQueryData(["local-team"], saved);
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["agent-skills"] });
+      void client.invalidateQueries({ queryKey: ["local-skill-catalog"] });
+      void client.invalidateQueries({ queryKey: ["local-agent-tools"] });
+      void client.invalidateQueries({ queryKey: ["pipeline-watch-config"] });
+      void client.invalidateQueries({ queryKey: ["members"] });
+      void client.invalidateQueries({ queryKey: ["requirements"] });
+      void client.invalidateQueries({ queryKey: ["workspaces"] });
+      void client.invalidateQueries({ queryKey: ["releases"] });
+      void client.invalidateQueries({ queryKey: ["repositories"] });
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.invalidateQueries({ queryKey: ["handoffs"] });
+      void client.invalidateQueries({ queryKey: ["handoff-summary"] });
+      void client.invalidateQueries({ queryKey: ["deploy-watches"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}
+
+export function useTestLocalTeam() {
+  return useMutation({
+    mutationFn: (body?: {
+      apiOrigin?: string;
+      teamToken?: string;
+      mcpToken?: string;
+      member?: string;
+    }) =>
+      apiFetch<LocalTeamTestResult>("/local/team/test", {
+        method: "POST",
+        body: JSON.stringify(body ?? {}),
+      }),
+  });
+}
+
+export function useBootstrapUserOnboarding() {
+  return useMutation({
+    mutationFn: (body?: { userMessage?: string }) =>
+      apiFetch<LocalOnboardingBootstrapResponse>("/local/team/onboarding-bootstrap", {
+        method: "POST",
+        body: JSON.stringify(body ?? {}),
+      }),
+  });
+}
+
+export function useApplyUserOnboarding() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Record<string, unknown>) =>
+      apiFetch<LocalOnboardingApplyResponse>("/local/team/onboarding-apply", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (data) => {
+      if (data.team) {
+        client.setQueryData(["local-team"], data.team);
+      } else {
+        void client.invalidateQueries({ queryKey: ["local-team"] });
+      }
+      void client.invalidateQueries({ queryKey: ["local-settings"] });
+      void client.invalidateQueries({ queryKey: ["members"] });
+      void client.invalidateQueries({ queryKey: ["requirements"] });
+      void client.invalidateQueries({ queryKey: ["workspaces"] });
+      void client.invalidateQueries({ queryKey: ["releases"] });
+      void client.invalidateQueries({ queryKey: ["repositories"] });
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.invalidateQueries({ queryKey: ["agent-context-meta"] });
+    },
+  });
+}

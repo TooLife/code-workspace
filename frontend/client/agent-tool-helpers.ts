@@ -1,7 +1,19 @@
+import { clientBackendFetch } from "./api-client.ts";
+
+export type MemberDto = {
+  slug: string;
+  display_name: string;
+  aliases: string[];
+  active_requirement_count: number;
+  active_workspace_count: number;
+  last_seen_at?: string | null;
+};
+
 export type RequirementDto = {
   id: string;
   key: string;
   title: string;
+  owner?: string;
   content_md?: string;
   cancelled_at?: string | null;
   acceptance_items?: Array<{ id?: string; content: string; checked_at?: string | null }>;
@@ -48,6 +60,7 @@ export type RepositoryGroupDto = {
 export type WorkspaceDto = {
   id: string;
   slug: string;
+  owner?: string;
   description: string;
   kind: string;
   requirement_id: string | null;
@@ -90,14 +103,17 @@ export function parseTaskRef(value: unknown): string | null {
 
 export async function fetchAllApiPages<T>(apiOrigin: string, route: string): Promise<T[]> {
   const separator = route.includes("?") ? "&" : "?";
-  const firstRes = await fetch(`${apiOrigin}${route}${separator}page=1&page_size=100`);
+  const firstRes = await clientBackendFetch(apiOrigin, `${route}${separator}page=1&page_size=100`);
   if (!firstRes.ok) throw new Error(`请求 ${route} 失败（HTTP ${firstRes.status}）`);
   const first = (await firstRes.json()) as PageDto<T>;
   const items = [...(first.items ?? [])];
   const size = first.page_size > 0 ? first.page_size : 100;
   const pages = Math.ceil((first.total ?? items.length) / size);
   for (let page = 2; page <= pages; page += 1) {
-    const res = await fetch(`${apiOrigin}${route}${separator}page=${page}&page_size=100`);
+    const res = await clientBackendFetch(
+      apiOrigin,
+      `${route}${separator}page=${page}&page_size=100`,
+    );
     if (!res.ok) break;
     const body = (await res.json()) as PageDto<T>;
     items.push(...(body.items ?? []));
@@ -106,10 +122,35 @@ export async function fetchAllApiPages<T>(apiOrigin: string, route: string): Pro
 }
 
 export async function fetchRepositoryGroups(apiOrigin: string): Promise<RepositoryGroupDto[]> {
-  const res = await fetch(`${apiOrigin}/api/repository-groups`);
+  const res = await clientBackendFetch(apiOrigin, "/api/repository-groups");
   if (!res.ok) return [];
   const body = (await res.json().catch(() => null)) as { items?: RepositoryGroupDto[] } | null;
   return Array.isArray(body?.items) ? body.items : [];
+}
+
+export async function fetchTeamMembers(apiOrigin: string): Promise<MemberDto[]> {
+  const res = await clientBackendFetch(apiOrigin, "/api/members").catch(() => null);
+  if (!res?.ok) return [];
+  const body = (await res.json().catch(() => null)) as { items?: MemberDto[] } | null;
+  return Array.isArray(body?.items) ? body.items : [];
+}
+
+export function resolveOwnerSlug(members: MemberDto[], rawOwner?: string): string {
+  const needle = String(rawOwner || "")
+    .trim()
+    .replace(/^[@＠]+/, "")
+    .trim();
+  if (!needle) return "";
+  const low = needle.toLowerCase();
+  const bySlug = members.find((item) => item.slug.toLowerCase() === low);
+  if (bySlug) return bySlug.slug;
+  const byDisplay = members.find((item) => (item.display_name || "").trim().toLowerCase() === low);
+  if (byDisplay) return byDisplay.slug;
+  const byAlias = members.find((item) =>
+    (item.aliases ?? []).some((alias) => alias.trim().toLowerCase() === low),
+  );
+  if (byAlias) return byAlias.slug;
+  return low;
 }
 
 export function findRepositoryGroup(

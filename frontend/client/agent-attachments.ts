@@ -1,4 +1,5 @@
 import { apiJson } from "./agent-action-executor.ts";
+import { clientBackendFetch } from "./api-client.ts";
 import {
   analyzeImageAttachment,
   buildUserMultimodalContent,
@@ -58,9 +59,9 @@ export async function fetchAttachmentAsDataUrl(
   detail: ChatImageDetail = "auto",
   signal?: AbortSignal,
 ): Promise<HydratedImageAttachment | null> {
-  const url = new URL(`/api/chats/attachments/${encodeURIComponent(attachment.id)}`, apiOrigin);
+  const route = `/api/chats/attachments/${encodeURIComponent(attachment.id)}`;
   try {
-    const response = await fetch(url, { method: "GET", signal });
+    const response = await clientBackendFetch(apiOrigin, route, { method: "GET", signal });
     if (!response.ok) return null;
     const contentType = response.headers.get("content-type") || attachment.mime_type || "image/png";
     const mimeType = contentType.split(";")[0]?.trim() || attachment.mime_type || "image/png";

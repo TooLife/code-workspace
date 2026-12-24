@@ -46,7 +46,7 @@ async def create_repository(
     service: RepositoryService = Depends(repository_service),
 ) -> RepositoryResponse:
     row = await service.create_repository(body)
-    return RepositoryResponse.model_validate(row, from_attributes=True)
+    return await service.present(row)
 
 
 @router.get("/{repository_id}", response_model=RepositoryResponse)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from urllib.parse import urlsplit
@@ -13,6 +14,7 @@ from app.modules.repositories.group_service import groups_by_repository
 from app.modules.repositories.models import RepositoryModel
 from app.modules.repositories.schemas import (
     CreateRepositoryRequest,
+    RepositoryPipelineConfig,
     RepositoryResponse,
     UpdateRepositoryRequest,
 )
@@ -61,6 +63,36 @@ def normalize_subpath(value: str, message: str = "子目录必须是仓库内相
     ):
         raise AppError(message)
     return subpath
+
+
+def parse_repository_pipeline_config(raw: str | None) -> RepositoryPipelineConfig:
+    if not raw:
+        return RepositoryPipelineConfig()
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return RepositoryPipelineConfig()
+    if not isinstance(parsed, dict):
+        return RepositoryPipelineConfig()
+    return RepositoryPipelineConfig(
+        ci_project_key=str(parsed.get("ci_project_key") or "").strip()[:160],
+        argocd_app_test=str(parsed.get("argocd_app_test") or "").strip()[:160],
+        argocd_app_staging=str(parsed.get("argocd_app_staging") or "").strip()[:160],
+        wiki_url=str(parsed.get("wiki_url") or "").strip()[:500],
+    )
+
+
+def sanitize_repository_pipeline_config(
+    config: RepositoryPipelineConfig | None,
+) -> RepositoryPipelineConfig:
+    if config is None:
+        return RepositoryPipelineConfig()
+    return RepositoryPipelineConfig(
+        ci_project_key=config.ci_project_key.strip()[:160],
+        argocd_app_test=config.argocd_app_test.strip()[:160],
+        argocd_app_staging=config.argocd_app_staging.strip()[:160],
+        wiki_url=config.wiki_url.strip()[:500],
+    )
 
 
 class RepositoryService:
@@ -125,7 +157,10 @@ class RepositoryService:
         groups_map = await groups_by_repository(self.session, [row.id for row in rows])
         return [
             RepositoryResponse.model_validate(row, from_attributes=True).model_copy(
-                update={"groups": groups_map.get(row.id, [])}
+                update={
+                    "groups": groups_map.get(row.id, []),
+                    "pipeline_config": parse_repository_pipeline_config(row.pipeline_config_json),
+                }
             )
             for row in rows
         ]
@@ -139,6 +174,10 @@ class RepositoryService:
             commit_compare_branch=body.commit_compare_branch,
             review_enabled=body.review_enabled,
             ai_summary_enabled=body.ai_summary_enabled,
+            pipeline_config_json=json.dumps(
+                sanitize_repository_pipeline_config(body.pipeline_config).model_dump(),
+                ensure_ascii=False,
+            ),
         )
         self.session.add(row)
         await self.session.commit()
@@ -171,6 +210,11 @@ class RepositoryService:
             row.ai_summary_head = body.ai_summary_head
         if body.ai_summary_error is not None:
             row.ai_summary_error = body.ai_summary_error
+        if body.pipeline_config is not None:
+            row.pipeline_config_json = json.dumps(
+                sanitize_repository_pipeline_config(body.pipeline_config).model_dump(),
+                ensure_ascii=False,
+            )
         row.updated_at = utcnow()
         await self.session.commit()
         await self.session.refresh(row)

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { ApiClientError } from "../../api/client.ts";
 import { useCreateRepository } from "../../api/hooks.ts";
-import type { Repository } from "../../api/types.ts";
+import { useTeamMode } from "../../api/local.ts";
+import type { Repository, RepositoryPipelineConfig } from "../../api/types.ts";
 import { ModalPortal } from "../../components/Ui.tsx";
 
 export type RepositoryFormValues = {
@@ -10,6 +11,7 @@ export type RepositoryFormValues = {
   subpath: string;
   commit_compare_branch: string;
   review_enabled: boolean;
+  pipeline_config?: RepositoryPipelineConfig;
 };
 
 export function RepositoryFormDialog({
@@ -31,11 +33,23 @@ export function RepositoryFormDialog({
   onClose: () => void;
   onSubmit: (body: RepositoryFormValues) => void;
 }) {
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
   const [alias, setAlias] = useState(repository?.alias || "");
   const [remoteUrl, setRemoteUrl] = useState(repository?.remote_url || "");
   const [subpath, setSubpath] = useState(repository?.subpath || "");
   const [compare, setCompare] = useState(repository?.commit_compare_branch || "production");
   const [review, setReview] = useState(repository?.review_enabled !== false);
+  const [ciProjectKey, setCiProjectKey] = useState(
+    repository?.pipeline_config?.ci_project_key || "",
+  );
+  const [argoAppTest, setArgoAppTest] = useState(
+    repository?.pipeline_config?.argocd_app_test || "",
+  );
+  const [argoAppStaging, setArgoAppStaging] = useState(
+    repository?.pipeline_config?.argocd_app_staging || "",
+  );
+  const [wikiUrl, setWikiUrl] = useState(repository?.pipeline_config?.wiki_url || "");
 
   return (
     <ModalPortal>
@@ -59,6 +73,16 @@ export function RepositoryFormDialog({
               subpath: subpath.trim(),
               commit_compare_branch: compare.trim() || "production",
               review_enabled: review,
+              ...(teamEnabled
+                ? {
+                    pipeline_config: {
+                      ci_project_key: ciProjectKey.trim(),
+                      argocd_app_test: argoAppTest.trim(),
+                      argocd_app_staging: argoAppStaging.trim(),
+                      wiki_url: wikiUrl.trim(),
+                    },
+                  }
+                : {}),
             });
           }}
         >
@@ -119,6 +143,47 @@ export function RepositoryFormDialog({
             />
             <span>参与版本审查</span>
           </label>
+          {teamEnabled ? (
+            <details className="repo-pipeline-fold">
+              <summary>选填：流水线与 Wiki 绑定（CI/CD · ArgoCD · 文档地址）</summary>
+              <label>
+                CI/CD 项目标识（ci_project_key）
+                <input
+                  aria-label="CI/CD 项目标识"
+                  value={ciProjectKey}
+                  placeholder="例如 group/order-service"
+                  onChange={(event) => setCiProjectKey(event.target.value)}
+                />
+              </label>
+              <label>
+                ArgoCD test 应用名
+                <input
+                  aria-label="ArgoCD test 应用名"
+                  value={argoAppTest}
+                  placeholder="例如 order-service-test"
+                  onChange={(event) => setArgoAppTest(event.target.value)}
+                />
+              </label>
+              <label>
+                ArgoCD staging 应用名
+                <input
+                  aria-label="ArgoCD staging 应用名"
+                  value={argoAppStaging}
+                  placeholder="例如 order-service-staging"
+                  onChange={(event) => setArgoAppStaging(event.target.value)}
+                />
+              </label>
+              <label>
+                仓库 Wiki / 接口文档链接
+                <input
+                  aria-label="仓库 Wiki 链接"
+                  value={wikiUrl}
+                  placeholder="https://wiki.company.internal/..."
+                  onChange={(event) => setWikiUrl(event.target.value)}
+                />
+              </label>
+            </details>
+          ) : null}
           {error ? <p role="alert">{error}</p> : null}
           <div className="dialog-actions">
             <button type="button" disabled={pending} onClick={onClose}>

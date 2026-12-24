@@ -19,6 +19,7 @@ class WorkspaceRepositoryResponse(BaseModel):
 class WorkspaceResponse(BaseModel):
     id: uuid.UUID
     slug: str
+    owner: str = ""
     description: str
     kind: str
     requirement_id: uuid.UUID | None
@@ -51,6 +52,7 @@ class UpdateWorkspaceRequest(BaseModel):
         max_length=120,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
     )
+    owner: str | None = Field(default=None, max_length=64)
     description: str | None = Field(default=None, max_length=4000)
     requirement_id: uuid.UUID | None = None
     repositories: list[WorkspaceRepositoryInput] | None = None
@@ -58,6 +60,7 @@ class UpdateWorkspaceRequest(BaseModel):
 
 class CreateWorkspaceRequest(BaseModel):
     slug: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    owner: str | None = Field(default=None, max_length=64)
     description: str = ""
     kind: Literal["local", "virtual"] = "local"
     requirement_id: uuid.UUID | None = None
@@ -72,6 +75,8 @@ class MountReceiptRequest(BaseModel):
 class MountReceiptResponse(BaseModel):
     id: uuid.UUID
     workspace_id: uuid.UUID
+    device_id: str = ""
+    member: str = ""
     state: str
     directory: str
     created_at: datetime

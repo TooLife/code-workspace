@@ -22,6 +22,7 @@ import {
   type RepoCatalogEntry,
   type WorkspaceRepoMount,
 } from "../../../runtime/index.ts";
+import { clientBackendFetch } from "../../../api-client.ts";
 import { deriveWorkspaceSlug, fetchRepositoryGroups } from "../../../agent-tool-helpers.ts";
 import { getBuiltinSkillDocument } from "../../registry.ts";
 import { createCoordinatorSearchTools } from "../../shared-tools/code-search-tools.ts";
@@ -184,9 +185,10 @@ async function fetchRequirementCollisions(
   if (extraRepoIds.length > 0) {
     query.set("repository_ids", extraRepoIds.join(","));
   }
-  const res = await fetch(`${apiOrigin}/api/requirements/collisions?${query.toString()}`).catch(
-    () => null,
-  );
+  const res = await clientBackendFetch(
+    apiOrigin,
+    `/api/requirements/collisions?${query.toString()}`,
+  ).catch(() => null);
   if (!res?.ok) return [];
   const body = (await res.json().catch(() => null)) as {
     items?: unknown;
@@ -786,8 +788,9 @@ export const impactAnalysisSkillHandler: RegisteredSkillHandler = {
           let persistError = "";
           const baseMarkdown = [graphState.cleanedBody, "", ...footerLines].join("\n");
           try {
-            const saveRes = await fetch(
-              `${ctx.apiOrigin}/api/requirements/${encodeURIComponent(requirement.id)}/predev-analysis`,
+            const saveRes = await clientBackendFetch(
+              ctx.apiOrigin,
+              `/api/requirements/${encodeURIComponent(requirement.id)}/predev-analysis`,
               {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },

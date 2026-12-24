@@ -1050,11 +1050,40 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
     assert.equal(metaBefore.context_limit, 200000);
     assert.equal(metaBefore.history_window_messages, 16);
     assert.ok(metaBefore.system_prompt.tokens > 20);
+    // 默认单机模式（团队协作关闭）：6 条规则、4 个默认内置 Skill、32 个核心对话工具（含 3 个全系统控制工具，不含 6 个团队协同工具）
     assert.equal(metaBefore.rules.count, 6);
     assert.ok(metaBefore.rules.tokens > 100);
     assert.equal(metaBefore.skills.count, 4);
     assert.ok(metaBefore.skills.index_tokens > 30);
-    assert.equal(metaBefore.tools.count, 29);
+    assert.equal(metaBefore.tools.count, 32);
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "execute_system_quick_action"),
+      true,
+    );
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "list_team_members"),
+      false,
+    );
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "list_agent_handoffs"),
+      false,
+    );
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "list_deploy_watches"),
+      false,
+    );
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "propose_create_handoff"),
+      false,
+    );
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "propose_send_team_reminder"),
+      false,
+    );
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "propose_start_deploy_watch"),
+      false,
+    );
     assert.ok(metaBefore.tools.items.some((item) => item.name === "get_workspace_git_status"));
     assert.ok(metaBefore.tools.items.some((item) => item.name === "propose_send_notification"));
     assert.ok(metaBefore.tools.items.some((item) => item.name === "propose_upsert_mcp_server"));
@@ -1063,6 +1092,26 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
     assert.ok(metaBefore.tools.items.some((item) => item.name === "save_long_term_memory"));
     assert.ok(metaBefore.tools.tokens > 500);
     assert.equal(metaBefore.last_turn_usage, null);
+
+    // 同进程热开启团队协作模式后立即解锁 7 条规则、8 个默认 Skill、38 个对话工具
+    const enableTeamRes = await fetch(`${address}/local/team`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(enableTeamRes.status, 200);
+    const metaTeam = (await (
+      await fetch(`${address}/local/agent/context-meta?sessionId=s-ctx`)
+    ).json()) as typeof metaBefore;
+    assert.equal(metaTeam.rules.count, 7);
+    assert.equal(metaTeam.skills.count, 8);
+    assert.equal(metaTeam.tools.count, 38);
+    assert.ok(metaTeam.tools.items.some((item) => item.name === "list_team_members"));
+    assert.ok(metaTeam.tools.items.some((item) => item.name === "list_agent_handoffs"));
+    assert.ok(metaTeam.tools.items.some((item) => item.name === "list_deploy_watches"));
+    assert.ok(metaTeam.tools.items.some((item) => item.name === "propose_create_handoff"));
+    assert.ok(metaTeam.tools.items.some((item) => item.name === "propose_send_team_reminder"));
+    assert.ok(metaTeam.tools.items.some((item) => item.name === "propose_start_deploy_watch"));
 
     const turnRes = await fetch(`${address}/local/agent/sessions/s-ctx/turns`, {
       method: "POST",

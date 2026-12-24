@@ -1917,17 +1917,20 @@ test("新会话存在未发送编辑内容时，切换其他菜单后再返回�
   expect((textbox as HTMLTextAreaElement).value).toBe("尚未发送的新需求草稿");
   expect(screen.getByLabelText("未发送草稿")).toBeTruthy();
 
-  // 切换到侧边栏「仓库」菜单，ChatPage 卸载
+  // 切换到叠层菜单「仓库」入口，ChatPage 卸载
+  fireEvent.click(screen.getAllByRole("button", { name: "打开叠层菜单" })[0]);
   fireEvent.click(screen.getByRole("link", { name: /仓库/ }));
   expect(await screen.findByText("仓库页面占位")).toBeTruthy();
 
-  // 点击侧边栏「新建对话」返回 /chat，草稿仍完整保留
-  const newChatButtons = screen.getAllByRole("button", { name: /新建对话/ });
-  fireEvent.click(newChatButtons[newChatButtons.length - 1]);
+  // 点击叠层菜单「新建对话」返回 /chat，草稿仍完整保留
+  fireEvent.click(screen.getByRole("button", { name: "打开叠层菜单" }));
+  fireEvent.click(screen.getByRole("button", { name: /新建对话/ }));
   const restored = (await screen.findByLabelText("对话输入框")) as HTMLTextAreaElement;
   expect(restored.value).toBe("尚未发送的新需求草稿");
 
   // 切换到已有历史对话，顶栏仍保留「新对话」草稿标签，切回后内容不丢
+  fireEvent.click(screen.getAllByRole("button", { name: "打开叠层菜单" })[0]);
+  fireEvent.click(screen.getByRole("button", { name: /历史对话/ }));
   fireEvent.click(await screen.findByRole("link", { name: "历史会话一" }));
   const tablist = await screen.findByRole("tablist", { name: "已打开的对话" });
   const draftTab = within(tablist).getByRole("button", { name: /^新对话/ });

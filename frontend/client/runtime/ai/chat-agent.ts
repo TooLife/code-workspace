@@ -101,7 +101,42 @@ export type ChatActionIntent =
   | "manage_repository_group"
   | "call_mcp_tool"
   | "upsert_mcp_server"
-  | "system_upgrade";
+  | "system_upgrade"
+  | "configure_user"
+  | "create_handoff"
+  | "send_team_reminder"
+  | "start_deploy_watch"
+  | "system_control";
+
+/**
+ * 客户端实时 UI 效果协议：工具直接生效或动作卡片执行完毕后，推送给前端 Effect Bus 实时刷新状态。
+ */
+export type ClientUiEffect =
+  | {
+      type: "set_theme";
+      theme: "light" | "dark" | "system";
+      message?: string;
+    }
+  | {
+      type: "navigate";
+      to: string;
+      message?: string;
+    }
+  | {
+      type: "team_mode_changed";
+      enabled: boolean;
+      originChanged?: boolean;
+      memberChanged?: boolean;
+      member?: string;
+      displayName?: string;
+      effectiveApiOrigin?: string;
+      message?: string;
+    }
+  | {
+      type: "invalidate_queries";
+      queryKeys: string[];
+      message?: string;
+    };
 
 /**
  * 面向聊天界面步骤时间线（`ChatStepTimeline`）渲染的单步执行状态对象。
@@ -163,6 +198,8 @@ export type ChatAgentToolResult = {
   data: unknown;
   /** 可选，若该工具为 `propose_*` 写提案工具，在此附带终态确认卡片提案（不触发 HITL 中断）。 */
   proposal?: ChatActionProposal;
+  /** 可选，工具直接生效后需推送给前端实时执行的 UI 效果列表（如切主题、刷新团队模式、局部刷新查询）。 */
+  uiEffects?: ClientUiEffect[];
 };
 
 /**
@@ -317,6 +354,11 @@ export type ChatStreamEvent =
   | {
       /** 产生了一张待用户确认的动作卡片提案。 */ type: "action_card";
       proposal: ChatActionProposal;
+    }
+  | {
+      /** 推送给前端实时执行的客户端 UI 效果（切主题、页面跳转、团队模式切换刷新、查询缓存失效）。 */
+      type: "ui_effect";
+      effect: ClientUiEffect;
     }
   | { /** 每轮模型响应后推送最新累计 Token 用量。 */ type: "usage"; usage: ChatAgentTurnUsage }
   | {
@@ -1199,6 +1241,11 @@ export async function runChatAgentTurn(options: {
                 if (result.proposal) {
                   proposals.push(result.proposal);
                   options.emit({ type: "action_card", proposal: result.proposal });
+                }
+                if (Array.isArray(result.uiEffects)) {
+                  for (const effect of result.uiEffects) {
+                    options.emit({ type: "ui_effect", effect });
+                  }
                 }
                 step = {
                   ...step,

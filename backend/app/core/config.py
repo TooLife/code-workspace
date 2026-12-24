@@ -27,6 +27,9 @@ class StorageConfig(BaseModel):
 
 class SecurityConfig(BaseModel):
     secret_key: str = ""
+    team_token: str = ""
+    mcp_token: str = ""
+    webhook_token: str = ""
 
 
 class AppConfig(BaseModel):
@@ -79,9 +82,21 @@ def load_config() -> AppConfig:
             update={"server": config.server.model_copy(update={"app_env": env})}
         )
     secret_override = os.environ.get("CWM_SECRET_KEY")
+    team_token_override = os.environ.get("CWM_TEAM_TOKEN")
+    mcp_token_override = os.environ.get("CWM_MCP_TOKEN")
+    webhook_token_override = os.environ.get("CWM_WEBHOOK_TOKEN")
+    security_updates: dict[str, str] = {}
     if secret_override:
+        security_updates["secret_key"] = secret_override
+    if team_token_override is not None:
+        security_updates["team_token"] = team_token_override.strip()
+    if mcp_token_override is not None:
+        security_updates["mcp_token"] = mcp_token_override.strip()
+    if webhook_token_override is not None:
+        security_updates["webhook_token"] = webhook_token_override.strip()
+    if security_updates:
         config = config.model_copy(
-            update={"security": config.security.model_copy(update={"secret_key": secret_override})}
+            update={"security": config.security.model_copy(update=security_updates)}
         )
     return config
 

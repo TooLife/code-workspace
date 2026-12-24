@@ -5,12 +5,15 @@ import re
 import uuid
 from datetime import datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.api.context import normalize_member_slug
 from app.core.exceptions import AppError, ConflictError, NotFoundError
 from app.infra.db.base import utcnow
+from app.modules.members.service import MemberService
 from app.modules.releases.models import ReleaseModel, ReleaseRequirementModel
 from app.modules.repositories.models import RepositoryModel
 from app.modules.requirements.models import (
@@ -78,7 +81,13 @@ class RequirementService:
         self.session = session
 
     async def list_requirements(
-        self, page: int, page_size: int, *, include_archived: bool = False
+        self,
+        page: int,
+        page_size: int,
+        *,
+        include_archived: bool = False,
+        owner: str | None = None,
+        query: str | None = None,
     ) -> tuple[list[RequirementModel], int]:
         archived_ids = (
             select(ReleaseRequirementModel.requirement_id)
@@ -90,6 +99,25 @@ class RequirementService:
             statement = statement.where(
                 RequirementModel.id.not_in(archived_ids),
                 RequirementModel.cancelled_at.is_(None),
+            )
+        if owner is not None and owner.strip():
+            owner_filter = "" if owner.strip() == "__unowned__" else normalize_member_slug(owner)
+            statement = statement.where(RequirementModel.owner == owner_filter)
+        if query is not None and query.strip():
+            escaped = (
+                query.strip()
+                .lower()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            pattern = f"%{escaped}%"
+            statement = statement.where(
+                or_(
+                    func.lower(RequirementModel.key).like(pattern, escape="\\"),
+                    func.lower(RequirementModel.title).like(pattern, escape="\\"),
+                    func.lower(RequirementModel.content_md).like(pattern, escape="\\"),
+                )
             )
         total = await self.session.scalar(select(func.count()).select_from(statement.subquery()))
         rows = (
@@ -129,20 +157,59 @@ class RequirementService:
         number = await self.next_draft_number()
         return NextDraftKeyResponse(key=format_draft_key(number), next_number=number)
 
-    async def create_requirement(self, body: CreateRequirementRequest) -> RequirementModel:
-        key = (body.key or "").strip()
-        if not key:
+    async def _resolve_owner_for_write(
+        self, raw_owner: str | None, *, default_owner: str = ""
+    ) -> str:
+        candidate = raw_owner if raw_owner is not None else default_owner
+        if not candidate or not candidate.strip():
+            return ""
+        resolved = await MemberService(self.session).resolve_member_slug(candidate)
+        if not resolved or resolved == "__unowned__":
+            return ""
+        return resolved
+
+    async def create_requirement(
+        self, body: CreateRequirementRequest, *, default_owner: str = ""
+    ) -> RequirementModel:
+        owner = await self._resolve_owner_for_write(body.owner, default_owner=default_owner)
+        explicit_key = (body.key or "").strip()
+        if explicit_key:
+            existing = await self.session.scalar(
+                select(RequirementModel).where(RequirementModel.key == explicit_key)
+            )
+            if existing is not None:
+                raise ConflictError("需求标识已存在", code="REQUIREMENT_KEY_TAKEN")
+            row = RequirementModel(
+                key=explicit_key,
+                title=body.title,
+                owner=owner,
+                content_md=body.content_md,
+            )
+            self.session.add(row)
+            await self.session.commit()
+            await self.session.refresh(row, attribute_names=["acceptance_items"])
+            return row
+
+        # 多人并发创建临时草稿号 D-xxx 时，遇到唯一键冲突自动递增重试
+        for attempt in range(3):
             key = format_draft_key(await self.next_draft_number())
-        existing = await self.session.scalar(
-            select(RequirementModel).where(RequirementModel.key == key)
-        )
-        if existing is not None:
-            raise ConflictError("需求标识已存在", code="REQUIREMENT_KEY_TAKEN")
-        row = RequirementModel(key=key, title=body.title, content_md=body.content_md)
-        self.session.add(row)
-        await self.session.commit()
-        await self.session.refresh(row, attribute_names=["acceptance_items"])
-        return row
+            row = RequirementModel(
+                key=key,
+                title=body.title,
+                owner=owner,
+                content_md=body.content_md,
+            )
+            self.session.add(row)
+            try:
+                await self.session.commit()
+            except IntegrityError as exc:
+                await self.session.rollback()
+                if attempt == 2:
+                    raise ConflictError("需求标识已存在", code="REQUIREMENT_KEY_TAKEN") from exc
+                continue
+            await self.session.refresh(row, attribute_names=["acceptance_items"])
+            return row
+        raise ConflictError("需求标识已存在", code="REQUIREMENT_KEY_TAKEN")
 
     async def update_requirement(
         self, requirement_id: uuid.UUID, body: UpdateRequirementRequest
@@ -152,6 +219,8 @@ class RequirementService:
             raise ConflictError("已取消的需求不能修改", code="REQUIREMENT_CANCELLED")
         if body.title is not None:
             row.title = body.title
+        if "owner" in body.model_fields_set:
+            row.owner = await self._resolve_owner_for_write(body.owner)
         if body.content_md is not None:
             row.content_md = body.content_md
         if body.key is not None:
@@ -232,8 +301,9 @@ class RequirementService:
         await self.session.commit()
 
     async def import_requirements(
-        self, body: ImportRequirementsRequest
+        self, body: ImportRequirementsRequest, *, default_owner: str = ""
     ) -> ImportRequirementsResponse:
+        owner = await self._resolve_owner_for_write(body.owner, default_owner=default_owner)
         normalized: list[tuple[str, str]] = []
         seen: set[str] = set()
         draft_cursor: int | None = None
@@ -298,7 +368,7 @@ class RequirementService:
         for key, title in normalized:
             row = by_key.get(key)
             if row is None:
-                row = RequirementModel(key=key, title=title, content_md="")
+                row = RequirementModel(key=key, title=title, owner=owner, content_md="")
                 self.session.add(row)
                 await self.session.flush()
                 by_key[key] = row
@@ -450,6 +520,7 @@ class RequirementService:
                 RequirementModel.id.label("requirement_id"),
                 RequirementModel.key.label("requirement_key"),
                 RequirementModel.title.label("requirement_title"),
+                RequirementModel.owner.label("requirement_owner"),
                 RequirementModel.updated_at.label("requirement_updated_at"),
                 RequirementModel.predev_analysis_md.label("predev_analysis_md"),
                 RequirementModel.predev_analysis_json.label("predev_analysis_json"),
@@ -489,6 +560,7 @@ class RequirementService:
                     "requirement_id": row.requirement_id,
                     "requirement_key": row.requirement_key,
                     "requirement_title": row.requirement_title,
+                    "owner": row.requirement_owner or "",
                     "updated_at": row.requirement_updated_at,
                     "has_predev_analysis": bool(
                         (row.predev_analysis_md or "").strip()
@@ -552,6 +624,7 @@ class RequirementService:
                 requirement_id=req_id,
                 requirement_key=str(bucket["requirement_key"]),
                 requirement_title=str(bucket["requirement_title"]),
+                owner=str(bucket["owner"]),
                 shared_repository_ids=repo_ids,
                 shared_repository_aliases=repo_aliases,
                 workspace_slugs=ws_slugs,

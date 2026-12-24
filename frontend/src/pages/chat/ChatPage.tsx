@@ -13,9 +13,10 @@ import {
   Plus,
   SearchCode,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   attachAgentTurnStream,
@@ -43,10 +44,15 @@ import {
   type StreamTurnHandlers,
 } from "../../api/chat.ts";
 import { ApiClientError } from "../../api/client.ts";
-import { useLocalSettings } from "../../api/local.ts";
+import {
+  useApplyUserOnboarding,
+  useBootstrapUserOnboarding,
+  useLocalSettings,
+  useTeamMode,
+} from "../../api/local.ts";
 import { useAgentCheckpoints } from "../../api/xray.ts";
 import { notify } from "../../components/Ui.tsx";
-import type { ChatHandoffState } from "../../lib/agent-handoff.ts";
+import { buildChatHandoffState, type ChatHandoffState } from "../../lib/agent-handoff.ts";
 import {
   clearChatDraft,
   clearSessionRunning,
@@ -58,9 +64,12 @@ import {
   removeChatTab,
   replaceChatTab,
   setChatDraft,
+  setLastActiveSession,
   transferRunningSession,
+  updateLastActiveSessionTitle,
   useChatWorkspaceState,
 } from "../../lib/chat-draft-store.ts";
+import { dispatchClientUiEffects } from "../../lib/client-effects.ts";
 import {
   claimPasteEvent,
   extractImagesFromClipboard,
@@ -68,6 +77,7 @@ import {
   prepareImageForUpload,
 } from "../../lib/chat-image-upload.ts";
 import { AppShell } from "../../components/AppShell.tsx";
+import { FloatingCommandDock } from "../../components/FloatingCommandDock.tsx";
 import {
   SessionRunningSpinner,
   useRunningChatSessions,
@@ -172,6 +182,31 @@ type PendingImageUpload =
       file: File;
     };
 
+type LocalOnboardingTurn = {
+  userContent: string;
+  loading: boolean;
+  steps: ChatStep[];
+  markdown: string;
+  card: ChatActionCard | null;
+  error: string;
+  applying: boolean;
+  applyError: string;
+};
+
+const TEAM_SYNC_STARTER: {
+  icon: typeof FilePlus2;
+  title: string;
+  desc: string;
+  prompt: string;
+  skillId: string;
+} = {
+  icon: Users,
+  title: "团队态势与碰撞雷达",
+  desc: "零 AI 密钥秒出全队活跃需求、版本分工与跨人同仓碰撞",
+  prompt: "",
+  skillId: "team-sync",
+};
+
 export function ChatPage() {
   const { id: paramId = "" } = useParams();
   const location = useLocation();
@@ -179,6 +214,11 @@ export function ChatPage() {
   const queryClient = useQueryClient();
 
   const localSettings = useLocalSettings();
+  const teamMode = useTeamMode();
+  const teamEnabled = teamMode.enabled;
+  const localTeam = teamMode;
+  const bootstrapOnboarding = useBootstrapUserOnboarding();
+  const applyOnboarding = useApplyUserOnboarding();
   const contextMeta = useAgentContextMeta(paramId);
   const skillsQuery = useAgentSkills();
   const sessionsQuery = useChatSessions();
@@ -200,6 +240,7 @@ export function ChatPage() {
     if (!activeDraft.skillId) return null;
     return (skillsQuery.data?.items ?? []).find((item) => item.id === activeDraft.skillId) ?? null;
   }, [activeDraft.skillId, skillsQuery.data]);
+  const [composerEditing, setComposerEditing] = useState(false);
   const [pendingUploadsByDraft, setPendingUploadsByDraft] = useState<
     Record<string, PendingImageUpload[]>
   >({});
@@ -238,6 +279,9 @@ export function ChatPage() {
   );
   const [streaming, setStreaming] = useState(false);
   const [live, setLive] = useState<LiveDraft | null>(null);
+  const [localOnboarding, setLocalOnboarding] = useState<LocalOnboardingTurn | null>(null);
+  const autoOnboardingTriggeredRef = useRef(false);
+  const onboardingSeqRef = useRef(0);
   const [liveSkillJob, setLiveSkillJob] = useState<{
     sessionId: string;
     jobId: string;
@@ -623,6 +667,168 @@ export function ChatPage() {
     }
   }
 
+  const startLocalConfigUserTurn = useCallback(
+    async (userMessage = "/config-user") => {
+      const seq = ++onboardingSeqRef.current;
+      const nowIso = new Date().toISOString();
+      setLocalOnboarding({
+        userContent: userMessage || "/config-user",
+        loading: true,
+        steps: [
+          {
+            id: "step-config-user-loading",
+            kind: "tool",
+            title: "探测本机成员身份与共享服务端",
+            subtitle: "Team Identity",
+            tool_name: "probe_local_identity",
+            duration_ms: 0,
+            status: "running",
+            summary: "正在自动读取本机配置并测试服务端连接…",
+            detail: "",
+          },
+        ],
+        markdown: "",
+        card: null,
+        error: "",
+        applying: false,
+        applyError: "",
+      });
+      try {
+        const res = await bootstrapOnboarding.mutateAsync({ userMessage });
+        if (!isMountedRef.current || onboardingSeqRef.current !== seq) return;
+        const card: ChatActionCard = {
+          id: `local-config-user-${seq}`,
+          session_id: "",
+          message_id: `local-config-user-msg-${seq}`,
+          intent: "configure_user",
+          title: res.proposal.title,
+          status: "pending",
+          payload: res.proposal.payload,
+          preview: res.proposal.preview,
+          result: {},
+          error_message: "",
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        setLocalOnboarding({
+          userContent: userMessage || "/config-user",
+          loading: false,
+          steps: res.steps,
+          markdown: res.markdown,
+          card,
+          error: "",
+          applying: false,
+          applyError: "",
+        });
+      } catch (failure) {
+        if (!isMountedRef.current || onboardingSeqRef.current !== seq) return;
+        const message =
+          failure instanceof ApiClientError
+            ? failure.message
+            : failure instanceof Error
+              ? failure.message
+              : "初始化配置引导失败";
+        setLocalOnboarding((prev) =>
+          prev
+            ? {
+                ...prev,
+                loading: false,
+                steps: prev.steps.map((step) => ({
+                  ...step,
+                  status: "error",
+                  summary: message,
+                })),
+                error: message,
+              }
+            : null,
+        );
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  async function handleLocalOnboardingExecute(formPayload: Record<string, unknown>) {
+    setLocalOnboarding((prev) =>
+      prev
+        ? {
+            ...prev,
+            applying: true,
+            applyError: "",
+            card: prev.card ? { ...prev.card, status: "executing", error_message: "" } : null,
+          }
+        : null,
+    );
+    try {
+      const res = await applyOnboarding.mutateAsync(formPayload);
+      const updatedIso = new Date().toISOString();
+      const sanitizedPayload = { ...formPayload };
+      delete sanitizedPayload.team_token;
+      delete sanitizedPayload.teamToken;
+      setLocalOnboarding((prev) =>
+        prev
+          ? {
+              ...prev,
+              applying: false,
+              applyError: "",
+              card: prev.card
+                ? {
+                    ...prev.card,
+                    status: "succeeded",
+                    payload: sanitizedPayload,
+                    result: res.result,
+                    error_message: "",
+                    updated_at: updatedIso,
+                  }
+                : null,
+            }
+          : null,
+      );
+      notify(
+        res.status === "dismissed"
+          ? "已保持单机模式"
+          : `已保存本机成员 ${String(res.result.display_name || res.result.member || "")}`,
+        "success",
+      );
+    } catch (failure) {
+      const message =
+        failure instanceof ApiClientError
+          ? failure.message
+          : failure instanceof Error
+            ? failure.message
+            : "保存团队配置失败";
+      setLocalOnboarding((prev) =>
+        prev
+          ? {
+              ...prev,
+              applying: false,
+              applyError: message,
+              card: prev.card ? { ...prev.card, status: "failed", error_message: message } : null,
+            }
+          : null,
+      );
+    }
+  }
+
+  async function handleLocalOnboardingDismiss() {
+    setLocalOnboarding((prev) => (prev ? { ...prev, applying: true, applyError: "" } : null));
+    try {
+      await applyOnboarding.mutateAsync({ onboarding_dismissed: true });
+      setLocalOnboarding(null);
+      notify("已保持单机模式，随时可在「设置 → 团队与共享」开启团队协作", "success");
+    } catch (failure) {
+      const message =
+        failure instanceof ApiClientError
+          ? failure.message
+          : failure instanceof Error
+            ? failure.message
+            : "保存单机偏好失败";
+      setLocalOnboarding((prev) =>
+        prev ? { ...prev, applying: false, applyError: message } : null,
+      );
+    }
+  }
+
   useEffect(() => {
     const handoff = location.state as ChatHandoffState | null;
     if (
@@ -637,14 +843,73 @@ export function ChatPage() {
           return arr.findIndex((other) => `${other.type}:${other.id}` === key) === idx;
         })
       : null;
-    setChatDraft(draftKey, (prev) => ({
-      input: handoff.prefillInput !== undefined ? handoff.prefillInput : prev.input,
-      mentions: nextMentions ?? prev.mentions,
-      attachments: prev.attachments ?? [],
-      skillId: handoff.prefillSkillId || prev.skillId,
-    }));
     navigate(location.pathname, { replace: true, state: null });
-  }, [draftKey, location.pathname, location.state, navigate]);
+    if (handoff.autoRunSkill || handoff.autoSend) {
+      if (handoff.prefillSkillId === "config-user" && teamEnabled && !teamMode.currentMember) {
+        autoOnboardingTriggeredRef.current = true;
+        void startLocalConfigUserTurn("/config-user");
+        return;
+      }
+      if (nextMentions) {
+        setChatDraft(draftKey, (prev) => ({ ...prev, mentions: nextMentions }));
+      }
+      void handleSend(handoff.prefillInput ?? "", {
+        preserveMentions: Boolean(nextMentions?.length),
+        mentions: nextMentions ?? undefined,
+        skillId: handoff.prefillSkillId ?? null,
+      });
+      return;
+    }
+    setChatDraft(draftKey, (prev) => {
+      const mergedMentions = nextMentions
+        ? [...prev.mentions, ...nextMentions].filter((item, idx, arr) => {
+            const key = `${item.type}:${item.id}`;
+            return arr.findIndex((other) => `${other.type}:${other.id}` === key) === idx;
+          })
+        : prev.mentions;
+      return {
+        input:
+          handoff.prefillInput !== undefined && handoff.prefillInput !== ""
+            ? handoff.prefillInput
+            : prev.input,
+        mentions: mergedMentions,
+        attachments: prev.attachments ?? [],
+        skillId: handoff.prefillSkillId || prev.skillId,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey, location.key, location.pathname, location.state, navigate]);
+
+  useEffect(() => {
+    const handoff = location.state as ChatHandoffState | null;
+    const hasHandoff = Boolean(
+      handoff &&
+      (handoff.prefillSkillId || handoff.prefillMentions?.length || handoff.prefillInput),
+    );
+    if (
+      paramId ||
+      hasHandoff ||
+      activeLive ||
+      localOnboarding ||
+      hasDraftContent(activeDraft) ||
+      autoOnboardingTriggeredRef.current ||
+      !teamEnabled ||
+      localTeam.data?.needsOnboarding !== true
+    ) {
+      return;
+    }
+    autoOnboardingTriggeredRef.current = true;
+    void startLocalConfigUserTurn("/config-user");
+  }, [
+    paramId,
+    location.state,
+    activeLive,
+    localOnboarding,
+    activeDraft,
+    teamEnabled,
+    localTeam.data?.needsOnboarding,
+    startLocalConfigUserTurn,
+  ]);
 
   useEffect(() => {
     if (!contextOpen || reportOpen) return;
@@ -664,10 +929,21 @@ export function ChatPage() {
     activeLive?.assistantContent,
     activeLive?.steps.length,
     activeLive?.pendingProposals.length,
+    localOnboarding?.card?.id,
+    localOnboarding?.card?.status,
   ]);
 
   const allSessions = sessionsQuery.data?.items ?? [];
   const activeSession = sessionQuery.data;
+  const activeSessionTitle = useMemo(() => {
+    if (!paramId) return "";
+    return activeSession?.title || allSessions.find((item) => item.id === paramId)?.title || "对话";
+  }, [paramId, activeSession?.title, allSessions]);
+
+  useEffect(() => {
+    if (!paramId) return;
+    setLastActiveSession({ id: paramId, title: activeSessionTitle || "对话" });
+  }, [paramId, activeSessionTitle]);
   const messages: ChatMessage[] = paramId ? (activeSession?.messages ?? []) : [];
   const hasCheckpointBoundCard = useMemo(
     () =>
@@ -793,9 +1069,10 @@ export function ChatPage() {
           setLiveUsage(snapshot.usage);
         }
       },
-      onTitleUpdated: () => {
+      onTitleUpdated: (title) => {
         if (!isCurrent()) return;
         state.receivedStreamEvent = true;
+        updateLastActiveSessionTitle(sessionId, title);
         void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
       },
       onXRayRun: (runId, userMessageId) => {
@@ -848,6 +1125,15 @@ export function ChatPage() {
         setLive((prev) =>
           prev ? { ...prev, pendingProposals: [...prev.pendingProposals, proposal] } : prev,
         );
+      },
+      onUiEffect: (effect) => {
+        if (!isCurrent()) return;
+        state.receivedStreamEvent = true;
+        dispatchClientUiEffects([effect], {
+          queryClient,
+          navigate,
+          currentPathname: location.pathname,
+        });
       },
       onUsage: (usage) => {
         if (!isCurrent()) return;
@@ -1047,6 +1333,7 @@ export function ChatPage() {
     overrideText?: string,
     options?: {
       preserveMentions?: boolean;
+      mentions?: ChatMention[];
       skillId?: string | null;
       skill?: AgentSkillSummary | null;
     },
@@ -1083,8 +1370,20 @@ export function ChatPage() {
           ? `/${activeSkillId} ${rawContent}`
           : `/${activeSkillId}`
       : rawContent;
+    const isConfigUserRequest =
+      activeSkillId === "config-user" || /^\/config-user(?:\s|$)/i.test(content);
+    if (isConfigUserRequest && teamEnabled && !paramId && !teamMode.currentMember) {
+      clearChatDraft(draftKey);
+      void startLocalConfigUserTurn(content);
+      return;
+    }
+    setLocalOnboarding(null);
     const currentMentions =
-      overrideText !== undefined && !options?.preserveMentions ? [] : mentions;
+      options?.mentions !== undefined
+        ? options.mentions
+        : overrideText !== undefined && !options?.preserveMentions
+          ? []
+          : mentions;
     const savedDraft = overrideText === undefined ? { ...activeDraft } : null;
     clearChatDraft(draftKey);
     shouldStickBottomRef.current = true;
@@ -1125,6 +1424,7 @@ export function ChatPage() {
         const created = await createSession.mutateAsync("新对话");
         sessionId = created.id;
         replaceChatTab(NEW_CHAT_DRAFT_KEY, created.id);
+        setLastActiveSession({ id: created.id, title: created.title || "新对话" });
         if (explicitCancelTokenRef.current === token) {
           clearSessionRunning(NEW_CHAT_DRAFT_KEY);
           return;
@@ -1167,6 +1467,11 @@ export function ChatPage() {
       }
     } catch (failure) {
       if (controller.signal.aborted || !isCurrent()) return;
+      if (isConfigUserRequest && !tracker.receivedStreamEvent) {
+        setLive(null);
+        void startLocalConfigUserTurn(content);
+        return;
+      }
       if (savedDraft && !tracker.receivedStreamEvent) {
         setChatDraft(sessionId || draftKey, savedDraft);
       }
@@ -1266,10 +1571,107 @@ export function ChatPage() {
     }
   }, [paramId, tabItems.length, showNewDraftTab, syncTabScroll]);
 
+  const isEmptyHero =
+    !paramId && messages.length === 0 && !activeLive && !localOnboarding && !activeRemoteRun;
+
+  const starterGrid = (
+    <div className="chat-starter-grid">
+      {(teamEnabled && teamMode.currentMember
+        ? [TEAM_SYNC_STARTER, ...STARTER_PROMPTS]
+        : STARTER_PROMPTS
+      ).map((item) => {
+        const StarterIcon = item.icon;
+        return (
+          <button
+            key={item.title}
+            type="button"
+            className="chat-starter-card"
+            title={item.desc}
+            onClick={() => {
+              if (item.skillId === "team-sync") {
+                void handleSend("", { skillId: "team-sync" });
+                return;
+              }
+              setChatDraft(draftKey, (prev) => ({
+                ...prev,
+                input: item.prompt,
+                skillId: item.skillId || "",
+              }));
+            }}
+          >
+            <StarterIcon size={14} />
+            <strong>{item.title}</strong>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderChatComposerDock = (placement: "centered" | "floating", belowSlot?: ReactNode) => (
+    <FloatingCommandDock
+      placement={placement}
+      editing={composerEditing}
+      belowSlot={belowSlot}
+      renderComposer={({ embeddedOrbSlot, onComposerFocus }) => (
+        <ChatComposer
+          value={input}
+          mentions={mentions}
+          attachments={composerAttachments}
+          visionWarningModel={
+            contextMeta.data?.vision_hint?.likely_text_only
+              ? contextMeta.data.vision_hint.model
+              : ""
+          }
+          selectedSkill={selectedSkill}
+          streaming={isSessionBusy}
+          disabled={createSession.isPending}
+          leadingToolSlot={embeddedOrbSlot}
+          onFocusComposer={onComposerFocus}
+          onEditingChange={setComposerEditing}
+          contextTrigger={
+            <ContextUsageTrigger
+              snapshot={contextSnapshot}
+              open={contextOpen}
+              onToggle={() => setContextOpen((v) => !v)}
+            />
+          }
+          contextPopover={
+            contextOpen ? (
+              <ChatContextUsageCard
+                snapshot={contextSnapshot}
+                onCollapse={() => setContextOpen(false)}
+                onOpenReport={() => setReportOpen(true)}
+                onCompact={paramId ? () => compactSession.mutate(paramId) : undefined}
+                compacting={compactSession.isPending}
+              />
+            ) : null
+          }
+          onDismissContext={contextOpen && !reportOpen ? () => setContextOpen(false) : undefined}
+          onChange={setInput}
+          onMentionsChange={setMentions}
+          onAddFiles={handleAddFiles}
+          onRemoveAttachment={handleRemoveAttachment}
+          onRetryAttachment={handleRetryAttachment}
+          onPreviewAttachment={handlePreviewAttachment}
+          onSkillChange={setSelectedSkill}
+          onQuickAction={({ text, skillId, skill }) =>
+            void handleSend(text, { preserveMentions: true, skillId, skill })
+          }
+          onSend={() => void handleSend()}
+          onStop={handleStop}
+        />
+      )}
+    />
+  );
+
   return (
-    <AppShell>
-      <section className="chat-page">
-        <header className="chat-topbar">
+    <AppShell hideGlobalDock>
+      <section className={"chat-page" + (isEmptyHero ? " is-empty-hero" : "")}>
+        <header
+          className={
+            "chat-topbar" + (isEmptyHero && tabItems.length === 0 && !xrayOpen ? " is-minimal" : "")
+          }
+        >
           <div className="chat-tabs-shell">
             {tabScrollState.left ? (
               <button
@@ -1549,33 +1951,55 @@ export function ChatPage() {
               }}
             >
               <div className="chat-stream">
-                {messages.length === 0 && !activeLive ? (
+                {isEmptyHero ? (
                   <div className="chat-welcome">
                     <h1>用对话驱动需求、工作台与发布排期</h1>
-                    <div className="chat-starter-grid">
-                      {STARTER_PROMPTS.map((item) => {
-                        const StarterIcon = item.icon;
-                        return (
-                          <button
-                            key={item.title}
-                            type="button"
-                            className="chat-starter-card"
-                            title={item.desc}
-                            onClick={() => {
-                              setChatDraft(draftKey, (prev) => ({
-                                ...prev,
-                                input: item.prompt,
-                                skillId: item.skillId || "",
-                              }));
-                            }}
-                          >
-                            <StarterIcon size={14} />
-                            <strong>{item.title}</strong>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {renderChatComposerDock("centered", starterGrid)}
                   </div>
+                ) : null}
+
+                {!paramId && localOnboarding ? (
+                  <>
+                    <div className="chat-turn is-user">
+                      <div className="chat-user-bubble">
+                        <p>{localOnboarding.userContent}</p>
+                      </div>
+                    </div>
+                    <div className="chat-turn is-assistant">
+                      <div className="chat-assistant-block">
+                        <ChatStepTimeline
+                          steps={localOnboarding.steps}
+                          streaming={localOnboarding.loading}
+                        />
+                        {localOnboarding.markdown ? (
+                          <ChatMarkdown content={localOnboarding.markdown} />
+                        ) : null}
+                        {localOnboarding.error ? (
+                          <p className="chat-turn-error" role="alert">
+                            {localOnboarding.error}
+                          </p>
+                        ) : null}
+                        {localOnboarding.card ? (
+                          <ChatActionCardView
+                            card={localOnboarding.card}
+                            localExecution={{
+                              onExecute: (formPayload) => handleLocalOnboardingExecute(formPayload),
+                              onCancel: () => setLocalOnboarding(null),
+                              onDismissStandalone: () => void handleLocalOnboardingDismiss(),
+                              busy: localOnboarding.applying,
+                              error: localOnboarding.applyError,
+                            }}
+                            onQuickFollowUp={(action) => {
+                              setLocalOnboarding(null);
+                              void handleSend(action.prompt ?? "", {
+                                skillId: action.skillId ?? null,
+                              });
+                            }}
+                          />
+                        ) : null}
+                      </div>
+                    </div>
+                  </>
                 ) : null}
 
                 {messages.map((msg) => (
@@ -1635,6 +2059,26 @@ export function ChatPage() {
                               )}
                               resumeBusy={isSessionBusy}
                               siblingPendingSameThread={siblingPendingSameThread}
+                              onQuickFollowUp={(action) => {
+                                if (
+                                  card.intent === "configure_user" &&
+                                  Boolean(
+                                    card.result?.member_changed || card.result?.origin_changed,
+                                  )
+                                ) {
+                                  navigate("/chat", {
+                                    state: buildChatHandoffState({
+                                      prefillInput: action.prompt,
+                                      prefillSkillId: action.skillId,
+                                      autoRunSkill: true,
+                                    }),
+                                  });
+                                  return;
+                                }
+                                void handleSend(action.prompt ?? "", {
+                                  skillId: action.skillId ?? null,
+                                });
+                              }}
                             />
                           );
                         })}
@@ -1752,54 +2196,9 @@ export function ChatPage() {
               </div>
             </div>
 
-            <footer className="chat-footer">
-              <ChatComposer
-                value={input}
-                mentions={mentions}
-                attachments={composerAttachments}
-                visionWarningModel={
-                  contextMeta.data?.vision_hint?.likely_text_only
-                    ? contextMeta.data.vision_hint.model
-                    : ""
-                }
-                selectedSkill={selectedSkill}
-                streaming={isSessionBusy}
-                disabled={createSession.isPending}
-                contextTrigger={
-                  <ContextUsageTrigger
-                    snapshot={contextSnapshot}
-                    open={contextOpen}
-                    onToggle={() => setContextOpen((v) => !v)}
-                  />
-                }
-                contextPopover={
-                  contextOpen ? (
-                    <ChatContextUsageCard
-                      snapshot={contextSnapshot}
-                      onCollapse={() => setContextOpen(false)}
-                      onOpenReport={() => setReportOpen(true)}
-                      onCompact={paramId ? () => compactSession.mutate(paramId) : undefined}
-                      compacting={compactSession.isPending}
-                    />
-                  ) : null
-                }
-                onDismissContext={
-                  contextOpen && !reportOpen ? () => setContextOpen(false) : undefined
-                }
-                onChange={setInput}
-                onMentionsChange={setMentions}
-                onAddFiles={handleAddFiles}
-                onRemoveAttachment={handleRemoveAttachment}
-                onRetryAttachment={handleRetryAttachment}
-                onPreviewAttachment={handlePreviewAttachment}
-                onSkillChange={setSelectedSkill}
-                onQuickAction={({ text, skillId, skill }) =>
-                  void handleSend(text, { preserveMentions: true, skillId, skill })
-                }
-                onSend={() => void handleSend()}
-                onStop={handleStop}
-              />
-            </footer>
+            {!isEmptyHero ? (
+              <footer className="chat-footer">{renderChatComposerDock("centered")}</footer>
+            ) : null}
           </div>
           <AgentXRayDrawer
             open={xrayOpen}

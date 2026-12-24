@@ -14,11 +14,16 @@ from app.core.config import get_settings, validate_runtime_security
 from app.core.exceptions import AppError
 from app.core.logging import configure_logging, new_request_id, request_id
 from app.infra.db.session import dispose_engine, get_db_session
+from app.modules.mcp.router import router as mcp_router
+from app.modules.pipelines.webhook_router import router as deploy_webhook_router
 
 
 def import_models() -> None:
     from app.modules.chats import models as chat_models
+    from app.modules.handoffs import models as handoff_models
+    from app.modules.members import models as member_models
     from app.modules.notifications import models as notification_models
+    from app.modules.pipelines import models as pipeline_models
     from app.modules.releases import models as release_models
     from app.modules.repositories import models as repository_models
     from app.modules.requirements import models as requirement_models
@@ -27,7 +32,10 @@ def import_models() -> None:
 
     _ = (
         chat_models,
+        handoff_models,
+        member_models,
         notification_models,
+        pipeline_models,
         release_models,
         repository_models,
         requirement_models,
@@ -79,7 +87,15 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.server.cors_origins,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Request-ID"],
+        allow_headers=[
+            "Content-Type",
+            "X-Request-ID",
+            "X-CWM-Member",
+            "X-CWM-Device-Id",
+            "Authorization",
+            "Mcp-Session-Id",
+            "MCP-Protocol-Version",
+        ],
     )
 
     @app.exception_handler(AppError)
@@ -105,6 +121,8 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(api_router, prefix="/api")
+    app.include_router(mcp_router)
+    app.include_router(deploy_webhook_router)
     return app
 
 
