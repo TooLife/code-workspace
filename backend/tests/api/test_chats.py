@@ -1,6 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.pool import NullPool
+
+from app.core.config import get_settings
+from app.infra.db.base import Base
+from app.infra.db.session import dispose_engine, get_engine, is_memory_sqlite_url, reset_engine
+from app.main import create_app, import_models
 
 
 @pytest.mark.anyio
@@ -810,4 +820,73 @@ async def test_chat_action_cards_accept_system_control_intent(client):
     assert updated.json()["result"]["enabled"] is True
 
 
+@pytest.mark.asyncio
+async def test_file_sqlite_concurrent_reads_do_not_rollback_add_message(tmp_path, monkeypatch):
+    """文件型 SQLite 下，并发 GET 与 POST /messages 不应共享连接导致写事务被回滚并触发 404 对话消息不存在。"""
+    db_file = tmp_path / "concurrent_chat.db"
+    monkeypatch.setenv("CWM_POSTGRES_DSN", f"sqlite+aiosqlite:///{db_file}")
+    get_settings.cache_clear()
+    await dispose_engine()
+    reset_engine()
+    try:
+        import_models()
+        engine = get_engine()
+        assert isinstance(engine.sync_engine.pool, NullPool)
+        async with engine.begin() as conn:
+            journal_mode = (await conn.execute(text("PRAGMA journal_mode"))).scalar_one()
+            assert str(journal_mode).lower() == "wal"
+            await conn.run_sync(Base.metadata.create_all)
+        app = create_app()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            created = await http.post("/api/chats", json={"title": "hello"})
+            assert created.status_code == 201
+            session_id = created.json()["id"]
+
+            rounds = 20
+            for idx in range(rounds):
+                results = await asyncio.gather(
+                    http.get(f"/api/chats/{session_id}"),
+                    http.get(f"/api/chats/{session_id}"),
+                    http.post(
+                        f"/api/chats/{session_id}/messages",
+                        json={
+                            "role": "user",
+                            "content_md": f"检查workspace内容 #{idx}",
+                            "mentions": [
+                                {
+                                    "type": "workspace",
+                                    "id": "ws-demo",
+                                    "label": "订单批量导出性能优化",
+                                }
+                            ],
+                        },
+                    ),
+                    http.get(f"/api/chats/{session_id}"),
+                    http.get("/api/workspaces"),
+                )
+                post_res = results[2]
+                assert post_res.status_code == 201, (
+                    f"round {idx} failed: status={post_res.status_code}, body={post_res.text}"
+                )
+
+            detail = await http.get(f"/api/chats/{session_id}")
+            assert detail.status_code == 200
+            assert len(detail.json()["messages"]) == rounds
+    finally:
+        await dispose_engine()
+        reset_engine()
+        get_settings.cache_clear()
+
+
+def test_is_memory_sqlite_url_distinguishes_memory_and_file_urls():
+    assert is_memory_sqlite_url("sqlite+aiosqlite://") is True
+    assert is_memory_sqlite_url("sqlite+aiosqlite:///:memory:") is True
+    assert (
+        is_memory_sqlite_url("sqlite+aiosqlite:///file:cwmtest?mode=memory&cache=shared&uri=true")
+        is True
+    )
+    assert is_memory_sqlite_url("sqlite+aiosqlite:////tmp/cwm-v2-demo/team.db") is False
+    assert is_memory_sqlite_url("sqlite+aiosqlite:///./local.db") is False
+    assert is_memory_sqlite_url("sqlite+aiosqlite:///C:/Users/demo/cwm.db") is False
+    assert is_memory_sqlite_url("postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/cwm") is False
 
