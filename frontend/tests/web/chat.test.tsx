@@ -2757,3 +2757,186 @@ test("顶部会话标签栏支持溢出箭头/滚轮横向滚动，并同步展�
 
   vi.unstubAllGlobals();
 });
+
+test("已完成的 Task Plan 卡片收口为紧凑回执：去重进度条/依赖标签/双份链接，支持复制本机路径并区分主次按钮", async () => {
+  const copiedValues: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: vi.fn(async (text: string) => {
+        copiedValues.push(text);
+      }),
+    },
+  });
+
+  const completedPlanCard = {
+    id: "card-plan-done",
+    session_id: "chat-plan-done",
+    message_id: "m-plan-done",
+    intent: "task_plan",
+    title: "录入需求并生成本地 Workspace（ms-price）",
+    status: "succeeded",
+    payload: {
+      summary:
+        "先录入需求「特殊商品策略恢复到策略计算果粉限价差额」，再基于该需求生成本机 Workspace，并挂载 ms-price 仓库。",
+      tasks: [
+        {
+          id: "t1",
+          intent: "create_requirement",
+          title: "创建需求 D-040",
+          depends_on: [],
+          enabled: true,
+          payload: {
+            key: "D-040",
+            title: "特殊商品策略恢复到策略计算果粉限价差额",
+            repositories: [],
+          },
+          preview: {},
+          status: "succeeded",
+          result: {
+            id: "req-40",
+            key: "D-040",
+            href: "/requirements/req-40",
+            label: "查看需求 D-040",
+          },
+          error_message: "",
+        },
+        {
+          id: "t2",
+          intent: "create_workspace",
+          title: "生成本地 Workspace：requirement-d-040",
+          depends_on: ["t1"],
+          enabled: true,
+          payload: {
+            slug: "requirement-d-040",
+            kind: "local",
+            repositories: [
+              {
+                repository_id: "repo-1",
+                alias: "ms-price",
+                branch: "tzj_prod_special_str_1224",
+                mode: "worktree",
+              },
+            ],
+          },
+          preview: {},
+          status: "succeeded",
+          result: {
+            id: "ws-40",
+            slug: "requirement-d-040",
+            path: "/Users/jason/Documents/code-workspace/cw-requirement-d-040",
+            href: "/workspaces/ws-40",
+            label: "查看 Workspace requirement-d-040",
+          },
+          error_message: "",
+        },
+      ],
+    },
+    preview: { task_count: 2 },
+    result: {
+      completed_count: 2,
+      total_count: 2,
+      links: [
+        { href: "/requirements/req-40", label: "查看需求 D-040" },
+        { href: "/workspaces/ws-40", label: "查看 Workspace requirement-d-040" },
+      ],
+    },
+    error_message: "",
+    created_at: "2026-12-24T08:00:00Z",
+    updated_at: "2026-12-24T08:01:00Z",
+  };
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target === "/local/settings") {
+        return json({
+          root: "/Users/jason/Documents/code-workspace",
+          ai: { baseUrl: "https://llm.test", model: "glm-5.3-flash", apiKeySet: true },
+        });
+      }
+      if (target === "/api/chats/chat-plan-done") {
+        return json({
+          id: "chat-plan-done",
+          title: "D-040 创建回执",
+          pinned: false,
+          last_message_at: "2026-12-24T08:01:00Z",
+          created_at: "2026-12-24T08:00:00Z",
+          updated_at: "2026-12-24T08:01:00Z",
+          messages: [
+            {
+              id: "m-plan-done",
+              session_id: "chat-plan-done",
+              seq: 1,
+              role: "assistant",
+              content_md: "已完成需求和本地 Workspace 创建。",
+              mentions: [],
+              steps: [],
+              status: "completed",
+              error_message: "",
+              action_cards: [completedPlanCard],
+              created_at: "2026-12-24T08:01:00Z",
+              updated_at: "2026-12-24T08:01:00Z",
+            },
+          ],
+        });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/chat/chat-plan-done"]}>
+        <Routes>
+          <Route path="/chat/:id" element={<ChatPage />} />
+          <Route path="/requirements/:id" element={<div>需求详情</div>} />
+          <Route path="/workspaces/:id" element={<div>工作区详情</div>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  const planArticle = await screen.findByLabelText(
+    "任务执行计划：录入需求并生成本地 Workspace（ms-price）",
+  );
+
+  // P0: 已完成态隐藏冗余满格进度条、重复摘要、依赖步骤标签、重复步骤状态胶囊
+  expect(within(planArticle).queryByLabelText("进度 2/2")).toBeNull();
+  expect(within(planArticle).queryByText(/先录入需求「特殊商品策略/)).toBeNull();
+  expect(within(planArticle).queryByText(/依赖步骤/)).toBeNull();
+  expect(planArticle.querySelectorAll(".chat-task-status-pill")).toHaveLength(0);
+
+  // P0: 跳转链接去重（每个资源只出现 1 次，且全部收口在 Footer，Workspace 链接为主按钮）
+  const reqLinks = within(planArticle).getAllByRole("link", { name: /查看需求 D-040/ });
+  const wsLinks = within(planArticle).getAllByRole("link", {
+    name: /查看 Workspace requirement-d-040/,
+  });
+  expect(reqLinks).toHaveLength(1);
+  expect(wsLinks).toHaveLength(1);
+  expect(wsLinks[0].className).toContain("is-primary");
+  expect(reqLinks[0].className).not.toContain("is-primary");
+
+  // P1: 本机路径支持一键复制
+  const copyBtn = within(planArticle).getByRole("button", { name: /复制路径/ });
+  fireEvent.click(copyBtn);
+  await waitFor(() => {
+    expect(copiedValues).toEqual(["/Users/jason/Documents/code-workspace/cw-requirement-d-040"]);
+    expect(within(planArticle).getByText("已复制")).toBeTruthy();
+  });
+
+  // 详情仍支持按需展开，且只读态收敛空字段与重复路径提示、仓库行不留移除按钮空列
+  fireEvent.click(within(planArticle).getByText("生成本地 Workspace：requirement-d-040"));
+  expect(await within(planArticle).findByDisplayValue("requirement-d-040")).toBeTruthy();
+  expect(within(planArticle).queryByText(/尚未在设置页配置工作目录/)).toBeNull();
+  expect(planArticle.querySelector(".chat-card-repos li.is-task-ws-repo.is-readonly")).toBeTruthy();
+
+  fireEvent.click(within(planArticle).getByText("创建需求 D-040"));
+  expect(await within(planArticle).findByDisplayValue("D-040")).toBeTruthy();
+  expect(within(planArticle).queryByLabelText("需求内容（Markdown）")).toBeNull();
+  expect(within(planArticle).queryByLabelText("验收项（每行一条）")).toBeNull();
+
+  vi.unstubAllGlobals();
+});

@@ -8308,8 +8308,10 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 11px;
-  border-radius: 8px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
   border: 1px solid var(--color-chat-skill-border);
   background: var(--color-chat-skill-bg);
   color: var(--color-chat-skill-ink);
@@ -9080,7 +9082,7 @@ body {
 .chat-user-config-form {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .chat-user-config-status-strip {
@@ -9090,9 +9092,9 @@ body {
   gap: 8px;
   flex-wrap: wrap;
   padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--color-agent-border);
-  background: var(--color-agent-subtle);
+  border-radius: 9px;
+  border: 1px solid var(--color-line);
+  background: var(--color-glass-track);
   font-size: 12px;
   color: var(--color-ink-secondary);
 }
@@ -9202,40 +9204,41 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 28px;
-  height: 28px;
+  min-height: 26px;
+  height: 26px;
   padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--color-agent-border);
-  background: var(--color-agent-surface);
-  color: var(--color-agent-ink);
-  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--color-glass-stroke);
+  background: var(--color-glass-soft);
+  color: var(--color-ink-secondary);
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .chat-user-config-mini-btn:hover:not(:disabled),
 .chat-user-config-next-btn:hover:not(:disabled) {
-  background: var(--color-agent-subtle);
-  border-color: var(--color-agent-border-strong);
+  background: var(--color-glass-hover);
+  border-color: var(--color-border-strong);
+  color: var(--ink);
 }
 
 .chat-user-config-ghost-btn {
-  border-color: var(--color-agent-border);
+  border-color: var(--color-line);
   background: transparent;
   color: var(--color-sidebar-muted);
 }
 
 .chat-user-config-ghost-btn:hover:not(:disabled) {
-  background: var(--color-agent-subtle);
-  border-color: var(--color-agent-border-strong);
-  color: var(--color-agent-ink);
+  background: var(--color-glass-soft);
+  border-color: var(--color-glass-stroke);
+  color: var(--ink);
 }
 
 .chat-user-config-done {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .chat-user-config-summary-grid {
@@ -9249,9 +9252,9 @@ body {
   flex-direction: column;
   gap: 2px;
   padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--color-agent-border);
-  background: var(--color-agent-subtle);
+  border-radius: 9px;
+  border: 1px solid var(--color-line);
+  background: var(--color-glass-track);
   font-size: 12px;
 }
 
@@ -9272,9 +9275,9 @@ body {
   flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--color-agent-border);
-  background: var(--color-agent-subtle);
+  border-radius: 9px;
+  border: 1px solid var(--color-line);
+  background: var(--color-glass-track);
 }
 
 .chat-user-config-mcp-row {
@@ -9978,17 +9981,17 @@ body {
 
 .repo-pipeline-fold,
 .chat-user-config-im-fold {
-  margin-top: 4px;
-  padding: 8px 10px;
-  border: 1px solid var(--color-agent-border);
+  margin-top: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--color-line);
   border-radius: 9px;
-  background: var(--color-agent-subtle);
+  background: var(--color-glass-track);
 }
 
 .repo-pipeline-fold summary,
 .chat-user-config-im-fold summary {
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--color-ink-secondary);
 }
@@ -9997,7 +10000,7 @@ body {
 .chat-user-config-im-fold[open] {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .chat-collab-digest {
@@ -10005,9 +10008,9 @@ body {
   flex-direction: column;
   gap: 4px;
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--color-agent-border);
-  background: var(--color-agent-subtle);
+  border-radius: 9px;
+  border: 1px solid var(--color-line);
+  background: var(--color-glass-track);
 }
 
 .chat-collab-inline-checks {

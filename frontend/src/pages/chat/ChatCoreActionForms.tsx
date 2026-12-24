@@ -1,8 +1,11 @@
 import {
   AlertTriangle,
   Calendar,
+  Check,
+  Copy,
   FilePlus2,
   FolderGit2,
+  FolderOpen,
   GitBranchPlus,
   Pencil,
   SlidersHorizontal,
@@ -34,6 +37,59 @@ type LinkedWorkspacePreview = {
   kind: string;
   local_mounted?: boolean;
 };
+
+export function CopyablePathChip({ path, label }: { path: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  async function handleCopy() {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(path);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = path;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopied(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  }
+
+  return (
+    <div className="chat-card-path-row">
+      <FolderOpen size={12} className="chat-card-path-icon" aria-hidden="true" />
+      {label ? <span className="chat-card-path-label">{label}</span> : null}
+      <code className="chat-card-path-code" title={path}>
+        {path}
+      </code>
+      <button
+        type="button"
+        className={"chat-card-path-copy" + (copied ? " is-copied" : "")}
+        aria-label={copied ? "已复制路径" : `复制路径 ${path}`}
+        onClick={() => void handleCopy()}
+      >
+        {copied ? <Check size={11} /> : <Copy size={11} />}
+        <span>{copied ? "已复制" : "复制"}</span>
+      </button>
+    </div>
+  );
+}
 
 export function ActionIntentIcon({
   intent,
@@ -163,6 +219,8 @@ export type ChatCoreActionFormsProps = {
   /** True when rendered inside a TaskPlan card step. */
   inTaskPlan?: boolean;
   refStepNo?: number;
+  /** Real materialized path already rendered outside the form (avoids duplicate/stale path line). */
+  resolvedPath?: string;
 };
 
 export function ChatCoreActionForms({
@@ -183,6 +241,7 @@ export function ChatCoreActionForms({
   refreshSchedulePreview,
   inTaskPlan = false,
   refStepNo,
+  resolvedPath = "",
 }: ChatCoreActionFormsProps) {
   if (intent === "create_requirement") {
     const contentText = String(payload.content_md || "");
@@ -191,6 +250,9 @@ export function ChatCoreActionForms({
       : [];
     const contentRows = contentText.length > 160 ? 10 : inTaskPlan ? 2 : 3;
     const acceptanceRows = Math.min(6, Math.max(2, acceptanceList.length || 2));
+    const showContentField = editable || contentText.trim().length > 0;
+    const showAcceptanceField =
+      editable || acceptanceList.some((item) => String(item || "").trim().length > 0);
     const hasPredevPayload = Boolean(
       (typeof payload.predev_analysis_json === "string" && payload.predev_analysis_json.trim()) ||
       (typeof payload.predev_analysis_md === "string" && payload.predev_analysis_md.trim()),
@@ -201,6 +263,7 @@ export function ChatCoreActionForms({
           <label>
             需求编号
             <input
+              className="is-mono"
               value={String(payload.key || "")}
               disabled={!editable || busy}
               onChange={(event) => {
@@ -227,29 +290,33 @@ export function ChatCoreActionForms({
             />
           </label>
         </div>
-        <label>
-          需求内容（Markdown）
-          <textarea
-            rows={contentRows}
-            value={contentText}
-            disabled={!editable || busy}
-            onChange={(event) => setPayload((c) => ({ ...c, content_md: event.target.value }))}
-          />
-        </label>
-        <label>
-          验收项（每行一条）
-          <textarea
-            rows={acceptanceRows}
-            value={acceptanceList.join("\n")}
-            disabled={!editable || busy}
-            onChange={(event) =>
-              setPayload((c) => ({
-                ...c,
-                acceptance_items: event.target.value.split("\n"),
-              }))
-            }
-          />
-        </label>
+        {showContentField ? (
+          <label>
+            需求内容（Markdown）
+            <textarea
+              rows={contentRows}
+              value={contentText}
+              disabled={!editable || busy}
+              onChange={(event) => setPayload((c) => ({ ...c, content_md: event.target.value }))}
+            />
+          </label>
+        ) : null}
+        {showAcceptanceField ? (
+          <label>
+            验收项（每行一条）
+            <textarea
+              rows={acceptanceRows}
+              value={acceptanceList.join("\n")}
+              disabled={!editable || busy}
+              onChange={(event) =>
+                setPayload((c) => ({
+                  ...c,
+                  acceptance_items: event.target.value.split("\n"),
+                }))
+              }
+            />
+          </label>
+        ) : null}
         {hasPredevPayload ? (
           <p className="chat-card-meta">
             已附带源码核验坐标与前置分析锚点，确认创建后将同步沉淀至需求详情与{" "}
@@ -261,18 +328,23 @@ export function ChatCoreActionForms({
   }
 
   if (intent === "create_workspace") {
-    const localPathText = inTaskPlan
+    const previewLocalPath = inTaskPlan
       ? String(
           preview.local_root
             ? `${String(preview.local_root)}/cw-${String(payload.slug || "")}`
-            : preview.target_path || "尚未在设置页配置工作目录",
+            : preview.target_path || "",
         )
       : String(
           preview.target_path ||
             (preview.local_root
               ? `${String(preview.local_root)}/cw-${String(payload.slug || "")}`
-              : "尚未在设置页配置工作目录"),
+              : ""),
         );
+    const localPathText = resolvedPath || previewLocalPath || "尚未在设置页配置工作目录";
+    const showPreviewLocalPath =
+      payload.kind !== "virtual" && !resolvedPath && (editable || Boolean(previewLocalPath));
+    const descriptionValue = String(payload.description || "");
+    const showDescriptionField = editable || descriptionValue.trim().length > 0;
 
     return (
       <div className="chat-card-form">
@@ -297,23 +369,26 @@ export function ChatCoreActionForms({
             </button>
           </div>
         </div>
-        <div className="chat-card-grid">
+        <div className={showDescriptionField ? "chat-card-grid" : "chat-card-grid is-single"}>
           <label>
             Workspace 名称
             <input
+              className="is-mono"
               value={String(payload.slug || "")}
               disabled={!editable || busy}
               onChange={(event) => setPayload((c) => ({ ...c, slug: event.target.value }))}
             />
           </label>
-          <label>
-            描述
-            <input
-              value={String(payload.description || "")}
-              disabled={!editable || busy}
-              onChange={(event) => setPayload((c) => ({ ...c, description: event.target.value }))}
-            />
-          </label>
+          {showDescriptionField ? (
+            <label>
+              描述
+              <input
+                value={descriptionValue}
+                disabled={!editable || busy}
+                onChange={(event) => setPayload((c) => ({ ...c, description: event.target.value }))}
+              />
+            </label>
+          ) : null}
         </div>
         {preview.requirement_key ? (
           <p className="chat-card-meta">
@@ -322,7 +397,7 @@ export function ChatCoreActionForms({
             {String(preview.requirement_title || "")}
           </p>
         ) : null}
-        {payload.kind !== "virtual" ? (
+        {showPreviewLocalPath ? (
           <p className="chat-card-meta">
             {inTaskPlan ? "本机目录（创建后自动挂载仓库）：" : "本机目录："}
             <code>{localPathText}</code>
@@ -356,14 +431,25 @@ export function ChatCoreActionForms({
               {repoEntries.map((entry, idx) => (
                 <li
                   key={`${entry.repository_id || entry.alias}-${idx}`}
-                  className={inTaskPlan ? "is-task-ws-repo" : undefined}
+                  className={
+                    [inTaskPlan ? "is-task-ws-repo" : "", !editable ? "is-readonly" : ""]
+                      .filter(Boolean)
+                      .join(" ") || undefined
+                  }
                 >
-                  <strong>
+                  <strong
+                    title={
+                      entry.alias ||
+                      allRepos.find((r) => r.id === entry.repository_id)?.alias ||
+                      entry.repository_id
+                    }
+                  >
                     {entry.alias ||
                       allRepos.find((r) => r.id === entry.repository_id)?.alias ||
                       entry.repository_id}
                   </strong>
                   <input
+                    className="is-mono"
                     aria-label="目标分支"
                     placeholder={inTaskPlan ? "分支名" : "分支名，例如 feat/demo"}
                     value={entry.branch}
@@ -372,8 +458,9 @@ export function ChatCoreActionForms({
                   />
                   {inTaskPlan ? (
                     <input
+                      className="is-mono"
                       aria-label="来源基线分支"
-                      placeholder="基线分支，如 production"
+                      placeholder="基线（如 production）"
                       value={entry.from_ref || ""}
                       disabled={!editable || busy}
                       onChange={(event) => updateRepoEntry(idx, { from_ref: event.target.value })}

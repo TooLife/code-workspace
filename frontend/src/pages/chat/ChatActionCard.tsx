@@ -16,6 +16,7 @@ import { SystemUpdateProgress } from "../../components/SystemUpdateProgress.tsx"
 import {
   ActionIntentIcon,
   ChatCoreActionForms,
+  CopyablePathChip,
   createDefaultRepoEntry,
   fetchReleasePlanPreviewData,
   fetchSchedulePreviewData,
@@ -469,6 +470,11 @@ function SingleActionCardView({
             previewLoading={previewLoading}
             previewError={previewError}
             refreshSchedulePreview={refreshSchedulePreview}
+            resolvedPath={
+              card.status === "succeeded" && typeof card.result?.path === "string"
+                ? card.result.path
+                : ""
+            }
           />
         )}
 
@@ -480,9 +486,7 @@ function SingleActionCardView({
         {card.status === "succeeded" &&
         typeof card.result?.path === "string" &&
         card.result.path ? (
-          <p className="chat-card-meta">
-            本机路径：<code>{card.result.path}</code>
-          </p>
+          <CopyablePathChip path={card.result.path} label="本机路径" />
         ) : null}
         {card.status === "succeeded" &&
         typeof card.result?.brief_path === "string" &&
@@ -703,8 +707,12 @@ function SingleActionCardView({
         ) : null}
 
         {card.status === "succeeded" && resultHref ? (
-          <Link className="chat-card-link" to={resultHref}>
-            {resultLabel} <ArrowRight size={13} />
+          <Link
+            className={`chat-card-link${canManualResumeCheckpoint ? "" : " is-primary"}`}
+            to={resultHref}
+          >
+            <span>{resultLabel}</span>
+            <ArrowRight size={13} />
           </Link>
         ) : null}
       </footer>
