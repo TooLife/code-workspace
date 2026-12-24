@@ -32,6 +32,7 @@ import type { Repository } from "../../api/types.ts";
 import {
   ActionIntentIcon,
   ChatCoreActionForms,
+  CopyablePathChip,
   createDefaultRepoEntry,
   fetchReleasePlanPreviewData,
   fetchSchedulePreviewData,
@@ -114,6 +115,30 @@ function deriveAutoSlug(key: string): string {
   );
 }
 
+function titleAlreadyConveysIntent(title: string, intent: SingleActionIntent): boolean {
+  const normalized = title.trim().toLowerCase();
+  const label = INTENT_TAG_LABEL[intent].toLowerCase();
+  if (normalized.includes(label)) return true;
+  if (intent === "create_workspace" && normalized.includes("workspace")) return true;
+  if (intent === "create_requirement" && normalized.includes("需求")) return true;
+  if (intent === "schedule_requirement" && normalized.includes("排期")) return true;
+  if (intent === "create_repository" && normalized.includes("仓库")) return true;
+  return false;
+}
+
+function selectPrimaryResultLink(links: TaskPlanResultLink[]): {
+  primaryLink: TaskPlanResultLink | null;
+  secondaryLinks: TaskPlanResultLink[];
+} {
+  if (links.length === 0) return { primaryLink: null, secondaryLinks: [] };
+  const workspaceIdx = links.findIndex((item) => item.href.startsWith("/workspaces/"));
+  const primaryIdx = workspaceIdx >= 0 ? workspaceIdx : links.length - 1;
+  return {
+    primaryLink: links[primaryIdx] ?? null,
+    secondaryLinks: links.filter((_item, idx) => idx !== primaryIdx),
+  };
+}
+
 function formatTaskSummary(task: TaskPlanItem, allRepos: Repository[]): string {
   const payload = task.payload || {};
   const preview = task.preview || {};
@@ -134,12 +159,16 @@ function formatTaskSummary(task: TaskPlanItem, allRepos: Repository[]): string {
   if (task.intent === "create_requirement") {
     const key = String(payload.key || "").trim();
     const title = String(payload.title || "").trim();
-    return [key, title, repos.length ? `${repos.length} 个仓库` : ""].filter(Boolean).join(" · ");
+    const includeKey = Boolean(key && !task.title.includes(key));
+    return [includeKey ? key : "", title, repos.length ? `${repos.length} 个仓库` : ""]
+      .filter(Boolean)
+      .join(" · ");
   }
   if (task.intent === "create_workspace") {
-    const kindText = payload.kind === "virtual" ? "仅虚拟登记" : "本机目录并挂载";
+    const kindText = payload.kind === "virtual" ? "虚拟登记" : "本机挂载";
     const slug = String(payload.slug || "").trim();
-    return [kindText, slug, repoDigest].filter(Boolean).join(" · ");
+    const includeSlug = Boolean(slug && !task.title.includes(slug));
+    return [kindText, includeSlug ? slug : "", repoDigest].filter(Boolean).join(" · ");
   }
   if (task.intent === "schedule_requirement") {
     const date = String(payload.release_date || "").trim();
@@ -511,15 +540,15 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
 
   const headerStatus = (() => {
     if (polling) {
-      return { cls: "is-executing", text: `执行中（${succeededCount}/${totalEnabled}）` };
+      return { cls: "is-executing", text: `执行中 · ${succeededCount}/${totalEnabled}` };
     }
     if (isCancelled) return { cls: "is-cancelled", text: "已取消" };
     if (pausedTask) return { cls: "is-waiting", text: "待确认步骤" };
     if (liveCard.status === "succeeded") {
-      return { cls: "is-succeeded", text: `已完成（${succeededCount}/${totalEnabled}）` };
+      return { cls: "is-succeeded", text: `已完成 · ${succeededCount}/${totalEnabled}` };
     }
     if (liveCard.status === "partial_failed") {
-      return { cls: "is-partial_failed", text: `部分完成（${succeededCount}/${totalEnabled}）` };
+      return { cls: "is-partial_failed", text: `部分完成 · ${succeededCount}/${totalEnabled}` };
     }
     if (liveCard.status === "failed") return { cls: "is-failed", text: "执行失败" };
     return { cls: "is-pending", text: `待执行 · 共 ${totalEnabled} 步` };
@@ -619,6 +648,7 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
         refreshSchedulePreview={(nextDate) => refreshTaskSchedulePreview(task, nextDate)}
         inTaskPlan
         refStepNo={refStepNo}
+        resolvedPath={typeof task.result?.path === "string" ? task.result.path : ""}
       />
     );
   }
@@ -664,9 +694,18 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
     }
   }
 
+  const isCompactReceipt = liveCard.status === "succeeded" && !polling;
+  const showProgressBar =
+    polling || (succeededCount > 0 && liveCard.status !== "succeeded" && !isCancelled);
+  const { primaryLink, secondaryLinks } = selectPrimaryResultLink(resultLinks);
+  const hasSecondaryFooterItems =
+    secondaryLinks.length > 0 ||
+    Boolean(createdReqId && (predevStarted || canRunImpactAnalysis)) ||
+    Boolean(predevError);
+
   return (
     <article
-      className={`chat-action-card chat-task-plan-card is-${liveCard.status}${pausedTask ? " is-paused" : ""}`}
+      className={`chat-action-card chat-task-plan-card is-${liveCard.status}${pausedTask ? " is-paused" : ""}${isCompactReceipt ? " is-compact-receipt" : ""}`}
       aria-label={`任务执行计划：${liveCard.title}`}
     >
       <header className="chat-action-card-header">
@@ -689,9 +728,11 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
       </header>
 
       <div className="chat-action-card-body">
-        {summaryText ? <p className="chat-task-plan-summary">{summaryText}</p> : null}
+        {summaryText && !isCompactReceipt ? (
+          <p className="chat-task-plan-summary">{summaryText}</p>
+        ) : null}
 
-        {succeededCount > 0 || polling ? (
+        {showProgressBar ? (
           <div
             className="chat-task-progress-row"
             aria-label={`进度 ${succeededCount}/${totalEnabled}`}
@@ -719,6 +760,11 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
             const depLabels = (task.depends_on || [])
               .map((depId) => stepIndexById.get(depId))
               .filter((num): num is number => typeof num === "number");
+            const showDepTag =
+              depLabels.length > 0 &&
+              !isCompactReceipt &&
+              task.status !== "succeeded" &&
+              task.status !== "skipped";
             const skippedUpstream = (task.depends_on || []).some(
               (depId) => tasks.find((t) => t.id === depId)?.enabled === false,
             );
@@ -726,110 +772,130 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
             const taskLinkLabel =
               typeof task.result?.label === "string" ? task.result.label : "查看详情";
             const taskLocalPath = typeof task.result?.path === "string" ? task.result.path : "";
+            const showInlineStepLink = Boolean(taskHref && !isCompactReceipt);
             const needsPauseBadge =
               task.status === "pending" &&
               (task.requires_confirm ||
                 (task.intent === "schedule_requirement" &&
                   !String(task.payload.token || "").trim()));
+            const showStepStatusPill =
+              task.status === "running" ||
+              task.status === "waiting_confirm" ||
+              task.status === "failed" ||
+              task.status === "partial_failed" ||
+              task.status === "skipped";
+            const showIntentChip = !titleAlreadyConveysIntent(task.title, task.intent);
+            const taskSummaryText =
+              skippedUpstream && isEnabled
+                ? "前置步骤已取消勾选，执行时将自动跳过"
+                : formatTaskSummary(task, allRepos);
 
             return (
               <li
                 key={task.id}
-                className={`chat-task-item is-${task.status}${!isEnabled ? " is-disabled" : ""}`}
+                className={`chat-task-item is-${task.status}${!isEnabled ? " is-disabled" : ""}${isOpen ? " is-expanded" : ""}`}
               >
-                <div className="chat-task-item-head">
-                  {canToggleEnable ? (
-                    <input
-                      type="checkbox"
-                      className="chat-task-enable-check"
-                      aria-label={`启用步骤 ${idx + 1}：${task.title}`}
-                      checked={task.enabled !== false}
-                      onChange={(event) =>
-                        updateTask(task.id, (prev) => ({
-                          ...prev,
-                          enabled: event.target.checked,
-                        }))
+                <div className="chat-task-item-row">
+                  <div className="chat-task-rail">
+                    {canToggleEnable ? (
+                      <input
+                        type="checkbox"
+                        className="chat-task-enable-check"
+                        aria-label={`启用步骤 ${idx + 1}：${task.title}`}
+                        checked={task.enabled !== false}
+                        onChange={(event) =>
+                          updateTask(task.id, (prev) => ({
+                            ...prev,
+                            enabled: event.target.checked,
+                          }))
+                        }
+                      />
+                    ) : null}
+
+                    <span className={`chat-task-glyph is-${task.status}`} aria-hidden="true">
+                      {task.status === "running" ? (
+                        <Loader2 size={13} className="chat-step-spin" />
+                      ) : task.status === "succeeded" ? (
+                        <CheckCircle2 size={13} />
+                      ) : task.status === "waiting_confirm" ? (
+                        <AlertTriangle size={13} />
+                      ) : task.status === "failed" || task.status === "partial_failed" ? (
+                        <AlertCircle size={13} />
+                      ) : task.status === "skipped" ? (
+                        <MinusCircle size={13} />
+                      ) : (
+                        <span className="chat-task-index">{idx + 1}</span>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="chat-task-content">
+                    <button
+                      type="button"
+                      className="chat-task-item-toggle"
+                      aria-expanded={isOpen}
+                      onClick={() =>
+                        setExpanded((current) => ({ ...current, [task.id]: !current[task.id] }))
                       }
-                    />
-                  ) : null}
-
-                  <span className={`chat-task-glyph is-${task.status}`} aria-hidden="true">
-                    {task.status === "running" ? (
-                      <Loader2 size={14} className="chat-step-spin" />
-                    ) : task.status === "succeeded" ? (
-                      <CheckCircle2 size={14} />
-                    ) : task.status === "waiting_confirm" ? (
-                      <AlertTriangle size={14} />
-                    ) : task.status === "failed" || task.status === "partial_failed" ? (
-                      <AlertCircle size={14} />
-                    ) : task.status === "skipped" ? (
-                      <MinusCircle size={14} />
-                    ) : (
-                      <span className="chat-task-index">{idx + 1}</span>
-                    )}
-                  </span>
-
-                  <button
-                    type="button"
-                    className="chat-task-item-toggle"
-                    aria-expanded={isOpen}
-                    onClick={() =>
-                      setExpanded((current) => ({ ...current, [task.id]: !current[task.id] }))
-                    }
-                  >
-                    <div className="chat-task-item-main">
-                      <div className="chat-task-item-title-row">
-                        <span className="chat-task-intent-chip">
-                          <ActionIntentIcon intent={task.intent} size={14} />
-                          {INTENT_TAG_LABEL[task.intent]}
-                        </span>
-                        <strong className="chat-task-item-title">{task.title}</strong>
-                        {depLabels.length > 0 ? (
-                          <span className="chat-task-dep-tag">依赖步骤 {depLabels.join("、")}</span>
-                        ) : null}
-                        {needsPauseBadge ? (
-                          <span className="chat-task-gate-tag">执行到此步暂停确认</span>
+                    >
+                      <div className="chat-task-item-main">
+                        <div className="chat-task-item-title-row">
+                          {showIntentChip ? (
+                            <span className="chat-task-intent-chip">
+                              <ActionIntentIcon intent={task.intent} size={12} />
+                              {INTENT_TAG_LABEL[task.intent]}
+                            </span>
+                          ) : (
+                            <span className="chat-task-intent-icon" aria-hidden="true">
+                              <ActionIntentIcon intent={task.intent} size={13} />
+                            </span>
+                          )}
+                          <strong className="chat-task-item-title">{task.title}</strong>
+                          {showDepTag ? (
+                            <span className="chat-task-dep-tag">
+                              依赖步骤 {depLabels.join("、")}
+                            </span>
+                          ) : null}
+                          {needsPauseBadge ? (
+                            <span className="chat-task-gate-tag">执行到此步暂停确认</span>
+                          ) : null}
+                        </div>
+                        {taskSummaryText ? (
+                          <p className="chat-task-item-sub">{taskSummaryText}</p>
                         ) : null}
                       </div>
-                      <p className="chat-task-item-sub">
-                        {skippedUpstream && isEnabled
-                          ? "前置步骤已取消勾选，执行时将自动跳过"
-                          : formatTaskSummary(task, allRepos)}
-                      </p>
-                    </div>
-                    <span className={`chat-task-status-pill is-${task.status}`}>
-                      {TASK_STATUS_LABEL[task.status]}
-                    </span>
-                    <span className="chat-task-chevron" aria-hidden="true">
-                      {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    </span>
-                  </button>
-                </div>
-
-                {task.error_message ? (
-                  <p className="chat-card-error chat-task-item-error" role="alert">
-                    {task.error_message}
-                  </p>
-                ) : null}
-
-                {taskLocalPath || taskHref ? (
-                  <div className="chat-task-item-outcome">
-                    {taskLocalPath ? (
-                      <span className="chat-card-meta">
-                        本机路径：<code>{taskLocalPath}</code>
+                      {showStepStatusPill ? (
+                        <span className={`chat-task-status-pill is-${task.status}`}>
+                          {TASK_STATUS_LABEL[task.status]}
+                        </span>
+                      ) : null}
+                      <span className="chat-task-chevron" aria-hidden="true">
+                        {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                       </span>
+                    </button>
+
+                    {task.error_message ? (
+                      <p className="chat-card-error chat-task-item-error" role="alert">
+                        {task.error_message}
+                      </p>
                     ) : null}
-                    {taskHref ? (
-                      <Link className="chat-card-link" to={taskHref}>
-                        {taskLinkLabel} <ArrowRight size={13} />
-                      </Link>
+
+                    {taskLocalPath || showInlineStepLink ? (
+                      <div className="chat-task-item-outcome">
+                        {taskLocalPath ? <CopyablePathChip path={taskLocalPath} /> : null}
+                        {showInlineStepLink ? (
+                          <Link className="chat-card-link" to={taskHref}>
+                            {taskLinkLabel} <ArrowRight size={13} />
+                          </Link>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {isOpen ? (
+                      <div className="chat-task-item-editor">{renderTaskEditor(task)}</div>
                     ) : null}
                   </div>
-                ) : null}
-
-                {isOpen ? (
-                  <div className="chat-task-item-editor">{renderTaskEditor(task)}</div>
-                ) : null}
+                </div>
               </li>
             );
           })}
@@ -842,7 +908,9 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
         ) : null}
       </div>
 
-      <footer className="chat-action-card-footer">
+      <footer
+        className={`chat-action-card-footer${isCompactReceipt && hasSecondaryFooterItems ? " is-split" : ""}`}
+      >
         {pausedTask ? (
           <>
             <button type="button" disabled={busy} onClick={() => cancel.mutate(card.id)}>
@@ -895,51 +963,58 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
           </>
         ) : null}
 
-        {liveCard.status === "succeeded" &&
-        (resultLinks.length > 0 ||
-          (createdReqId && (predevStarted || canRunImpactAnalysis)) ||
-          Boolean(predevError)) ? (
-          <div className="chat-task-footer-links">
-            {resultLinks.map((item) => (
-              <Link key={item.href} className="chat-card-link" to={item.href}>
-                {item.label} <ArrowRight size={13} />
-              </Link>
-            ))}
-            {createdReqId && (predevStarted || canRunImpactAnalysis) ? (
-              predevStarted ? (
-                <Link
-                  className="chat-card-link chat-task-predev-done"
-                  to={`/requirements/${createdReqId}`}
-                >
-                  <Sparkles size={13} />
-                  <span>前置分析已后台启动，前往 {createdReqKey || "需求详情"} 查看进度</span>
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  className="chat-task-predev-btn"
-                  disabled={triggerPredev.isPending}
-                  onClick={() => void handleStartPredevAnalysis()}
-                >
-                  {triggerPredev.isPending ? (
-                    <Loader2 size={13} className="chat-step-spin" />
+        {liveCard.status === "succeeded" && (primaryLink || hasSecondaryFooterItems) ? (
+          <div className="chat-task-footer-bar">
+            {hasSecondaryFooterItems ? (
+              <div className="chat-task-footer-links">
+                {secondaryLinks.map((item) => (
+                  <Link key={item.href} className="chat-card-link" to={item.href}>
+                    {item.label} <ArrowRight size={13} />
+                  </Link>
+                ))}
+                {createdReqId && (predevStarted || canRunImpactAnalysis) ? (
+                  predevStarted ? (
+                    <Link
+                      className="chat-card-link chat-task-predev-done"
+                      to={`/requirements/${createdReqId}`}
+                    >
+                      <Sparkles size={13} />
+                      <span>前置分析已后台启动，前往 {createdReqKey || "需求详情"} 查看进度</span>
+                    </Link>
                   ) : (
-                    <Sparkles size={13} />
-                  )}
-                  <span>
-                    {triggerPredev.isPending
-                      ? "正在启动前置分析…"
-                      : createdWsRepos.length
-                        ? `一键前置分析（锚定 ${createdWsRepos.length} 仓）`
-                        : "一键运行前置分析"}
+                    <button
+                      type="button"
+                      className="chat-task-predev-btn"
+                      disabled={triggerPredev.isPending}
+                      onClick={() => void handleStartPredevAnalysis()}
+                    >
+                      {triggerPredev.isPending ? (
+                        <Loader2 size={13} className="chat-step-spin" />
+                      ) : (
+                        <Sparkles size={13} />
+                      )}
+                      <span>
+                        {triggerPredev.isPending
+                          ? "正在启动前置分析…"
+                          : createdWsRepos.length
+                            ? `一键前置分析（锚定 ${createdWsRepos.length} 仓）`
+                            : "一键运行前置分析"}
+                      </span>
+                    </button>
+                  )
+                ) : null}
+                {predevError ? (
+                  <span className="chat-card-error" role="alert">
+                    {predevError}
                   </span>
-                </button>
-              )
+                ) : null}
+              </div>
             ) : null}
-            {predevError ? (
-              <span className="chat-card-error" role="alert">
-                {predevError}
-              </span>
+            {primaryLink ? (
+              <Link className="chat-card-link is-primary" to={primaryLink.href}>
+                <span>{primaryLink.label}</span>
+                <ArrowRight size={13} />
+              </Link>
             ) : null}
           </div>
         ) : null}

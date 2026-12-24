@@ -715,8 +715,8 @@ export function StageManagerPopover({
               <button
                 type="button"
                 className="stage-tool-btn"
-                aria-label={theme.resolved === "dark" ? "切换浅色毛玻璃" : "切换深色毛玻璃"}
-                title={theme.resolved === "dark" ? "切换浅色苹果毛玻璃" : "切换深色苹果毛玻璃"}
+                aria-label={theme.resolved === "dark" ? "切换浅色主题" : "切换深色主题"}
+                title={theme.resolved === "dark" ? "切换为浅色" : "切换为深色"}
                 onClick={() => theme.toggle()}
               >
                 {theme.resolved === "dark" ? <Sun size={14} /> : <Moon size={14} />}

@@ -243,13 +243,17 @@ export function ChatUpdateActionForms({
           {repoEntries.length > 0 ? (
             <ul>
               {repoEntries.map((entry, idx) => (
-                <li key={`${entry.repository_id}-${idx}`} className="is-workspace-edit">
+                <li
+                  key={`${entry.repository_id}-${idx}`}
+                  className={editable ? "is-workspace-edit" : "is-workspace-edit is-readonly"}
+                >
                   <strong>
                     {entry.alias ||
                       allRepos.find((r) => r.id === entry.repository_id)?.alias ||
                       entry.repository_id}
                   </strong>
                   <input
+                    className="is-mono"
                     aria-label="目标分支"
                     placeholder="分支名"
                     value={entry.branch}

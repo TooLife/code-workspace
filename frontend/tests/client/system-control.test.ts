@@ -289,7 +289,7 @@ test("全系统控制工具支持读取状态、即时关闭团队协作/释放�
     assert.deepEqual(themeRes.uiEffects?.[0], {
       type: "set_theme",
       theme: "dark",
-      message: "已切换外观主题为「深色毛玻璃」",
+      message: "已切换外观主题为「深色」",
     });
     const navRes = await quickTool.execute({ action: "navigate", to: "settings" });
     assert.equal(navRes.uiEffects?.[0]?.type === "navigate" && navRes.uiEffects[0].to, "/settings");

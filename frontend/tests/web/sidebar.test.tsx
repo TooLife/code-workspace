@@ -116,12 +116,12 @@ test("无边栏苹果毛玻璃外壳支持 #05 透视叠牌开关、业务计数
     expect(within(stageDialog).getByText("V1.9.15 版本排期")).toBeTruthy();
   });
 
-  // 切换深色/浅色苹果毛玻璃并持久化
-  fireEvent.click(within(stageDialog).getByRole("button", { name: "切换深色毛玻璃" }));
+  // 切换深色/浅色主题并持久化
+  fireEvent.click(within(stageDialog).getByRole("button", { name: "切换深色主题" }));
   expect(document.documentElement.dataset.theme).toBe("dark");
   expect(localStorage.getItem("cwm.appearance.theme")).toBe("dark");
 
-  fireEvent.click(within(stageDialog).getByRole("button", { name: "切换浅色毛玻璃" }));
+  fireEvent.click(within(stageDialog).getByRole("button", { name: "切换浅色主题" }));
   expect(document.documentElement.dataset.theme).toBe("light");
   expect(localStorage.getItem("cwm.appearance.theme")).toBe("light");
 
@@ -312,13 +312,13 @@ test("聚焦底栏快捷输入框时叠层按钮无缝融入底栏左端，且�
   fireEvent.keyDown(quickInput, { key: "Escape" });
   expect(container.querySelector(".glass-dock-row.is-editing")).toBeNull();
 
-  // 设置页「外观与毛玻璃」三档切换
-  const darkRadio = await screen.findByRole("radio", { name: /深色苹果毛玻璃/ });
+  // 设置页「外观主题」三档切换
+  const darkRadio = await screen.findByRole("radio", { name: /^深色/ });
   fireEvent.click(darkRadio);
   expect(document.documentElement.dataset.theme).toBe("dark");
   expect(localStorage.getItem("cwm.appearance.theme")).toBe("dark");
 
-  const lightRadio = screen.getByRole("radio", { name: /浅色苹果毛玻璃/ });
+  const lightRadio = screen.getByRole("radio", { name: /^浅色/ });
   fireEvent.click(lightRadio);
   expect(document.documentElement.dataset.theme).toBe("light");
   expect(localStorage.getItem("cwm.appearance.theme")).toBe("light");

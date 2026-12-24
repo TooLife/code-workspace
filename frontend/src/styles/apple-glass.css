@@ -350,6 +350,15 @@
     inset 0 1px 0 var(--color-glass-spec-top);
 }
 
+.chat-action-card.is-succeeded {
+  border-color: var(--color-glass-border);
+}
+
+.chat-action-card-header {
+  background: var(--color-glass-soft);
+  border-bottom-color: var(--color-line);
+}
+
 .chat-action-card-footer {
   background: var(--color-glass-soft);
   border-top-color: var(--color-line);

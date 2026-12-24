@@ -104,15 +104,15 @@ const APPEARANCE_OPTIONS: Array<{
 }> = [
   {
     id: "light",
-    label: "浅色苹果毛玻璃",
-    desc: "明亮柔光三光晕画布 + 通透高光毛玻璃卡片",
+    label: "浅色",
+    desc: "明亮柔和的浅色界面，适合日间阅读与专注协作",
     swatchClass: "is-light",
     icon: Sun,
   },
   {
     id: "dark",
-    label: "深色苹果毛玻璃",
-    desc: "深邃午夜蓝紫环境光 + 暗夜磨砂玻璃高对比度",
+    label: "深色",
+    desc: "低眩光深色高对比界面，适合夜间与暗光环境",
     swatchClass: "is-dark",
     icon: Moon,
   },
@@ -715,7 +715,7 @@ export function SettingsPage() {
       items: [
         {
           id: "appearance",
-          label: "外观与毛玻璃",
+          label: "外观主题",
           icon: Palette,
           badge:
             theme.preference === "system"
@@ -1044,10 +1044,9 @@ export function SettingsPage() {
                           <Palette size={15} />
                         </span>
                         <div>
-                          <h2>外观与毛玻璃</h2>
+                          <h2>外观主题</h2>
                           <p>
-                            在本机客户端实时切换浅色或深色 Apple Liquid Glass
-                            外观，与左下角叠牌中的快捷切换按钮保持双向同步。
+                            在本机客户端实时切换浅色、深色或跟随系统外观，与左下角菜单中的快捷切换按钮保持双向同步。
                           </p>
                         </div>
                       </div>

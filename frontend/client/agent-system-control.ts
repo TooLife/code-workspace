@@ -2184,8 +2184,7 @@ export function createSystemControlTools(options: SystemControlToolsOptions): Ch
 
         if (action === "set_theme") {
           const theme = args.theme === "dark" || args.theme === "system" ? args.theme : "light";
-          const label =
-            theme === "dark" ? "深色毛玻璃" : theme === "system" ? "跟随系统" : "浅色毛玻璃";
+          const label = theme === "dark" ? "深色" : theme === "system" ? "跟随系统" : "浅色";
           const message = `已切换外观主题为「${label}」`;
           return {
             summary: message,
