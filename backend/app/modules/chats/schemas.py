@@ -26,6 +26,7 @@ ActionIntent = Literal[
     "save_repo_summary",
     "save_push_plan",
     "open_workspace_tool",
+    "dispatch_workers",
     "archive_release",
     "send_notification",
     "manage_repository_group",
@@ -48,7 +49,7 @@ class ChatMention(BaseModel):
 
 class ChatStep(BaseModel):
     id: str = Field(min_length=1, max_length=120)
-    kind: Literal["thinking", "tool", "mcp"]
+    kind: Literal["thinking", "tool", "mcp", "sub_agent"]
     title: str = Field(min_length=1, max_length=200)
     subtitle: str = Field(default="", max_length=200)
     tool_name: str = Field(default="", max_length=200)
@@ -57,6 +58,7 @@ class ChatStep(BaseModel):
     status: Literal["running", "completed", "error"] = "completed"
     summary: str = ""
     detail: str = ""
+    sub_agent: dict[str, Any] | None = None
 
 
 class CreateActionCardInput(BaseModel):

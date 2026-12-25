@@ -68,6 +68,11 @@ export type ManagedCliRunRecord = {
   parentRunId?: string;
   turnIndex: number;
   workspaceId: string;
+  batchId?: string;
+  dispatchId?: string;
+  parentSessionId?: string;
+  repositoryId?: string;
+  repositoryAlias?: string;
   tool: ManagedCliTool;
   tier: ManagedCliTier;
   permissionMode: ManagedCliPermissionMode;
@@ -329,6 +334,11 @@ type ActiveRunEntry = {
 export type StartManagedCliOptions = {
   home: string;
   workspaceId: string;
+  batchId?: string;
+  dispatchId?: string;
+  parentSessionId?: string;
+  repositoryId?: string;
+  repositoryAlias?: string;
   tool: ManagedCliTool;
   cwd: string;
   prompt: string;
@@ -344,6 +354,8 @@ export type StartManagedCliOptions = {
   resumeMode?: ManagedCliResumeMode;
   resumeFallbackReason?: string;
   addDirs?: string[];
+  mcpConfigPath?: string;
+  extraEnv?: Record<string, string>;
   gitBaseline?: WorkspaceGitBaseline;
   acceptanceRequirement?: ManagedCliAcceptanceReport["requirement"];
   timeoutMs?: number;
@@ -352,6 +364,14 @@ export type StartManagedCliOptions = {
 export class ManagedCliRunner {
   private readonly active = new Map<string, ActiveRunEntry>();
   private readonly completed = new Map<string, ManagedCliRunRecord>();
+  private readonly finishedListeners = new Set<(run: ManagedCliRunRecord) => void>();
+
+  onRunFinished(listener: (run: ManagedCliRunRecord) => void): () => void {
+    this.finishedListeners.add(listener);
+    return () => {
+      this.finishedListeners.delete(listener);
+    };
+  }
 
   startRun(options: StartManagedCliOptions): ManagedCliRunRecord {
     const cwd = path.resolve(options.cwd);
@@ -381,6 +401,7 @@ export class ManagedCliRunner {
       permissionMode,
       ...(resumeSessionId ? { resumeSessionId } : {}),
       ...(options.addDirs?.length ? { addDirs: options.addDirs } : {}),
+      ...(options.mcpConfigPath ? { mcpConfigPath: options.mcpConfigPath } : {}),
     });
 
     const runId = `cli-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
@@ -394,6 +415,11 @@ export class ManagedCliRunner {
       ...(options.parentRunId ? { parentRunId: options.parentRunId } : {}),
       turnIndex,
       workspaceId: options.workspaceId,
+      ...(options.batchId ? { batchId: options.batchId } : {}),
+      ...(options.dispatchId ? { dispatchId: options.dispatchId } : {}),
+      ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
+      ...(options.repositoryId ? { repositoryId: options.repositoryId } : {}),
+      ...(options.repositoryAlias ? { repositoryAlias: options.repositoryAlias } : {}),
       tool: options.tool,
       tier,
       permissionMode,
@@ -417,7 +443,7 @@ export class ManagedCliRunner {
       events: [],
     };
 
-    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(options.extraEnv ?? {}) };
     delete childEnv.ELECTRON_RUN_AS_NODE;
     delete childEnv.VSCODE_IPC_HOOK_CLI;
 
@@ -583,6 +609,13 @@ export class ManagedCliRunner {
       }
 
       this.active.delete(runId);
+      if (options.mcpConfigPath) {
+        try {
+          if (fs.existsSync(options.mcpConfigPath)) fs.unlinkSync(options.mcpConfigPath);
+        } catch {
+          // best-effort temp MCP config cleanup
+        }
+      }
       const snapshot = cloneRun(record);
       this.completed.set(runId, snapshot);
       if (this.completed.size > MAX_STORED_RUNS) {
@@ -594,6 +627,13 @@ export class ManagedCliRunner {
         listener({ type: "done", run: cloneRun(snapshot) });
       }
       listeners.clear();
+      for (const finishedListener of [...this.finishedListeners]) {
+        try {
+          finishedListener(cloneRun(snapshot));
+        } catch {
+          // listener errors must not disrupt runner finalization
+        }
+      }
     };
 
     child.stdout?.on("data", (buf: Buffer) => {

@@ -6,7 +6,23 @@ import {
   type ClientUiEffect,
 } from "../lib/client-effects.ts";
 import { ApiClientError, apiFetch, readSseStream } from "./client.ts";
+import type { ManagedCliPermissionMode } from "./local.ts";
 import type { Page } from "./types.ts";
+import type { WorkerAgentId } from "./workspace-artifacts.ts";
+
+export type ChatWorkerRoutingPayload = {
+  agents: WorkerAgentId[];
+  permission_mode?: ManagedCliPermissionMode;
+  auto_dispatch?: boolean;
+};
+
+export type ChatPageContextPayload = {
+  path?: string;
+  workspace_id?: string;
+  requirement_id?: string;
+  release_id?: string;
+  repository_id?: string;
+};
 
 export type ChatMention = {
   type: "requirement" | "repository" | "workspace" | "release" | "member";
@@ -30,9 +46,24 @@ export type ChatAttachment = {
   created_at?: string;
 };
 
+export type ChatSubAgentMeta = {
+  sub_agent_id: string;
+  source: "skill" | "cli_worker";
+  engine: string;
+  target?: string;
+  run_id?: string;
+  batch_id?: string;
+  dispatch_id?: string;
+  stats?: {
+    tool_calls: number;
+    sub_workers?: number;
+  };
+  artifact_preview?: string;
+};
+
 export type ChatStep = {
   id: string;
-  kind: "thinking" | "tool" | "mcp";
+  kind: "thinking" | "tool" | "mcp" | "sub_agent";
   title: string;
   subtitle: string;
   tool_name?: string;
@@ -41,6 +72,7 @@ export type ChatStep = {
   status: "running" | "completed" | "error";
   summary: string;
   detail: string;
+  sub_agent?: ChatSubAgentMeta;
 };
 
 export type SingleActionIntent =
@@ -57,6 +89,7 @@ export type SingleActionIntent =
   | "save_repo_summary"
   | "save_push_plan"
   | "open_workspace_tool"
+  | "dispatch_workers"
   | "archive_release"
   | "send_notification"
   | "manage_repository_group"
@@ -162,6 +195,7 @@ export type AgentSkillSummary = {
   name: string;
   description: string;
   mode: "isolated" | "inline";
+  explicitOnly?: boolean;
   longRunning: boolean;
   targetEntity: "release" | "repository" | "workspace" | "requirement" | "none";
   tools: string[];
@@ -297,10 +331,11 @@ export function useActiveChatSessions(hasLocalRunning = false) {
   });
 }
 
-export function useAgentSkills() {
+export function useAgentSkills(enabled = true) {
   return useQuery({
     queryKey: ["agent-skills"],
     queryFn: () => apiFetch<{ items: AgentSkillSummary[] }>("/local/skills"),
+    enabled,
     staleTime: 30_000,
     retry: false,
   });
@@ -696,6 +731,9 @@ export async function streamAgentTurn(
     mentions: ChatMention[];
     attachment_ids?: string[];
     skill?: { id: string } | null;
+    auto_title?: boolean;
+    worker_routing?: ChatWorkerRoutingPayload | null;
+    page_context?: ChatPageContextPayload | null;
   },
   handlers: StreamTurnHandlers,
   signal?: AbortSignal,
@@ -766,7 +804,14 @@ export async function startAgentTurnDetached(
     mentions: ChatMention[];
     attachment_ids?: string[];
     skill?: { id: string } | null;
+    auto_title?: boolean;
+    worker_routing?: ChatWorkerRoutingPayload | null;
+    page_context?: ChatPageContextPayload | null;
   },
+  handlers?: Pick<
+    StreamTurnHandlers,
+    "onTitleUpdated" | "onPersisted" | "onDone" | "onError" | "onUiEffect"
+  >,
 ): Promise<void> {
   const response = await fetch(
     "/local/agent/sessions/" + encodeURIComponent(sessionId) + "/turns",
@@ -776,7 +821,27 @@ export async function startAgentTurnDetached(
       body: JSON.stringify(body),
     },
   );
-  await response.body?.cancel().catch(() => undefined);
+  if (!handlers) {
+    await response.body?.cancel().catch(() => undefined);
+    return;
+  }
+  const contentType = response.headers?.get?.("content-type") || "";
+  if (response.ok && contentType.includes("text/event-stream") && response.body) {
+    await consumeAgentTurnSse(response, handlers, "后台对话执行失败");
+    return;
+  }
+  if (!response.ok) {
+    let message = `发送对话失败（HTTP ${response.status}）`;
+    try {
+      const parsed = (await response.json()) as { message?: string };
+      if (parsed?.message) message = parsed.message;
+    } catch {
+      // keep fallback
+    }
+    handlers.onError?.(message);
+    return;
+  }
+  handlers.onDone?.({});
 }
 
 export async function cancelAgentTurn(

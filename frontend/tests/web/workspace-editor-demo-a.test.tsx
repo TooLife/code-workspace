@@ -225,7 +225,8 @@ test("方案 A：工作台本地创建与详情编辑弹窗统一采用左选右
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "编辑 Workspace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "更多工作区操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑 Workspace" }));
   const editDialog = await screen.findByRole("dialog", { name: "编辑 Workspace" });
   expect(editDialog.querySelector(".we-selection-preview")).toBeNull();
   expect(within(editDialog).getByRole("button", { name: "关闭弹窗" })).toBeTruthy();

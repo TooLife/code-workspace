@@ -15,8 +15,6 @@ import {
 } from "../../api/hooks.ts";
 import {
   effectiveWorkspaceKind,
-  sessionStatusLabel,
-  sessionToolLabel,
   sortToolsByAvailability,
   useAgentSessions,
   useApplyLocalWorkspace,
@@ -25,7 +23,6 @@ import {
   useLocalMounts,
   useLocalSettings,
   useMountCommits,
-  useOpenAgentSession,
   useRemoveLocalWorkspace,
   useTeamMode,
   useWorkspaceFolders,
@@ -34,9 +31,28 @@ import {
 import type { Repository, WorkspaceDefinition } from "../../api/types.ts";
 import { ApiClientError, apiFetch } from "../../api/client.ts";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, Check, ChevronDown, GitMerge, Inbox, Send, Sparkles } from "lucide-react";
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  FileCode2,
+  FileText,
+  GitBranch,
+  GitMerge,
+  HelpCircle,
+  Inbox,
+  MoreHorizontal,
+  Send,
+  Sparkles,
+  Users,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import {
+  useWorkspaceArtifacts,
+  useWorkspaceOrchestrations,
+} from "../../api/workspace-artifacts.ts";
+import { BringToChatAction } from "../../components/BringToChatAction.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { buildMemberDisplayMap, OwnerBadge } from "../../components/OwnerFilter.tsx";
@@ -52,7 +68,8 @@ import {
 import { BindRequirementDialog } from "../requirements/BindDialogs.tsx";
 import { ArchiveWorkspaceButton } from "./ArchiveWorkspaceButton.tsx";
 import { MaterializeDialog } from "./MaterializeDialog.tsx";
-import { WorkspaceCliDispatchPanel } from "./WorkspaceCliDispatchPanel.tsx";
+import { WorkspaceChangesPanel } from "./WorkspaceArtifactsPanel.tsx";
+import { WorkspaceOrchestrationPanel } from "./WorkspaceOrchestrationPanel.tsx";
 import { WorkbenchFrame } from "./WorkbenchPage.tsx";
 import {
   WorkspaceEditorHeader,
@@ -75,6 +92,7 @@ function formatStamp(value?: string | null) {
 
 export function WorkspaceDetailPage() {
   const { id = "" } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const justCreated = Boolean((useLocation().state as { created?: boolean } | null)?.created);
   const workspaces = useWorkspaces(100, true);
   const requirements = useRequirements(100, true);
@@ -85,7 +103,11 @@ export function WorkspaceDetailPage() {
   const launch = useLaunchTool();
   const generateHandoff = useGenerateWorkspaceHandoff();
   const [handoffCopied, setHandoffCopied] = useState(false);
-  const [cliDispatchOpen, setCliDispatchOpen] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [editDialogNonce, setEditDialogNonce] = useState(0);
+  const [archiveDialogNonce, setArchiveDialogNonce] = useState(0);
+  const [removeDialogNonce, setRemoveDialogNonce] = useState(0);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const removeLocal = useRemoveLocalWorkspace();
   const deleteVirtual = useDeleteWorkspace();
   const navigate = useNavigate();
@@ -101,10 +123,73 @@ export function WorkspaceDetailPage() {
   const mountedHere = Boolean(mounts.data?.items.some((mount) => mount.workspaceId === id));
   const effectiveKind = item ? effectiveWorkspaceKind(item, mounts.data?.items) : "local";
   const sessions = useAgentSessions(id, item != null && mountedHere);
+  const artifacts = useWorkspaceArtifacts(id, "working_tree", item != null && mountedHere);
+  const orchestrations = useWorkspaceOrchestrations(id, item != null && mountedHere);
   const folders = useWorkspaceFolders(id, mountedHere);
   const missingFolders = (folders.data?.folders ?? []).filter((folder) => !folder.exists).length;
   const needsSync = Boolean(folders.data?.needsSync);
-  const openSession = useOpenAgentSession();
+  const rawTab = searchParams.get("tab");
+  // Tab 顺序：仓库（默认） / Agent 与产出 / Changes（兼容旧链接 ?tab=artifacts）
+  const activeTab: "overview" | "agents" | "changes" =
+    rawTab === "agents"
+      ? "agents"
+      : rawTab === "changes" || rawTab === "artifacts"
+        ? "changes"
+        : "overview";
+
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (!headerMenuRef.current?.contains(event.target as Node)) {
+        setHeaderMenuOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setHeaderMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [headerMenuOpen]);
+
+  function switchTab(nextTab: "overview" | "agents" | "changes") {
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("tab", nextTab);
+    setSearchParams(nextParams, { replace: true });
+  }
+
+  const artifactSummary = artifacts.data?.summary;
+  const nonCodeCount =
+    (artifactSummary?.planCount ?? 0) + (artifactSummary?.containerFilesCount ?? 0);
+  const orchBatches = Array.isArray(orchestrations.data?.items) ? orchestrations.data.items : [];
+  const activeWorkerCount = orchBatches.reduce(
+    (acc, batch) =>
+      acc +
+      (Array.isArray(batch.workers)
+        ? batch.workers.filter((w) =>
+            [
+              "queued",
+              "waiting_lock",
+              "running",
+              "waiting_decision",
+              "reviewing",
+              "retrying",
+            ].includes(w.status),
+          ).length
+        : 0),
+    0,
+  );
+  const pendingDecisionsCount = orchBatches.reduce(
+    (acc, batch) =>
+      acc +
+      (Array.isArray(batch.decisions)
+        ? batch.decisions.filter((d) => d.status === "pending").length
+        : 0),
+    0,
+  );
   const workspaceWatches = useDeployWatches({
     workspaceId: item?.id,
     enabled: teamEnabled && Boolean(item?.id),
@@ -171,18 +256,24 @@ export function WorkspaceDetailPage() {
                 <span className="workspace-detail-symbol">
                   <Icon name="grid" />
                 </span>
-                <div>
-                  <h1>{displayTitle}</h1>
-                  {secondarySlug ? (
-                    <p className="workspace-detail-slug">
-                      <code>{secondarySlug}</code>
-                    </p>
-                  ) : null}
-                  {mountedHere && folders.data?.directory ? (
-                    <div className="workspace-config-path">
-                      <SoftPath text={folders.data.directory} />
-                    </div>
-                  ) : null}
+                <div className="ws-identity-main">
+                  <div className="ws-title-row">
+                    <h1>{displayTitle}</h1>
+                    {secondarySlug ? <code className="ws-inline-slug">{secondarySlug}</code> : null}
+                    {requirement ? (
+                      <Link
+                        className="ws-req-chip"
+                        to={"/requirements/" + requirement.id}
+                        title={`查看关联需求：${requirement.key} ${requirement.title}`}
+                      >
+                        <FileText size={12} />
+                        <span>{requirement.key}</span>
+                        <Icon name="arrow" />
+                      </Link>
+                    ) : !archivedAt ? (
+                      <BindRequirementDialog workspaceId={item.id} />
+                    ) : null}
+                  </div>
                   <div className="workspace-detail-meta">
                     {teamEnabled && item.owner ? (
                       <>
@@ -196,7 +287,15 @@ export function WorkspaceDetailPage() {
                     ) : null}
                     <span>{item.repositories?.length ?? 0} 个仓库</span>
                     <span className="meta-divider" />
-                    <span>{effectiveKind === "virtual" ? "虚拟 Workspace" : "本地 Workspace"}</span>
+                    <span>{effectiveKind === "virtual" ? "虚拟" : "本地"}</span>
+                    {mountedHere && folders.data?.directory ? (
+                      <>
+                        <span className="meta-divider" />
+                        <span className="ws-header-meta-path">
+                          <SoftPath text={folders.data.directory} />
+                        </span>
+                      </>
+                    ) : null}
                     {teamEnabled &&
                     !mountedHere &&
                     item.owner &&
@@ -204,7 +303,7 @@ export function WorkspaceDetailPage() {
                     item.owner !== currentMember ? (
                       <>
                         <span className="meta-divider" />
-                        <span>同事创建 · 尚未挂载到本机</span>
+                        <span>同事创建 · 尚未挂载</span>
                       </>
                     ) : null}
                   </div>
@@ -212,77 +311,15 @@ export function WorkspaceDetailPage() {
               </div>
               <div className="vd-header-actions workspace-detail-actions">
                 {!archivedAt ? (
-                  <>
-                    <Link
-                      className="agent-handoff-btn"
-                      to="/chat"
-                      state={buildChatHandoffState({
-                        prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
-                      })}
-                    >
-                      <Sparkles size={13} />
-                      <span>带入对话</span>
-                    </Link>
-                    {teamEnabled ? (
-                      <Link
-                        className="agent-handoff-btn"
-                        to="/chat"
-                        state={buildChatHandoffState({
-                          prefillSkillId: "handoff",
-                          prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
-                        })}
-                      >
-                        <Send size={13} />
-                        <span>交付给队友</span>
-                      </Link>
-                    ) : null}
-                  </>
-                ) : null}
-                {!item.requirement_id ? (
-                  <ArchiveWorkspaceButton
-                    workspaceId={item.id}
-                    slug={item.slug}
-                    mode={item.archived_at ? "restore" : "archive"}
-                  />
-                ) : null}
-                {(item.kind === "virtual" && !archivedAt) || mountedHere ? (
-                  <RemoveLocalDialog
-                    slug={item.slug}
-                    virtual={item.kind === "virtual" && !mountedHere}
-                    pending={
-                      item.kind === "virtual" && !mountedHere
-                        ? deleteVirtual.isPending
-                        : removeLocal.isPending
-                    }
-                    warnings={
-                      removeLocal.data?.requiresConfirmation ? removeLocal.data.warnings || [] : []
-                    }
-                    error={
-                      item.kind === "virtual" && !mountedHere
-                        ? deleteVirtual.error instanceof ApiClientError
-                          ? deleteVirtual.error.message
-                          : ""
-                        : removeLocal.error instanceof ApiClientError
-                          ? removeLocal.error.message
-                          : ""
-                    }
-                    onRemove={(discardChanges) => {
-                      if (item.kind === "virtual" && !mountedHere) {
-                        deleteVirtual.mutate(item.id, {
-                          onSuccess: () => navigate("/workspaces", { replace: true }),
-                        });
-                        return;
-                      }
-                      removeLocal.mutate(
-                        { workspaceId: item.id, discardChanges },
-                        {
-                          onSuccess: (result) => {
-                            if (result.removed) navigate("/workspaces", { replace: true });
-                          },
-                        },
-                      );
-                    }}
-                  />
+                  <BringToChatAction
+                    className="agent-handoff-btn"
+                    handoff={buildChatHandoffState({
+                      prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
+                    })}
+                  >
+                    <Sparkles size={13} />
+                    <span>带入对话</span>
+                  </BringToChatAction>
                 ) : null}
                 {!archivedAt && !mountedHere ? <MaterializeDialog workspaceId={item.id} /> : null}
                 {!archivedAt && mountedHere && needsSync ? (
@@ -306,16 +343,231 @@ export function WorkspaceDetailPage() {
                     onLaunch={(ide) => launch.mutate({ workspaceId: item.id, ide })}
                   />
                 ) : null}
+
+                <div className="ws-header-more-anchor" ref={headerMenuRef}>
+                  <button
+                    type="button"
+                    className="ws-header-more-btn"
+                    aria-label="更多工作区操作"
+                    aria-expanded={headerMenuOpen}
+                    aria-haspopup="menu"
+                    onClick={() => setHeaderMenuOpen((v) => !v)}
+                  >
+                    <MoreHorizontal size={15} />
+                  </button>
+                  {headerMenuOpen ? (
+                    <div className="ws-header-more-menu" role="menu" aria-label="更多工作区操作">
+                      {!archivedAt ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setHeaderMenuOpen(false);
+                            setEditDialogNonce((n) => n + 1);
+                          }}
+                        >
+                          编辑 Workspace
+                        </button>
+                      ) : null}
+                      {mountedHere ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={generateHandoff.isPending}
+                          onClick={() => {
+                            setHeaderMenuOpen(false);
+                            setHandoffCopied(false);
+                            generateHandoff.mutate({ workspaceId: item.id });
+                          }}
+                        >
+                          {generateHandoff.isPending ? "生成交接简报中…" : "生成交接简报"}
+                        </button>
+                      ) : null}
+                      {teamEnabled && !archivedAt ? (
+                        <BringToChatAction
+                          role="menuitem"
+                          className="ws-menu-handoff-btn"
+                          handoff={buildChatHandoffState({
+                            prefillSkillId: "handoff",
+                            prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
+                          })}
+                          onAfterTrigger={() => setHeaderMenuOpen(false)}
+                        >
+                          <Send size={13} />
+                          <span>交付给队友</span>
+                        </BringToChatAction>
+                      ) : null}
+                      {!item.requirement_id ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setHeaderMenuOpen(false);
+                            setArchiveDialogNonce((n) => n + 1);
+                          }}
+                        >
+                          {item.archived_at ? "恢复 Workspace" : "归档 Workspace"}
+                        </button>
+                      ) : null}
+                      {!item.requirement_id ? (
+                        <ArchiveWorkspaceButton
+                          workspaceId={item.id}
+                          slug={item.slug}
+                          mode={item.archived_at ? "restore" : "archive"}
+                          openNonce={archiveDialogNonce}
+                          hideTrigger
+                        />
+                      ) : null}
+
+                      {(item.kind === "virtual" && !archivedAt) || mountedHere ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="is-danger"
+                          onClick={() => {
+                            setHeaderMenuOpen(false);
+                            setRemoveDialogNonce((n) => n + 1);
+                          }}
+                        >
+                          {item.kind === "virtual" && !mountedHere ? "删除" : "移除本机副本"}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </header>
+
+            {!archivedAt ? (
+              <EditWorkspaceDialog
+                item={item}
+                virtual={item.kind === "virtual" && !mountedHere}
+                repositories={repositories.data?.items ?? []}
+                pending={update.isPending || applyLocal.isPending}
+                error={
+                  applyLocal.error instanceof ApiClientError
+                    ? applyLocal.error.message
+                    : update.error instanceof ApiClientError
+                      ? update.error.message
+                      : ""
+                }
+                openNonce={editDialogNonce}
+                hideTrigger
+                onSave={(body, done) =>
+                  update.mutate(
+                    {
+                      id: item.id,
+                      slug: body.slug,
+                      description: body.description,
+                      repositories: body.repositories.map((repo) => ({
+                        repository_id: repo.repository_id,
+                        branch: repo.branch,
+                        from_ref: repo.from_ref,
+                        mode: repo.mode,
+                        subpath: repo.subpath,
+                      })),
+                    },
+                    {
+                      onSuccess: () => {
+                        if (!mountedHere) {
+                          done();
+                          return;
+                        }
+                        applyLocal.mutate(
+                          {
+                            workspaceId: item.id,
+                            repositories: body.repositories.map((repo) => ({
+                              repository_id: repo.repository_id,
+                              branch_action: repo.branch_action,
+                            })),
+                          },
+                          { onSuccess: done },
+                        );
+                      },
+                    },
+                  )
+                }
+              />
+            ) : null}
+
+            {!item.requirement_id ? (
+              <ArchiveWorkspaceButton
+                workspaceId={item.id}
+                slug={item.slug}
+                mode={item.archived_at ? "restore" : "archive"}
+                openNonce={archiveDialogNonce}
+                hideTrigger
+              />
+            ) : null}
+
+            {(item.kind === "virtual" && !archivedAt) || mountedHere ? (
+              <RemoveLocalDialog
+                slug={item.slug}
+                virtual={item.kind === "virtual" && !mountedHere}
+                pending={
+                  item.kind === "virtual" && !mountedHere
+                    ? deleteVirtual.isPending
+                    : removeLocal.isPending
+                }
+                warnings={
+                  removeLocal.data?.requiresConfirmation ? removeLocal.data.warnings || [] : []
+                }
+                error={
+                  item.kind === "virtual" && !mountedHere
+                    ? deleteVirtual.error instanceof ApiClientError
+                      ? deleteVirtual.error.message
+                      : ""
+                    : removeLocal.error instanceof ApiClientError
+                      ? removeLocal.error.message
+                      : ""
+                }
+                openNonce={removeDialogNonce}
+                hideTrigger
+                onRemove={(discardChanges) => {
+                  if (item.kind === "virtual" && !mountedHere) {
+                    deleteVirtual.mutate(item.id, {
+                      onSuccess: () => navigate("/workspaces", { replace: true }),
+                    });
+                    return;
+                  }
+                  removeLocal.mutate(
+                    { workspaceId: item.id, discardChanges },
+                    {
+                      onSuccess: (result) => {
+                        if (result.removed) navigate("/workspaces", { replace: true });
+                      },
+                    },
+                  );
+                }}
+              />
+            ) : null}
+
+            {generateHandoff.data ? (
+              <ToastMessage>
+                已写入交接简报 <code>{generateHandoff.data.filename}</code>（
+                <code>{generateHandoff.data.path}</code>）
+                <button
+                  type="button"
+                  className="ws-toast-copy-btn"
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(generateHandoff.data.launchPrompt)
+                      .then(() => setHandoffCopied(true))
+                      .catch(() => undefined);
+                  }}
+                >
+                  {handoffCopied ? "已复制开局提示词" : "复制开局提示词"}
+                </button>
+              </ToastMessage>
+            ) : null}
+            {generateHandoff.error instanceof ApiClientError ? (
+              <div className="error-box">{generateHandoff.error.message}</div>
+            ) : null}
             {update.error instanceof ApiClientError ? (
               <div className="error-box">{update.error.message}</div>
             ) : null}
             {launch.error instanceof ApiClientError ? (
               <div className="error-box">{launch.error.message}</div>
-            ) : null}
-            {openSession.error instanceof ApiClientError ? (
-              <div className="error-box">{openSession.error.message}</div>
             ) : null}
             {removeLocal.error instanceof ApiClientError ? (
               <div className="error-box">{removeLocal.error.message}</div>
@@ -336,232 +588,146 @@ export function WorkspaceDetailPage() {
                 </Link>
               </div>
             ) : null}
-            <section className="workspace-requirement-section">
-              <h2>关联需求</h2>
-              {requirement ? (
-                <Link className="workspace-requirement-link" to={"/requirements/" + requirement.id}>
-                  <span>{requirement.key}</span>
-                  <strong>{requirement.title}</strong>
-                  <Icon name="arrow" />
-                </Link>
-              ) : (
-                <p>尚未关联需求</p>
-              )}
-              {!requirement && !archivedAt ? <BindRequirementDialog workspaceId={item.id} /> : null}
-            </section>
-            <section className="workspace-agents-panel">
-              <div className="workspace-section-heading">
-                <h2>Agent 会话与上下文交接</h2>
-                {mountedHere ? (
-                  <div className="workspace-actions">
-                    <button type="button" onClick={() => setCliDispatchOpen((value) => !value)}>
-                      {cliDispatchOpen ? "收起 CLI 派发" : "派发给 CLI Agent"}
+            {pendingDecisionsCount > 0 && activeTab !== "agents" ? (
+              <div className="ws-handoff-banner" role="status">
+                <HelpCircle size={14} />
+                <span>
+                  当前有 <strong>{pendingDecisionsCount}</strong> 条子 Agent 阻塞问题等待你拍板确认
+                </span>
+                <button type="button" className="primary" onClick={() => switchTab("agents")}>
+                  前往拍板 →
+                </button>
+              </div>
+            ) : null}
+
+            <div className="ws-detail-tabs" role="tablist" aria-label="Workspace 视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "overview"}
+                className={`ws-detail-tab${activeTab === "overview" ? " is-active" : ""}`}
+                onClick={() => switchTab("overview")}
+              >
+                <GitBranch size={13} />
+                <span>仓库</span>
+                {(item.repositories?.length ?? 0) > 0 ? (
+                  <small>{item.repositories?.length ?? 0}</small>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "agents"}
+                className={`ws-detail-tab${activeTab === "agents" ? " is-active" : ""}`}
+                onClick={() => switchTab("agents")}
+              >
+                <Users size={13} />
+                <span>Agent 与产出</span>
+                {pendingDecisionsCount > 0 ? (
+                  <span className="ws-tab-alert-dot">{pendingDecisionsCount} 待拍板</span>
+                ) : activeWorkerCount > 0 ? (
+                  <span className="ws-tab-running-dot">{activeWorkerCount} 运行中</span>
+                ) : (sessions.data?.sessions?.length ?? 0) + orchBatches.length + nonCodeCount >
+                  0 ? (
+                  <small>
+                    {(sessions.data?.sessions?.length ?? 0) + orchBatches.length + nonCodeCount}
+                  </small>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "changes"}
+                className={`ws-detail-tab${activeTab === "changes" ? " is-active" : ""}`}
+                onClick={() => switchTab("changes")}
+              >
+                <FileCode2 size={13} />
+                <span>Changes</span>
+                {artifactSummary && artifactSummary.changedFiles > 0 ? (
+                  <small>{artifactSummary.changedFiles}</small>
+                ) : null}
+              </button>
+            </div>
+
+            {activeTab === "changes" ? (
+              <WorkspaceChangesPanel
+                workspaceId={item.id}
+                workspaceSlug={item.slug}
+                mountedHere={mountedHere}
+              />
+            ) : null}
+
+            {activeTab === "agents" ? (
+              <WorkspaceOrchestrationPanel
+                workspaceId={item.id}
+                workspaceSlug={item.slug}
+                mountedHere={mountedHere}
+                sessions={sessions.data?.sessions ?? []}
+                sessionsLoading={sessions.isPending}
+                sessionsError={sessions.isError}
+              />
+            ) : null}
+
+            {activeTab === "overview" ? (
+              <article className="workspace-repositories-panel">
+                <div className="workspace-section-heading">
+                  <h2>
+                    仓库挂载 <small>{item.repositories?.length ?? 0}</small>
+                  </h2>
+                  {archivedAt ? null : (
+                    <button type="button" onClick={() => setEditDialogNonce((n) => n + 1)}>
+                      编辑 Workspace
                     </button>
-                    <button
-                      type="button"
-                      disabled={generateHandoff.isPending}
-                      onClick={() => {
-                        setHandoffCopied(false);
-                        generateHandoff.mutate({ workspaceId: item.id });
-                      }}
-                    >
-                      {generateHandoff.isPending ? "生成中…" : "生成交接简报"}
-                    </button>
-                    {generateHandoff.data ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard
-                            ?.writeText(generateHandoff.data.launchPrompt)
-                            .then(() => setHandoffCopied(true))
-                            .catch(() => undefined);
-                        }}
-                      >
-                        {handoffCopied ? "已复制开局提示词" : "复制开局提示词"}
-                      </button>
-                    ) : null}
+                  )}
+                </div>
+                {(item.repositories ?? []).length === 0 ? (
+                  <div className="workspace-repositories-empty">
+                    暂无挂载仓库，点击「编辑 Workspace」添加。
                   </div>
                 ) : null}
-              </div>
-              {generateHandoff.data ? (
-                <ToastMessage>
-                  已写入交接简报 <code>{generateHandoff.data.filename}</code>（
-                  <code>{generateHandoff.data.path}</code>）
-                </ToastMessage>
-              ) : null}
-              {generateHandoff.error instanceof ApiClientError ? (
-                <p role="alert">{generateHandoff.error.message}</p>
-              ) : null}
-              {mountedHere ? (
-                <WorkspaceCliDispatchPanel workspaceId={item.id} open={cliDispatchOpen} />
-              ) : null}
-              {!mountedHere ? (
-                <p className="workspace-session-empty">
-                  {item.kind === "virtual"
-                    ? "虚拟 Workspace 没有本地目录，不能关联 Agent 会话。"
-                    : "当前电脑尚未挂载本机副本，挂载后可查看本机 Agent 会话。"}
-                </p>
-              ) : sessions.isPending ? (
-                <p className="workspace-session-empty">正在查找会话…</p>
-              ) : sessions.isError ? (
-                <p className="workspace-session-empty">读取会话失败，请稍后重试。</p>
-              ) : (sessions.data?.sessions?.length ?? 0) === 0 ? (
-                <p className="workspace-session-empty">还没有落在这个 Workspace 目录上的会话。</p>
-              ) : (
-                <div className="workspace-sessions">
-                  {(sessions.data?.sessions ?? []).map((session) => (
-                    <div className="workspace-session-row" key={session.tool + ":" + session.id}>
-                      <button
-                        type="button"
-                        className="workspace-session"
-                        disabled={!session.target || openSession.isPending}
-                        title={
-                          (session.title || session.id) +
-                          " · 在 " +
-                          sessionToolLabel(session.tool) +
-                          " 中打开"
-                        }
-                        onClick={() =>
-                          session.target &&
-                          openSession.mutate({ workspaceId: item.id, target: session.target })
-                        }
-                      >
-                        <span className="session-tool">{sessionToolLabel(session.tool)}</span>
-                        <span className="session-main">
-                          <span className="session-headline">
-                            <strong>{session.title || session.id}</strong>
-                            {session.updatedAt ? (
-                              <small>{formatStamp(session.updatedAt)}</small>
-                            ) : null}
-                          </span>
-                          {session.latestSummary ? (
-                            <span className="session-digest-summary">
-                              {session.latestSummary.slice(0, 180)}
-                            </span>
-                          ) : null}
-                          {session.touchedFiles?.length ? (
-                            <span className="session-digest-meta">
-                              涉及 {session.touchedFiles.length} 个文件
-                              {session.pendingOrBlocked ? ` · ${session.pendingOrBlocked}` : ""}
-                            </span>
-                          ) : session.pendingOrBlocked ? (
-                            <span className="session-digest-meta">{session.pendingOrBlocked}</span>
-                          ) : null}
-                        </span>
-                      </button>
-                      <span
-                        className={"session-status " + (session.status || "unknown")}
-                        title="自动读取 Agent 最新一轮会话状态；已完成表示本轮回复结束"
-                      >
-                        {sessionStatusLabel(session.status)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-            <article className="workspace-repositories-panel">
-              <div className="workspace-section-heading">
-                <h2>
-                  仓库挂载 <small>{item.repositories?.length ?? 0}</small>
-                </h2>
-                {archivedAt ? null : (
-                  <EditWorkspaceDialog
-                    item={item}
-                    virtual={item.kind === "virtual" && !mountedHere}
-                    repositories={repositories.data?.items ?? []}
-                    pending={update.isPending || applyLocal.isPending}
-                    error={
-                      applyLocal.error instanceof ApiClientError
-                        ? applyLocal.error.message
-                        : update.error instanceof ApiClientError
-                          ? update.error.message
-                          : ""
-                    }
-                    onSave={(body, done) =>
-                      update.mutate(
-                        {
-                          id: item.id,
-                          slug: body.slug,
-                          description: body.description,
-                          repositories: body.repositories.map((repo) => ({
-                            repository_id: repo.repository_id,
-                            branch: repo.branch,
-                            from_ref: repo.from_ref,
-                            mode: repo.mode,
-                            subpath: repo.subpath,
-                          })),
-                        },
-                        {
-                          onSuccess: () => {
-                            if (!mountedHere) {
-                              done();
-                              return;
-                            }
-                            applyLocal.mutate(
-                              {
-                                workspaceId: item.id,
-                                repositories: body.repositories.map((repo) => ({
-                                  repository_id: repo.repository_id,
-                                  branch_action: repo.branch_action,
-                                })),
-                              },
-                              { onSuccess: done },
-                            );
-                          },
-                        },
-                      )
-                    }
-                  />
-                )}
-              </div>
-              {(item.repositories ?? []).length === 0 ? (
-                <div className="workspace-repositories-empty">
-                  暂无挂载仓库，点击“编辑 Workspace”添加。
-                </div>
-              ) : null}
-              {(item.repositories ?? []).map((repo) => {
-                const folderStatus = folders.data?.folders?.find(
-                  (entry) => entry.repositoryId === repo.repository_id,
-                );
-                const repoAlias =
-                  repositories.data?.items.find((row) => row.id === repo.repository_id)?.alias ||
-                  repo.repository_id;
-                const latestWatch = (workspaceWatches.data?.items ?? []).find(
-                  (w) =>
-                    w.repository_id === repo.repository_id ||
-                    w.repo_alias.toLowerCase() === repoAlias.toLowerCase(),
-                );
-                return (
-                  <MountPanel
-                    key={repo.repository_id}
-                    workspaceId={item.id}
-                    repositoryId={repo.repository_id}
-                    alias={repoAlias}
-                    branch={repo.branch || ""}
-                    mode={repo.mode || "worktree"}
-                    compare={
-                      repositories.data?.items.find((row) => row.id === repo.repository_id)
-                        ?.commit_compare_branch || "production"
-                    }
-                    virtual={item.kind === "virtual" && !mountedHere}
-                    local={mountedHere}
-                    pathExists={folderStatus ? folderStatus.exists : mountedHere}
-                    pending={launch.isPending}
-                    toolAvailability={toolAvailability}
-                    teamEnabled={teamEnabled}
-                    latestWatch={teamEnabled ? latestWatch : undefined}
-                    onLaunch={(ide) =>
-                      launch.mutate({
-                        workspaceId: item.id,
-                        ide,
-                        repositoryId: repo.repository_id,
-                      })
-                    }
-                  />
-                );
-              })}
-            </article>
+                {(item.repositories ?? []).map((repo) => {
+                  const folderStatus = folders.data?.folders?.find(
+                    (entry) => entry.repositoryId === repo.repository_id,
+                  );
+                  const repoAlias =
+                    repositories.data?.items.find((row) => row.id === repo.repository_id)?.alias ||
+                    repo.repository_id;
+                  const latestWatch = (workspaceWatches.data?.items ?? []).find(
+                    (w) =>
+                      w.repository_id === repo.repository_id ||
+                      w.repo_alias.toLowerCase() === repoAlias.toLowerCase(),
+                  );
+                  return (
+                    <MountPanel
+                      key={repo.repository_id}
+                      workspaceId={item.id}
+                      repositoryId={repo.repository_id}
+                      alias={repoAlias}
+                      branch={repo.branch || ""}
+                      mode={repo.mode || "worktree"}
+                      compare={
+                        repositories.data?.items.find((row) => row.id === repo.repository_id)
+                          ?.commit_compare_branch || "production"
+                      }
+                      virtual={item.kind === "virtual" && !mountedHere}
+                      local={mountedHere}
+                      pathExists={folderStatus ? folderStatus.exists : mountedHere}
+                      pending={launch.isPending}
+                      toolAvailability={toolAvailability}
+                      teamEnabled={teamEnabled}
+                      latestWatch={teamEnabled ? latestWatch : undefined}
+                      onLaunch={(ide) =>
+                        launch.mutate({
+                          workspaceId: item.id,
+                          ide,
+                          repositoryId: repo.repository_id,
+                        })
+                      }
+                    />
+                  );
+                })}
+              </article>
+            ) : null}
           </>
         ) : null}
       </section>
@@ -803,6 +969,8 @@ function EditWorkspaceDialog({
   repositories,
   pending,
   error,
+  openNonce,
+  hideTrigger = false,
   onSave,
 }: {
   item: WorkspaceDefinition;
@@ -810,6 +978,8 @@ function EditWorkspaceDialog({
   repositories: Repository[];
   pending: boolean;
   error: string;
+  openNonce?: number;
+  hideTrigger?: boolean;
   onSave: (
     body: {
       slug: string;
@@ -833,6 +1003,7 @@ function EditWorkspaceDialog({
   const [activeId, setActiveId] = useState("");
   const [repoSearch, setRepoSearch] = useState("");
   const [batchBranch, setBatchBranch] = useState("");
+  const handledOpenNonceRef = useRef(0);
   const isDraftIncomplete = (draft: {
     branch: string;
     fromRef: string;
@@ -858,6 +1029,11 @@ function EditWorkspaceDialog({
     setBatchBranch("");
     setOpen(true);
   }
+  useEffect(() => {
+    if (!openNonce || openNonce === handledOpenNonceRef.current) return;
+    handledOpenNonceRef.current = openNonce;
+    openEditor();
+  }, [openNonce]);
   function select(repo: Repository, checked: boolean) {
     if (!checked) {
       const next = drafts.filter((draft) => draft.repositoryId !== repo.id);
@@ -908,9 +1084,11 @@ function EditWorkspaceDialog({
   }
   return (
     <>
-      <button type="button" onClick={openEditor}>
-        编辑 Workspace
-      </button>
+      {hideTrigger ? null : (
+        <button type="button" onClick={openEditor}>
+          编辑 Workspace
+        </button>
+      )}
       {open ? (
         <ModalPortal>
           <div className="dialog-overlay" onClick={() => !pending && setOpen(false)} />
@@ -1067,6 +1245,8 @@ function RemoveLocalDialog({
   pending,
   warnings,
   error,
+  openNonce,
+  hideTrigger = false,
   onRemove,
 }: {
   slug: string;
@@ -1074,16 +1254,27 @@ function RemoveLocalDialog({
   pending: boolean;
   warnings: string[];
   error: string;
+  openNonce?: number;
+  hideTrigger?: boolean;
   onRemove: (discardChanges: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
+  const handledOpenNonceRef = useRef(0);
   const title = virtual ? "删除" : "移除本机副本";
+  useEffect(() => {
+    if (!openNonce || openNonce === handledOpenNonceRef.current) return;
+    handledOpenNonceRef.current = openNonce;
+    setConfirmation("");
+    setOpen(true);
+  }, [openNonce]);
   return (
     <>
-      <button type="button" className="repository-delete" onClick={() => setOpen(true)}>
-        {title}
-      </button>
+      {hideTrigger ? null : (
+        <button type="button" className="repository-delete" onClick={() => setOpen(true)}>
+          {title}
+        </button>
+      )}
       {open ? (
         <ModalPortal>
           <div className="dialog-overlay" onClick={() => !pending && setOpen(false)} />

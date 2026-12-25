@@ -86,7 +86,7 @@ test("parseSkillMarkdown 严格校验 Frontmatter 必填字段并支持本机用
   }
 });
 
-test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个），开启团队协作后解锁 8/11 个并支持启停控制与工具目录启停", async () => {
+test("GET /local/skills 单机默认返回 3 个内置 Skill（catalog 7 个），开启团队协作后解锁 7/11 个并支持启停控制与工具目录启停", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-skill-catalog-"));
   const backend = await startHttpServer((req, _body, res) => {
     const url = req.url || "";
@@ -117,13 +117,13 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
   const app = await buildClient({ apiOrigin: backend.origin, home });
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
   try {
-    // 默认单机模式：仅返回 4 个默认启用 / 7 个内置核心 Skill，且拦截团队专属 Skill 直调与启停
+    // 默认单机模式：仅返回 3 个默认启用 / 7 个内置核心 Skill（code-search 默认停用），且拦截团队专属 Skill 直调与启停
     const standaloneList = (await (await fetch(`${address}/local/skills`)).json()) as {
       items: Array<{ id: string }>;
     };
     assert.deepEqual(
       standaloneList.items.map((item) => item.id),
-      ["code-search", "repo-summary", "staging-review", "upgrade"],
+      ["repo-summary", "staging-review", "upgrade"],
     );
     const standaloneCatalog = (await (await fetch(`${address}/local/skills/catalog`)).json()) as {
       summary: { total: number; builtinCount: number; customCount: number; enabledCount: number };
@@ -132,12 +132,12 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
       total: 7,
       builtinCount: 7,
       customCount: 0,
-      enabledCount: 4,
+      enabledCount: 3,
     });
     const standaloneTools = (await (await fetch(`${address}/local/agent/tools`)).json()) as {
       summary: { chatTools: number };
     };
-    assert.equal(standaloneTools.summary.chatTools, 32);
+    assert.equal(standaloneTools.summary.chatTools, 36);
     const blockedTeamSkillTurn = await fetch(`${address}/local/agent/sessions/s-dis/turns`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -151,7 +151,7 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
     });
     assert.equal(blockedTeamToggle.status, 400);
 
-    // 同进程热开启团队协作模式后解锁全部 8 个默认启用 / 11 个内置 Skill 与 38 个对话工具
+    // 同进程热开启团队协作模式后解锁全部 7 个默认启用 / 11 个内置 Skill 与 42 个对话工具
     const enableTeam = await fetch(`${address}/local/team`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -165,7 +165,6 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
     assert.deepEqual(
       listBody.items.map((item) => item.id),
       [
-        "code-search",
         "config-user",
         "handoff",
         "repo-summary",
@@ -186,9 +185,9 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
       total: 11,
       builtinCount: 11,
       customCount: 0,
-      enabledCount: 8,
+      enabledCount: 7,
     });
-    for (const id of ["impact-analysis", "requirement-draft", "think"]) {
+    for (const id of ["code-search", "impact-analysis", "requirement-draft", "think"]) {
       assert.equal(catalogBody.items.find((item) => item.id === id)?.enabled, false);
     }
 
@@ -230,7 +229,7 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
     });
     assert.match(await blockedDefaultTurn.text(), /已在设置中停用/);
 
-    for (const id of ["impact-analysis", "requirement-draft", "think"]) {
+    for (const id of ["code-search", "impact-analysis", "requirement-draft", "think"]) {
       const enableRes = await fetch(`${address}/local/skills/${id}/enabled`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -239,6 +238,7 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
       assert.equal(enableRes.status, 200);
     }
     assert.deepEqual(readState(home).enabledSkills, [
+      "code-search",
       "impact-analysis",
       "requirement-draft",
       "think",
@@ -307,7 +307,7 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
       items: Array<{ name: string; scope: string; enabled: boolean }>;
       summary: { chatTools: number; skillTools: number };
     };
-    assert.equal(toolsData.summary.chatTools, 38);
+    assert.equal(toolsData.summary.chatTools, 42);
     assert.ok(toolsData.summary.skillTools >= 8);
     assert.ok(toolsData.items.some((t) => t.name === "search_requirements" && t.scope === "chat"));
     assert.ok(toolsData.items.some((t) => t.name === "search_code" && t.scope === "skill"));
@@ -323,7 +323,7 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
     ).json()) as {
       tools: { count: number; items: Array<{ name: string }> };
     };
-    assert.equal(metaAfterDisable.tools.count, 37);
+    assert.equal(metaAfterDisable.tools.count, 41);
     assert.equal(
       metaAfterDisable.tools.items.some((t) => t.name === "search_requirements"),
       false,
@@ -338,7 +338,7 @@ test("GET /local/skills 单机默认返回 4 个内置 Skill（catalog 7 个）�
     const metaAfterReset = (await (await fetch(`${address}/local/agent/context-meta`)).json()) as {
       tools: { count: number };
     };
-    assert.equal(metaAfterReset.tools.count, 38);
+    assert.equal(metaAfterReset.tools.count, 42);
   } finally {
     await app.close();
     await backend.close();
@@ -791,14 +791,10 @@ test("回归：磁盘存在未注册 handler 的 isolated Skill 时，Prompt 索
     assert.equal(turnRes.status, 200);
     await turnRes.text();
 
-    assert.deepEqual(capturedRunSkillEnum, [
-      "code-search",
-      "repo-summary",
-      "staging-review",
-      "upgrade",
-    ]);
+    assert.deepEqual(capturedRunSkillEnum, ["repo-summary", "staging-review", "upgrade"]);
     for (const absent of [
       "check",
+      "code-search",
       "conflict-check",
       "hunt",
       "impact-analysis",

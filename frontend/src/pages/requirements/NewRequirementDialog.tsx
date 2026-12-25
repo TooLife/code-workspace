@@ -1,12 +1,13 @@
 import { AlertTriangle, FolderGit2, FolderKanban, Sparkles } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useAgentSkills } from "../../api/chat.ts";
 import { useMembers, useRepositoryGroups, useRequirementCollisions } from "../../api/hooks.ts";
 import { useTeamMode } from "../../api/local.ts";
 import type { Repository, RepositoryGroup } from "../../api/types.ts";
 import { ModalPortal } from "../../components/Ui.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
+import { stageIntoQuickDock } from "../../lib/chat-draft-store.ts";
 import { isTemporaryRequirementKey } from "../../lib/requirement-key.ts";
 
 export type NewRequirementSubmission = {
@@ -34,7 +35,6 @@ export function NewRequirementDialog({
   onClose: () => void;
   onCreate: (body: NewRequirementSubmission) => void;
 }) {
-  const navigate = useNavigate();
   const skillsQuery = useAgentSkills();
   const activeSkillIds = useMemo(
     () => new Set((skillsQuery.data?.items ?? []).map((item) => item.id)),
@@ -108,8 +108,8 @@ export function NewRequirementDialog({
       lines.push("", "初步验收想法：", acceptance.trim());
     }
     onClose();
-    navigate("/chat", {
-      state: buildChatHandoffState({
+    stageIntoQuickDock(
+      buildChatHandoffState({
         prefillSkillId: "requirement-draft",
         prefillMentions: selectedRepos.map((repo) => ({
           type: "repository" as const,
@@ -118,7 +118,7 @@ export function NewRequirementDialog({
         })),
         prefillInput: lines.join("\n"),
       }),
-    });
+    );
   }
 
   return (

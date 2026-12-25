@@ -10,7 +10,15 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type TouchEvent as ReactTouchEvent,
+} from "react";
 import {
   agentXRayRawUrl,
   fetchAgentXRayEvent,
@@ -30,6 +38,50 @@ import { XRayRawStream } from "./XRayRawStream.tsx";
 import { XRayWireInspector } from "./XRayWireInspector.tsx";
 
 type XRayTab = "tree" | "flow" | "wire" | "raw" | "guardrails" | "concepts";
+
+const XRAY_WIDTH_STORAGE_KEY = "cwm.chat.xray.width";
+const XRAY_DEFAULT_WIDTH = 560;
+const XRAY_MIN_WIDTH = 360;
+const XRAY_CHAT_MIN_PANE_WIDTH = 280;
+
+function computeMaxXRayWidth(containerWidth?: number): number {
+  const viewportWidth =
+    typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+  const available =
+    containerWidth && containerWidth > 0 ? Math.min(containerWidth, viewportWidth) : viewportWidth;
+  return Math.max(
+    XRAY_MIN_WIDTH,
+    Math.min(Math.round(available * 0.8), available - XRAY_CHAT_MIN_PANE_WIDTH),
+  );
+}
+
+function clampXRayWidth(width: number, containerWidth?: number): number {
+  const max = computeMaxXRayWidth(containerWidth);
+  return Math.round(Math.min(max, Math.max(XRAY_MIN_WIDTH, width)));
+}
+
+function readInitialXRayWidth(): number {
+  const fallback = clampXRayWidth(XRAY_DEFAULT_WIDTH);
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(XRAY_WIDTH_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+    return clampXRayWidth(parsed);
+  } catch {
+    return fallback;
+  }
+}
+
+function persistXRayWidth(width: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(XRAY_WIDTH_STORAGE_KEY, String(Math.round(width)));
+  } catch {
+    // ignore storage quota / private mode errors
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
@@ -72,6 +124,10 @@ export function AgentXRayDrawer({
   const [tab, setTab] = useState<XRayTab>("tree");
   const [focusSeq, setFocusSeq] = useState<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState<number>(readInitialXRayWidth);
+  const [resizing, setResizing] = useState(false);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [archOpen, setArchOpen] = useState(false);
   const [liveMeta, setLiveMeta] = useState<AgentXRayRunSummary | null>(null);
@@ -169,6 +225,19 @@ export function AgentXRayDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  useEffect(() => {
+    const handleViewportResize = () => {
+      const parentWidth = drawerRef.current?.parentElement?.getBoundingClientRect().width;
+      setDrawerWidth((prev) => clampXRayWidth(prev, parentWidth));
+    };
+    window.addEventListener("resize", handleViewportResize);
+    return () => {
+      window.removeEventListener("resize", handleViewportResize);
+      cleanupDragRef.current?.();
+      cleanupDragRef.current = null;
+    };
+  }, []);
+
   const baseEvents = useMemo(
     () =>
       !open
@@ -257,11 +326,127 @@ export function AgentXRayDrawer({
     }
   }
 
+  function beginResize(startX: number) {
+    if (fullscreen) return;
+    cleanupDragRef.current?.();
+
+    const measuredWidth = drawerRef.current?.getBoundingClientRect().width ?? 0;
+    const startWidth = measuredWidth > 0 ? measuredWidth : drawerWidth;
+    const parentWidth = drawerRef.current?.parentElement?.getBoundingClientRect().width;
+    let latestWidth = startWidth;
+
+    setResizing(true);
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const updateWidthFromClientX = (clientX: number) => {
+      const next = clampXRayWidth(startWidth + (startX - clientX), parentWidth);
+      latestWidth = next;
+      setDrawerWidth(next);
+    };
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      updateWidthFromClientX(moveEvent.clientX);
+    };
+
+    const handleTouchMove = (touchEvent: TouchEvent) => {
+      const touch = touchEvent.touches[0];
+      if (touch) updateWidthFromClientX(touch.clientX);
+    };
+
+    const detach = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", finish);
+      window.removeEventListener("touchmove", handleTouchMove);
+      window.removeEventListener("touchend", finish);
+      window.removeEventListener("touchcancel", finish);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+    };
+
+    const finish = () => {
+      detach();
+      cleanupDragRef.current = null;
+      setResizing(false);
+      persistXRayWidth(latestWidth);
+    };
+
+    cleanupDragRef.current = detach;
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", finish);
+    window.addEventListener("touchmove", handleTouchMove, { passive: true });
+    window.addEventListener("touchend", finish);
+    window.addEventListener("touchcancel", finish);
+  }
+
+  function handleResizeMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
+    if (event.button !== 0 || fullscreen) return;
+    event.preventDefault();
+    beginResize(event.clientX);
+  }
+
+  function handleResizeTouchStart(event: ReactTouchEvent<HTMLDivElement>) {
+    if (fullscreen) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    beginResize(touch.clientX);
+  }
+
+  function handleResetWidth() {
+    const parentWidth = drawerRef.current?.parentElement?.getBoundingClientRect().width;
+    const next = clampXRayWidth(XRAY_DEFAULT_WIDTH, parentWidth);
+    setDrawerWidth(next);
+    persistXRayWidth(next);
+  }
+
+  function handleResizeKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const parentWidth = drawerRef.current?.parentElement?.getBoundingClientRect().width;
+    let next: number | null = null;
+    if (event.key === "ArrowLeft") next = clampXRayWidth(drawerWidth + 24, parentWidth);
+    else if (event.key === "ArrowRight") next = clampXRayWidth(drawerWidth - 24, parentWidth);
+    else if (event.key === "Home") next = XRAY_MIN_WIDTH;
+    else if (event.key === "End") next = computeMaxXRayWidth(parentWidth);
+    else if (event.key === "Enter" || event.key === "0") {
+      next = clampXRayWidth(XRAY_DEFAULT_WIDTH, parentWidth);
+    }
+    if (next === null) return;
+    event.preventDefault();
+    setDrawerWidth(next);
+    persistXRayWidth(next);
+  }
+
+  const maxDrawerWidth = computeMaxXRayWidth(
+    drawerRef.current?.parentElement?.getBoundingClientRect().width,
+  );
+
   return (
     <aside
-      className={"xray-drawer" + (fullscreen ? " is-fullscreen" : "")}
+      ref={drawerRef}
+      className={
+        "xray-drawer" + (fullscreen ? " is-fullscreen" : "") + (resizing ? " is-resizing" : "")
+      }
+      style={!fullscreen ? { width: `${drawerWidth}px` } : undefined}
       aria-label="Agent 全量透视台"
     >
+      {!fullscreen ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="左右拖动调整透视台宽度"
+          aria-valuemin={XRAY_MIN_WIDTH}
+          aria-valuemax={maxDrawerWidth}
+          aria-valuenow={Math.round(drawerWidth)}
+          tabIndex={0}
+          title="左右拖动调整宽度，双击恢复默认"
+          className={"xray-resize-handle" + (resizing ? " is-dragging" : "")}
+          onMouseDown={handleResizeMouseDown}
+          onTouchStart={handleResizeTouchStart}
+          onDoubleClick={handleResetWidth}
+          onKeyDown={handleResizeKeyDown}
+        />
+      ) : null}
       <div className="xray-top">
         <header className="xray-header">
           <div className="xray-header-title">

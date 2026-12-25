@@ -37,6 +37,8 @@ import {
   fetchReleasePlanPreviewData,
   fetchSchedulePreviewData,
 } from "./ChatCoreActionForms.tsx";
+import { ChatOrchestrationLiveView } from "./ChatOrchestrationActionCard.tsx";
+import type { SubAgentInspectTarget } from "./ChatSubAgentCard.tsx";
 import { ChatUpdateActionForms, type EditableRepoEntry } from "./ChatUpdateActionForms.tsx";
 import { ChatWorkflowActionForms } from "./ChatWorkflowActionForms.tsx";
 
@@ -53,7 +55,7 @@ const TASK_STATUS_LABEL: Record<TaskPlanItemStatus, string> = {
 const INTENT_TAG_LABEL: Record<SingleActionIntent, string> = {
   create_requirement: "创建需求",
   create_workspace: "生成 Workspace",
-  schedule_requirement: "需求排期",
+  schedule_requirement: "需求关联版本",
   create_repository: "登记仓库",
   delete_requirement: "删除需求",
   delete_workspace: "删除 Workspace",
@@ -64,6 +66,7 @@ const INTENT_TAG_LABEL: Record<SingleActionIntent, string> = {
   save_repo_summary: "保存摘要",
   save_push_plan: "保存推送计划",
   open_workspace_tool: "打开本地工具",
+  dispatch_workers: "编排多子 Agent",
   archive_release: "归档版本",
   send_notification: "发送群通知",
   manage_repository_group: "管理仓库分组",
@@ -86,6 +89,7 @@ const UPDATE_INTENTS = new Set<SingleActionIntent>([
 
 const WORKFLOW_INTENTS = new Set<SingleActionIntent>([
   "open_workspace_tool",
+  "dispatch_workers",
   "archive_release",
   "send_notification",
   "manage_repository_group",
@@ -121,7 +125,12 @@ function titleAlreadyConveysIntent(title: string, intent: SingleActionIntent): b
   if (normalized.includes(label)) return true;
   if (intent === "create_workspace" && normalized.includes("workspace")) return true;
   if (intent === "create_requirement" && normalized.includes("需求")) return true;
-  if (intent === "schedule_requirement" && normalized.includes("排期")) return true;
+  if (
+    intent === "schedule_requirement" &&
+    (normalized.includes("排期") || normalized.includes("关联"))
+  ) {
+    return true;
+  }
   if (intent === "create_repository" && normalized.includes("仓库")) return true;
   return false;
 }
@@ -172,6 +181,18 @@ function formatTaskSummary(task: TaskPlanItem, allRepos: Repository[]): string {
   }
   if (task.intent === "schedule_requirement") {
     const date = String(payload.release_date || "").trim();
+    const doneKeys = Array.isArray(task.result?.completed_requirement_keys)
+      ? (task.result.completed_requirement_keys as string[]).filter(Boolean)
+      : [];
+    const remainKeys = Array.isArray(task.result?.remaining_requirement_keys)
+      ? (task.result.remaining_requirement_keys as string[]).filter(Boolean)
+      : [];
+    if (task.status === "partial_failed" && doneKeys.length > 0) {
+      const progressText = remainKeys.length
+        ? `已关联 ${doneKeys.join("、")}，待续 ${remainKeys.join("、")}`
+        : `已关联 ${doneKeys.join("、")}`;
+      return [date, progressText].filter(Boolean).join(" · ");
+    }
     const previewSummary = String(preview.summary || "").trim();
     return [date, previewSummary].filter(Boolean).join(" · ");
   }
@@ -219,6 +240,7 @@ function defaultExpandedIds(
 function retryButtonLabel(task?: TaskPlanItem): string {
   if (!task) return "重试失败步骤并继续";
   if (task.status === "partial_failed") {
+    if (task.intent === "schedule_requirement") return "继续关联剩余需求";
     if (task.intent === "create_workspace") return "重试挂载到本机并继续";
     if (task.intent === "create_repository") return "重试克隆到本机并继续";
     if (task.intent === "update_workspace") return "重试同步本机并继续";
@@ -227,7 +249,21 @@ function retryButtonLabel(task?: TaskPlanItem): string {
   return "重试失败步骤并继续";
 }
 
-export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
+export function ChatTaskPlanCard({
+  card,
+  onResumeCheckpoint,
+  hasInterruptedCheckpoint,
+  resumeBusy,
+  siblingPendingSameThread,
+  onInspectSubAgent,
+}: {
+  card: ChatActionCard;
+  onResumeCheckpoint?: (req: { threadId: string; cardId: string; mode: "auto" | "manual" }) => void;
+  hasInterruptedCheckpoint?: boolean;
+  resumeBusy?: boolean;
+  siblingPendingSameThread?: boolean;
+  onInspectSubAgent?: (target: SubAgentInspectTarget) => void;
+}) {
   const execute = useExecuteActionCard();
   const cancel = useCancelActionCard();
   const repositories = useRepositories(100);
@@ -518,6 +554,24 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
     }
   }
 
+  const checkpointThreadId =
+    typeof liveCard.preview?.checkpoint_thread_id === "string"
+      ? liveCard.preview.checkpoint_thread_id.trim()
+      : "";
+  const autoResumeOnApprove = Boolean(
+    checkpointThreadId && liveCard.preview?.auto_resume_on_approve !== false,
+  );
+  const canManualResumeCheckpoint = Boolean(
+    checkpointThreadId &&
+    hasInterruptedCheckpoint &&
+    onResumeCheckpoint &&
+    !siblingPendingSameThread &&
+    (liveCard.status === "succeeded" ||
+      liveCard.status === "partial_failed" ||
+      liveCard.status === "failed" ||
+      liveCard.status === "cancelled"),
+  );
+
   function runExecute(extra?: { confirmedTaskId?: string; retryTaskId?: string }) {
     execute.mutate(
       {
@@ -533,9 +587,28 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
         onSuccess: (updated) => {
           setLiveCard(updated);
           setTasks(readTasks(updated));
+          if (
+            updated.status === "succeeded" &&
+            autoResumeOnApprove &&
+            onResumeCheckpoint &&
+            !siblingPendingSameThread
+          ) {
+            onResumeCheckpoint({ threadId: checkpointThreadId, cardId: updated.id, mode: "auto" });
+          }
         },
       },
     );
+  }
+
+  function handleCancelPlan() {
+    cancel.mutate(card.id, {
+      onSuccess: (updated) => {
+        setLiveCard(updated);
+        if (autoResumeOnApprove && onResumeCheckpoint && !siblingPendingSameThread) {
+          onResumeCheckpoint({ threadId: checkpointThreadId, cardId: updated.id, mode: "auto" });
+        }
+      },
+    });
   }
 
   const headerStatus = (() => {
@@ -587,6 +660,19 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
         repositories: [...repoEntries, createDefaultRepoEntry(repo)],
       }));
     };
+
+    if (Boolean(taskPreview.deferred_preview) && task.intent !== "archive_release") {
+      return (
+        <div className="chat-card-form">
+          <p className="chat-card-meta">
+            {String(
+              taskPreview.summary ||
+                "待前置步骤完成后，系统将自动代入上游结果并编译实时参数与预览。",
+            )}
+          </p>
+        </div>
+      );
+    }
 
     if (UPDATE_INTENTS.has(task.intent)) {
       return (
@@ -649,6 +735,11 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
         inTaskPlan
         refStepNo={refStepNo}
         resolvedPath={typeof task.result?.path === "string" ? task.result.path : ""}
+        completedRequirementIds={
+          Array.isArray(task.result?.completed_requirement_ids)
+            ? (task.result.completed_requirement_ids as string[])
+            : undefined
+        }
       />
     );
   }
@@ -891,6 +982,19 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
                       </div>
                     ) : null}
 
+                    {task.status === "succeeded" &&
+                    task.intent === "dispatch_workers" &&
+                    typeof task.result?.batch_id === "string" &&
+                    task.result.batch_id ? (
+                      <ChatOrchestrationLiveView
+                        batchId={task.result.batch_id}
+                        workspaceId={String(
+                          task.result.workspace_id || task.payload.workspace_id || "",
+                        )}
+                        onInspectSubAgent={onInspectSubAgent}
+                      />
+                    ) : null}
+
                     {isOpen ? (
                       <div className="chat-task-item-editor">{renderTaskEditor(task)}</div>
                     ) : null}
@@ -913,7 +1017,7 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
       >
         {pausedTask ? (
           <>
-            <button type="button" disabled={busy} onClick={() => cancel.mutate(card.id)}>
+            <button type="button" disabled={busy} onClick={handleCancelPlan}>
               取消剩余任务
             </button>
             <button
@@ -933,9 +1037,25 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
           </>
         ) : liveCard.status === "partial_failed" || liveCard.status === "failed" ? (
           <>
-            <button type="button" disabled={busy} onClick={() => cancel.mutate(card.id)}>
+            <button type="button" disabled={busy} onClick={handleCancelPlan}>
               取消
             </button>
+            {canManualResumeCheckpoint ? (
+              <button
+                type="button"
+                disabled={busy || Boolean(resumeBusy)}
+                onClick={() =>
+                  onResumeCheckpoint?.({
+                    threadId: checkpointThreadId,
+                    cardId: liveCard.id,
+                    mode: "manual",
+                  })
+                }
+              >
+                <Sparkles size={13} />
+                {resumeBusy ? "重规划中…" : "交给 Agent 重规划"}
+              </button>
+            ) : null}
             <button
               type="button"
               className="primary"
@@ -948,7 +1068,7 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
           </>
         ) : liveCard.status === "pending" ? (
           <>
-            <button type="button" disabled={busy} onClick={() => cancel.mutate(card.id)}>
+            <button type="button" disabled={busy} onClick={handleCancelPlan}>
               取消
             </button>
             <button
@@ -963,10 +1083,28 @@ export function ChatTaskPlanCard({ card }: { card: ChatActionCard }) {
           </>
         ) : null}
 
-        {liveCard.status === "succeeded" && (primaryLink || hasSecondaryFooterItems) ? (
+        {liveCard.status === "succeeded" &&
+        (primaryLink || hasSecondaryFooterItems || canManualResumeCheckpoint) ? (
           <div className="chat-task-footer-bar">
-            {hasSecondaryFooterItems ? (
+            {hasSecondaryFooterItems || canManualResumeCheckpoint ? (
               <div className="chat-task-footer-links">
+                {canManualResumeCheckpoint ? (
+                  <button
+                    type="button"
+                    className="chat-task-predev-btn"
+                    disabled={busy || Boolean(resumeBusy)}
+                    onClick={() =>
+                      onResumeCheckpoint?.({
+                        threadId: checkpointThreadId,
+                        cardId: liveCard.id,
+                        mode: "manual",
+                      })
+                    }
+                  >
+                    <Sparkles size={13} />
+                    <span>{resumeBusy ? "继续推理中…" : "继续动态编排"}</span>
+                  </button>
+                ) : null}
                 {secondaryLinks.map((item) => (
                   <Link key={item.href} className="chat-card-link" to={item.href}>
                     {item.label} <ArrowRight size={13} />

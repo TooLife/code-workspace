@@ -1050,14 +1050,22 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
     assert.equal(metaBefore.context_limit, 200000);
     assert.equal(metaBefore.history_window_messages, 16);
     assert.ok(metaBefore.system_prompt.tokens > 20);
-    // 默认单机模式（团队协作关闭）：6 条规则、4 个默认内置 Skill、32 个核心对话工具（含 3 个全系统控制工具，不含 6 个团队协同工具）
+    // 默认单机模式（团队协作关闭）：6 条规则、3 个默认内置 Skill（code-search 已默认停用）、36 个核心对话工具（含 3 个全系统控制工具与 4 个 Workspace 产出/编排工具，不含 6 个团队协同工具）
     assert.equal(metaBefore.rules.count, 6);
     assert.ok(metaBefore.rules.tokens > 100);
-    assert.equal(metaBefore.skills.count, 4);
+    assert.equal(metaBefore.skills.count, 3);
     assert.ok(metaBefore.skills.index_tokens > 30);
-    assert.equal(metaBefore.tools.count, 32);
+    assert.equal(metaBefore.tools.count, 36);
     assert.equal(
       metaBefore.tools.items.some((item) => item.name === "execute_system_quick_action"),
+      true,
+    );
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "get_workspace_artifacts"),
+      true,
+    );
+    assert.equal(
+      metaBefore.tools.items.some((item) => item.name === "propose_dispatch_workers"),
       true,
     );
     assert.equal(
@@ -1093,7 +1101,7 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
     assert.ok(metaBefore.tools.tokens > 500);
     assert.equal(metaBefore.last_turn_usage, null);
 
-    // 同进程热开启团队协作模式后立即解锁 7 条规则、8 个默认 Skill、38 个对话工具
+    // 同进程热开启团队协作模式后立即解锁 7 条规则、7 个默认 Skill、42 个对话工具
     const enableTeamRes = await fetch(`${address}/local/team`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -1104,8 +1112,8 @@ test("GET /local/agent/context-meta 返回真实提示词/规则/工具 Token �
       await fetch(`${address}/local/agent/context-meta?sessionId=s-ctx`)
     ).json()) as typeof metaBefore;
     assert.equal(metaTeam.rules.count, 7);
-    assert.equal(metaTeam.skills.count, 8);
-    assert.equal(metaTeam.tools.count, 38);
+    assert.equal(metaTeam.skills.count, 7);
+    assert.equal(metaTeam.tools.count, 42);
     assert.ok(metaTeam.tools.items.some((item) => item.name === "list_team_members"));
     assert.ok(metaTeam.tools.items.some((item) => item.name === "list_agent_handoffs"));
     assert.ok(metaTeam.tools.items.some((item) => item.name === "list_deploy_watches"));
@@ -2084,6 +2092,7 @@ test("propose_task_plan 串联创建需求与生成本地 Workspace（含真实 
 test("propose_task_plan 创建需求后排期自动暂停拉取实时版本号预览，且多轮对话历史注入操作卡片结果", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-task-plan-sched-"));
   const cards = new Map<string, Record<string, unknown>>();
+  const createdReqs: Array<{ id: string; key: string; title: string }> = [];
   let scheduleCalls = 0;
   let capturedHistoryContent = "";
 
@@ -2096,9 +2105,14 @@ test("propose_task_plan 创建需求后排期自动暂停拉取实时版本号�
     if (req.method === "GET" && url === "/api/requirements/next-draft-key") {
       return json(200, { key: "D-030" });
     }
+    if (req.method === "GET" && url.startsWith("/api/requirements?")) {
+      return json(200, { items: createdReqs, total: createdReqs.length, page: 1, page_size: 100 });
+    }
     if (req.method === "POST" && url === "/api/requirements") {
       const parsed = JSON.parse(body) as { key: string; title: string };
-      return json(201, { id: "req-30", key: parsed.key, title: parsed.title });
+      const created = { id: "req-30", key: parsed.key, title: parsed.title };
+      createdReqs.push(created);
+      return json(201, created);
     }
     if (req.method === "GET" && url.startsWith("/api/requirements/req-30/schedule-preview")) {
       return json(200, {
@@ -2496,6 +2510,305 @@ test("对话回存遇到后端 422 校验失败时，SSE 与透视台 run_end �
     assert.equal(endEvent.data.errorDetail?.stage, "persist_assistant_message");
     assert.equal(endEvent.data.errorDetail?.httpStatus, 422);
     assert.equal(endEvent.data.errorDetail?.responseBody?.code, "VALIDATION_ERROR");
+  } finally {
+    await app.close();
+    await backend.close();
+    await llm.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("两步任务计划（需求关联版本 + 版本归档）：支持多需求合批、部分失败后发送 resume 从断点继续，并实时刷新归档影响预览", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-task-plan-batch-archive-"));
+  const cards = new Map<string, Record<string, unknown>>();
+  let d40Calls = 0;
+  let d41Calls = 0;
+  let d41ShouldFail = true;
+  let archiveCalls = 0;
+  let llmCalls = 0;
+  let releaseCreated = false;
+  const linkedReqKeys: string[] = [];
+  let tokenVersion = 1;
+
+  const backend = await startHttpServer((req, body, res) => {
+    const url = req.url || "";
+    const json = (status: number, data: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === "GET" && url.startsWith("/api/requirements?")) {
+      return json(200, {
+        items: [
+          { id: "req-40", key: "D-040", title: "特殊商品策略恢复" },
+          { id: "req-41", key: "D-041", title: "渠道商品固定税率改造" },
+        ],
+        total: 2,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/releases?")) {
+      return json(200, {
+        items: releaseCreated
+          ? [{ id: "rel-24", name: "2026-12-24", release_date: "2026-12-24", published_at: null }]
+          : [],
+        total: releaseCreated ? 1 : 0,
+        page: 1,
+        page_size: 100,
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/requirements/req-40/schedule-preview")) {
+      return json(200, {
+        summary: "将排到 2026-12-24，并新建版本",
+        token: `tok-v${tokenVersion}`,
+        changes: [],
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/requirements/req-41/schedule-preview")) {
+      return json(200, {
+        summary: releaseCreated ? "将排到 2026-12-24" : "将排到 2026-12-24，并新建版本",
+        token: `tok-v${tokenVersion}`,
+        changes: [],
+      });
+    }
+    if (req.method === "POST" && url === "/api/requirements/req-40/schedule") {
+      d40Calls += 1;
+      const parsed = JSON.parse(body) as { token?: string };
+      if (parsed.token !== `tok-v${tokenVersion}`) {
+        return json(409, { message: "发布计划已变化，请重新预览" });
+      }
+      releaseCreated = true;
+      tokenVersion += 1;
+      if (!linkedReqKeys.includes("D-040")) linkedReqKeys.push("D-040");
+      return json(200, { id: "rel-24", name: "2026-12-24" });
+    }
+    if (req.method === "POST" && url === "/api/requirements/req-41/schedule") {
+      d41Calls += 1;
+      const parsed = JSON.parse(body) as { token?: string };
+      if (parsed.token !== `tok-v${tokenVersion}`) {
+        return json(409, { message: "发布计划已变化，请重新预览" });
+      }
+      if (d41ShouldFail) {
+        return json(500, { message: "模拟下游短暂超时" });
+      }
+      tokenVersion += 1;
+      if (!linkedReqKeys.includes("D-041")) linkedReqKeys.push("D-041");
+      return json(200, { id: "rel-24", name: "2026-12-24" });
+    }
+    if (req.method === "GET" && url === "/api/releases/rel-24/archive-preview") {
+      return json(200, {
+        name: "2026-12-24",
+        requirement_count: linkedReqKeys.length,
+        workspace_count: 1,
+        requirements: linkedReqKeys.map((key) => ({
+          key,
+          title: key === "D-040" ? "特殊商品策略恢复" : "渠道商品固定税率改造",
+          workspace_slug: key === "D-041" ? "requirement-d-041" : "",
+        })),
+      });
+    }
+    if (req.method === "GET" && url === "/api/releases/rel-24/plan-preview?operation=publish") {
+      return json(200, {
+        summary: "确认发布并归档后，2026-12-24 将进入归档中心。",
+        token: "pub-tok",
+        changes: [],
+      });
+    }
+    if (req.method === "POST" && url === "/api/releases/rel-24/archive") {
+      archiveCalls += 1;
+      return json(200, { id: "rel-24", name: "2026-12-24", archived_at: "2026-12-25T08:00:00Z" });
+    }
+    if (req.method === "GET" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const row = cards.get(id);
+      return row ? json(200, row) : json(404, { message: "not found" });
+    }
+    if (req.method === "PATCH" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const merged = { ...(cards.get(id) || {}), ...(JSON.parse(body) as Record<string, unknown>) };
+      cards.set(id, merged);
+      return json(200, merged);
+    }
+    if (req.method === "GET" && url === "/api/chats/s-batch-archive") {
+      return json(200, {
+        id: "s-batch-archive",
+        title: "2026-12-24版本排期",
+        messages: [
+          { id: "m-1", role: "user", content_md: "加到2026-12-24的版本中，之后再把2026-12-24归档" },
+          {
+            id: "m-2",
+            role: "assistant",
+            content_md: "已编排两步任务计划。",
+            action_cards: [cards.get("card-batch-archive")],
+          },
+        ],
+      });
+    }
+    if (req.method === "POST" && url === "/api/chats/s-batch-archive/messages") {
+      return json(201, { id: `m-${Date.now()}`, ...(JSON.parse(body) as Record<string, unknown>) });
+    }
+    return json(200, { items: [], total: 0, page: 1, page_size: 100 });
+  });
+
+  const llm = await startHttpServer((_req, _body, res) => {
+    llmCalls += 1;
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "不应触发 LLM" } }] })}\n\n`);
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+
+  writeState(
+    {
+      root: home,
+      git: "git",
+      tools: {},
+      repositoryPaths: {},
+      mounts: {},
+      ai: { baseUrl: llm.origin, model: "glm-test", apiKey: "sk-test" },
+    },
+    home,
+  );
+
+  const tools = createChatAgentTools(backend.origin, () => ({
+    root: home,
+    git: "git",
+    tools: {},
+    repositoryPaths: {},
+    mounts: {},
+  }));
+  const planTool = tools.find((tool) => tool.name === "propose_task_plan")!;
+  const app = await buildClient({ apiOrigin: backend.origin, home });
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+
+  try {
+    // 1. 一次编排为 2 个业务 Task：t1 需求关联版本（批量 D-040、D-041） + t2 版本归档（$task:t1）
+    const planned = await planTool.execute({
+      tasks: [
+        {
+          id: "t1",
+          intent: "schedule_requirement",
+          params: {
+            requirement_keys_or_ids: ["D-040", "D-041"],
+            release_date: "2026-12-24",
+          },
+        },
+        {
+          id: "t2",
+          intent: "archive_release",
+          params: {
+            release: "$task:t1",
+          },
+        },
+      ],
+    });
+    assert.equal(planned.proposal?.intent, "task_plan");
+    const plannedTasks = planned.proposal?.payload.tasks as Array<{
+      id: string;
+      intent: string;
+      depends_on: string[];
+      requires_confirm: boolean;
+      payload: Record<string, unknown>;
+      preview: Record<string, unknown>;
+    }>;
+    assert.equal(plannedTasks.length, 2);
+    assert.equal(plannedTasks[0].intent, "schedule_requirement");
+    assert.equal(plannedTasks[1].intent, "archive_release");
+    assert.deepEqual(plannedTasks[1].depends_on, ["t1"]);
+    assert.equal(plannedTasks[1].requires_confirm, true);
+    assert.equal(plannedTasks[1].payload.release_ref, "$task:t1");
+    assert.equal(plannedTasks[1].preview.deferred_preview, true);
+
+    cards.set("card-batch-archive", {
+      id: "card-batch-archive",
+      session_id: "s-batch-archive",
+      message_id: "m-2",
+      intent: "task_plan",
+      title: planned.proposal!.title,
+      status: "pending",
+      payload: planned.proposal!.payload,
+      preview: planned.proposal!.preview,
+      result: {},
+      error_message: "",
+    });
+
+    // 2. 首次执行：D-040 成功建版，D-041 模拟失败 -> t1 进入 partial_failed（不回滚 D-040），t2 保持 pending
+    const run1 = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-batch-archive/execute",
+      payload: {},
+    });
+    assert.equal(run1.statusCode, 200);
+    const partial = JSON.parse(run1.body) as {
+      status: string;
+      payload: {
+        tasks: Array<{
+          status: string;
+          result: Record<string, unknown>;
+          preview: Record<string, unknown>;
+        }>;
+      };
+    };
+    assert.equal(partial.status, "partial_failed");
+    assert.equal(partial.payload.tasks[0].status, "partial_failed");
+    assert.deepEqual(partial.payload.tasks[0].result.completed_requirement_ids, ["req-40"]);
+    assert.deepEqual(partial.payload.tasks[0].result.remaining_requirement_ids, ["req-41"]);
+    assert.equal(partial.payload.tasks[1].status, "pending");
+    assert.equal(d40Calls, 1);
+    assert.equal(d41Calls, 1);
+    assert.equal(archiveCalls, 0);
+
+    // 3. 故障恢复后，用户在对话中发送 "resume" -> 跳过已成功的 D-040、仅续跑 D-041，然后自动拉取 t2 最新归档影响预览并暂停确认
+    d41ShouldFail = false;
+    const resume1 = await fetch(`${address}/local/agent/sessions/s-batch-archive/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "resume" }),
+    });
+    assert.equal(resume1.status, 200);
+    const resume1Sse = await resume1.text();
+    assert.match(resume1Sse, /归档/);
+    assert.equal(llmCalls, 0, "纯 resume 指令应直通任务续跑，不应消耗 LLM");
+    assert.equal(d40Calls, 1, "已完成的 D-040 不得重复调用");
+    assert.equal(d41Calls, 2, "仅续跑失败的 D-041");
+    assert.equal(archiveCalls, 0, "未确认归档影响预览前不得直接归档");
+
+    const afterResume1 = cards.get("card-batch-archive") as {
+      status: string;
+      payload: {
+        tasks: Array<{
+          status: string;
+          payload: Record<string, unknown>;
+          preview: Record<string, unknown>;
+        }>;
+      };
+    };
+    assert.equal(afterResume1.status, "pending");
+    assert.equal(afterResume1.payload.tasks[0].status, "succeeded");
+    assert.equal(afterResume1.payload.tasks[1].status, "waiting_confirm");
+    assert.equal(afterResume1.payload.tasks[1].payload.release_id, "rel-24");
+    assert.equal(afterResume1.payload.tasks[1].preview.requirement_count, 2);
+    assert.equal(afterResume1.payload.tasks[1].preview.deferred_preview, false);
+
+    // 4. 用户确认归档预览后再次发送 "继续" -> 确认执行 t2，完成整个两步计划
+    const resume2 = await fetch(`${address}/local/agent/sessions/s-batch-archive/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "继续" }),
+    });
+    assert.equal(resume2.status, 200);
+    await resume2.text();
+    assert.equal(llmCalls, 0);
+    assert.equal(archiveCalls, 1);
+
+    const finalCard = cards.get("card-batch-archive") as {
+      status: string;
+      result: { completed_count?: number };
+      payload: { tasks: Array<{ status: string }> };
+    };
+    assert.equal(finalCard.status, "succeeded");
+    assert.equal(finalCard.result.completed_count, 2);
+    assert.equal(finalCard.payload.tasks[1].status, "succeeded");
   } finally {
     await app.close();
     await backend.close();

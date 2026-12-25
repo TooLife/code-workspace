@@ -1,20 +1,6 @@
+import { ArrowUp, AtSign, ImagePlus, Sparkles, Square, X } from "lucide-react";
 import {
-  ArrowUp,
-  AtSign,
-  FileText,
-  GitBranch,
-  ImagePlus,
-  LayoutGrid,
-  Sparkles,
-  Square,
-  Tag,
-  User,
-  X,
-} from "lucide-react";
-import {
-  useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,22 +9,35 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { Link } from "react-router-dom";
 import {
   useAgentSkills,
   type AgentSkillSummary,
   type ChatAttachment,
   type ChatMention,
 } from "../../api/chat.ts";
+import type { ManagedCliPermissionMode } from "../../api/local.ts";
+import type { WorkerAgentId } from "../../api/workspace-artifacts.ts";
 import {
-  useMembers,
-  useReleases,
-  useRepositories,
-  useRequirements,
-  useWorkspaces,
-} from "../../api/hooks.ts";
-import { effectiveWorkspaceKind, useLocalMounts, useTeamMode } from "../../api/local.ts";
+  ComposerMentionPopover,
+  ComposerSkillPopover,
+  detectComposerTrigger,
+  filterMentionCandidates,
+  filterSkillCandidates,
+  useComposerMentionCandidates,
+  type MentionCandidate,
+} from "../../components/ComposerTriggerMenus.tsx";
+import {
+  ActiveWorkerRoutingBadge,
+  ComposerWorkerSelector,
+} from "../../components/ComposerWorkerSelector.tsx";
+import { InlineMentionTextarea } from "../../components/InlineMentionTextarea.tsx";
 import { notify } from "../../components/Ui.tsx";
+import {
+  ensureMentionsInText,
+  findAtomicBackspaceMention,
+  hasPromptTextBeyondMentions as hasTextBeyondInlineMentions,
+  reconcileMentionsWithText,
+} from "../../lib/inline-mentions.ts";
 import {
   ACCEPTED_IMAGE_INPUT,
   claimPasteEvent,
@@ -58,8 +57,6 @@ export const COMPOSER_IDLE_HEIGHT = 24;
 export const COMPOSER_MIN_HEIGHT = 36;
 export const COMPOSER_MAX_HEIGHT = 240;
 
-type MentionCandidate = ChatMention & { meta: string; searchText?: string };
-
 const TYPE_LABEL = ENTITY_TYPE_LABELS;
 
 const TARGET_HINT: Record<AgentSkillSummary["targetEntity"], string> = {
@@ -70,20 +67,15 @@ const TARGET_HINT: Record<AgentSkillSummary["targetEntity"], string> = {
   none: "",
 };
 
-function MentionIcon({ type }: { type: ChatMention["type"] }) {
-  if (type === "requirement") return <FileText size={13} />;
-  if (type === "repository") return <GitBranch size={13} />;
-  if (type === "workspace") return <LayoutGrid size={13} />;
-  if (type === "member") return <User size={13} />;
-  return <Tag size={13} />;
-}
-
 export function ChatComposer({
   value,
   mentions,
   attachments = [],
   visionWarningModel = "",
   selectedSkill,
+  workerAgents = [],
+  workerPermissionMode = "edit",
+  workerAutoDispatch = false,
   streaming,
   disabled,
   contextTrigger,
@@ -99,6 +91,7 @@ export function ChatComposer({
   onRetryAttachment,
   onPreviewAttachment,
   onSkillChange,
+  onWorkerRoutingChange,
   onQuickAction,
   onSend,
   onStop,
@@ -108,6 +101,9 @@ export function ChatComposer({
   attachments?: ComposerAttachmentItem[];
   visionWarningModel?: string;
   selectedSkill?: AgentSkillSummary | null;
+  workerAgents?: WorkerAgentId[];
+  workerPermissionMode?: ManagedCliPermissionMode;
+  workerAutoDispatch?: boolean;
   streaming: boolean;
   disabled: boolean;
   contextTrigger?: ReactNode;
@@ -123,6 +119,11 @@ export function ChatComposer({
   onRetryAttachment?: (key: string) => void;
   onPreviewAttachment?: (attachments: ChatAttachment[], index: number) => void;
   onSkillChange?: (next: AgentSkillSummary | null) => void;
+  onWorkerRoutingChange?: (next: {
+    agents: WorkerAgentId[];
+    permissionMode: ManagedCliPermissionMode;
+    autoDispatch: boolean;
+  }) => void;
   onQuickAction?: (action: {
     text: string;
     skillId?: string;
@@ -131,14 +132,7 @@ export function ChatComposer({
   onSend: () => void;
   onStop: () => void;
 }) {
-  const requirements = useRequirements(100);
-  const repositories = useRepositories(100);
-  const workspaces = useWorkspaces(100);
-  const mounts = useLocalMounts();
-  const releases = useReleases(100);
-  const teamMode = useTeamMode();
-  const teamEnabled = teamMode.enabled;
-  const members = useMembers(teamEnabled);
+  const candidates = useComposerMentionCandidates(true);
   const skillsQuery = useAgentSkills();
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -163,6 +157,7 @@ export function ChatComposer({
     mentions.length > 0 ||
     attachments.length > 0 ||
     selectedSkill ||
+    workerAgents.length > 0 ||
     streaming ||
     contextPopover ||
     mentionQuery !== null ||
@@ -180,7 +175,12 @@ export function ChatComposer({
       const target = event.target as HTMLElement | null;
       if (!target) return;
       if (composerRootRef.current?.contains(target)) return;
-      if (target.closest(".stage-stack-popover, .glass-orb-btn, .glass-embedded-orb-btn")) return;
+      if (
+        target.closest(
+          ".stage-stack-popover, .glass-orb-btn, .glass-embedded-orb-btn, .worker-selector-popover",
+        )
+      )
+        return;
       setFocused(false);
     };
     document.addEventListener("mousedown", handleOutside);
@@ -236,133 +236,18 @@ export function ChatComposer({
     };
   }, [mentionQuery, skillQuery]);
 
-  const syncTextareaHeight = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const prevScrollTop = el.scrollTop;
-    el.style.height = "0px";
-    const measured = el.scrollHeight;
-    const minHeight = isEditing ? COMPOSER_MIN_HEIGHT : COMPOSER_IDLE_HEIGHT;
-    const nextHeight = Math.min(Math.max(measured, minHeight), COMPOSER_MAX_HEIGHT);
-    const shouldScroll = measured > COMPOSER_MAX_HEIGHT;
-    el.style.height = `${nextHeight}px`;
-    el.style.overflowY = shouldScroll ? "auto" : "hidden";
-    if (shouldScroll) {
-      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      el.scrollTop = Math.min(prevScrollTop, maxScrollTop);
-    } else {
-      el.scrollTop = 0;
-    }
-    setScrollable(shouldScroll);
-  }, [isEditing]);
-
-  useLayoutEffect(() => {
-    syncTextareaHeight();
-  }, [value, syncTextareaHeight]);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    let lastWidth = el.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (el.clientWidth !== lastWidth) {
-        lastWidth = el.clientWidth;
-        syncTextareaHeight();
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [syncTextareaHeight]);
-
-  const candidates = useMemo<MentionCandidate[]>(() => {
-    const list: MentionCandidate[] = [];
-    for (const req of requirements.data?.items ?? []) {
-      if (req.cancelled_at) continue;
-      list.push({
-        type: "requirement",
-        id: req.id,
-        label: `${req.key} ${req.title}`,
-        meta: req.key,
-      });
-    }
-    for (const repo of repositories.data?.items ?? []) {
-      list.push({
-        type: "repository",
-        id: repo.id,
-        label: repo.alias,
-        meta: repo.commit_compare_branch || "production",
-      });
-    }
-    for (const ws of workspaces.data?.items ?? []) {
-      if (ws.archived_at) continue;
-      list.push({
-        type: "workspace",
-        id: ws.id,
-        label: ws.slug,
-        meta: effectiveWorkspaceKind(ws, mounts.data?.items) === "virtual" ? "虚拟" : "本地",
-      });
-    }
-    for (const rel of releases.data?.items ?? []) {
-      if (rel.archived_at) continue;
-      list.push({
-        type: "release",
-        id: rel.id,
-        label: rel.name,
-        meta: rel.release_date || "待定",
-      });
-    }
-    if (teamEnabled) {
-      for (const member of members.data?.items ?? []) {
-        const displayName = member.display_name || member.slug;
-        const aliases = member.aliases ?? [];
-        list.push({
-          type: "member",
-          id: member.slug,
-          label: displayName,
-          meta: `${member.active_requirement_count} 需求 · ${member.active_workspace_count} 工作台`,
-          searchText: [member.slug, displayName, ...aliases].join(" "),
-        });
-      }
-    }
-    return list;
-  }, [
-    requirements.data,
-    repositories.data,
-    workspaces.data,
-    mounts.data,
-    releases.data,
-    teamEnabled,
-    members.data,
-  ]);
-
   const filteredMentions = useMemo(() => {
-    if (mentionQuery === null) return [];
-    const needle = mentionQuery.trim().toLowerCase();
     const preferredType =
       selectedSkill && selectedSkill.targetEntity !== "none" ? selectedSkill.targetEntity : null;
-    const matched = candidates.filter((item) =>
-      needle
-        ? `${item.label} ${item.meta} ${item.searchText ?? ""} ${TYPE_LABEL[item.type]}`
-            .toLowerCase()
-            .includes(needle)
-        : true,
-    );
-    if (preferredType) {
-      matched.sort((a, b) => Number(b.type === preferredType) - Number(a.type === preferredType));
-    }
-    return matched.slice(0, 10);
+    return filterMentionCandidates(candidates, mentionQuery, preferredType);
   }, [candidates, mentionQuery, selectedSkill]);
 
   const skills = skillsQuery.data?.items ?? [];
   const activeSkillIds = useMemo(() => new Set(skills.map((item) => item.id)), [skills]);
-  const hasPromptTextBeyondMentions = useMemo(() => {
-    let remaining = value;
-    for (const item of mentions) {
-      if (!item.label) continue;
-      remaining = remaining.split(`@${item.label}`).join("");
-    }
-    return remaining.trim().length > 0;
-  }, [value, mentions]);
+  const hasPromptTextBeyondMentions = useMemo(
+    () => hasTextBeyondInlineMentions(value, mentions),
+    [value, mentions],
+  );
   const visibleEntityActions = useMemo(() => {
     if (!mentions.length) return [];
     const targetType = mentions[mentions.length - 1].type;
@@ -370,37 +255,26 @@ export function ChatComposer({
       (action) => !action.skillId || activeSkillIds.has(action.skillId),
     );
   }, [mentions, activeSkillIds]);
-  const filteredSkills = useMemo(() => {
-    if (skillQuery === null) return [];
-    const needle = skillQuery.trim().toLowerCase();
-    return skills
-      .filter((item) =>
-        needle
-          ? `${item.id} ${item.name} ${item.description} ${(item.triggers || []).join(" ")}`
-              .toLowerCase()
-              .includes(needle)
-          : true,
-      )
-      .slice(0, 10);
-  }, [skills, skillQuery]);
+  const filteredSkills = useMemo(
+    () => filterSkillCandidates(skills, skillQuery),
+    [skills, skillQuery],
+  );
 
   function detectTriggers(text: string, cursor: number) {
-    const before = text.slice(0, cursor);
-    const mentionMatch = /(^|\s)@([^\s@]*)$/.exec(before);
-    if (mentionMatch) {
+    const match = detectComposerTrigger(text, cursor, skills.length > 0);
+    if (match?.kind === "mention") {
       setSkillQuery(null);
       setSkillStart(-1);
-      setMentionStart(cursor - mentionMatch[2].length - 1);
-      setMentionQuery(mentionMatch[2]);
+      setMentionStart(match.start);
+      setMentionQuery(match.query);
       setActiveIndex(0);
       return;
     }
-    const skillMatch = /(^|\s)\/([a-zA-Z0-9-]*)$/.exec(before);
-    if (skillMatch && skills.length > 0) {
+    if (match?.kind === "skill") {
       setMentionQuery(null);
       setMentionStart(-1);
-      setSkillStart(cursor - skillMatch[2].length - 1);
-      setSkillQuery(skillMatch[2]);
+      setSkillStart(match.start);
+      setSkillQuery(match.query);
       setActiveIndex(0);
       return;
     }
@@ -496,10 +370,29 @@ export function ChatComposer({
         return;
       }
     }
-    if (event.key === "Backspace" && !value && selectedSkill) {
-      event.preventDefault();
-      onSkillChange?.(null);
-      return;
+    if (event.key === "Backspace") {
+      const el = event.currentTarget;
+      const atomic = findAtomicBackspaceMention(
+        value,
+        el.selectionStart ?? value.length,
+        el.selectionEnd ?? value.length,
+        mentions,
+      );
+      if (atomic) {
+        event.preventDefault();
+        onChange(atomic.nextText);
+        if (atomic.nextMentions !== mentions) onMentionsChange(atomic.nextMentions);
+        detectTriggers(atomic.nextText, atomic.nextCursor);
+        requestAnimationFrame(() => {
+          el.setSelectionRange(atomic.nextCursor, atomic.nextCursor);
+        });
+        return;
+      }
+      if (!value && selectedSkill) {
+        event.preventDefault();
+        onSkillChange?.(null);
+        return;
+      }
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -580,11 +473,16 @@ export function ChatComposer({
       const entity = extractEntityFromDrop(event);
       if (entity) {
         const exists = mentions.some((item) => item.type === entity.type && item.id === entity.id);
-        if (!exists) {
-          onMentionsChange([...mentions, entity]);
-        }
+        const nextMentions = exists ? mentions : [...mentions, entity];
+        const nextText = ensureMentionsInText(value, [entity]);
+        if (nextText !== value) onChange(nextText);
+        if (!exists) onMentionsChange(nextMentions);
         requestAnimationFrame(() => {
-          textareaRef.current?.focus();
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          const len = nextText.length;
+          el.setSelectionRange(len, len);
         });
       }
       return;
@@ -651,102 +549,21 @@ export function ChatComposer({
       onDrop={handleDrop}
     >
       {skillQuery !== null ? (
-        <div
-          ref={menuPopoverRef}
-          className="chat-mention-popover chat-skill-popover"
-          role="listbox"
-          aria-label="选择应用内 Skill"
-        >
-          <div className="chat-skill-popover-head">
-            <span className="chat-skill-popover-title">
-              <Sparkles size={12} />
-              <span>Skills</span>
-              <small>{filteredSkills.length}</small>
-            </span>
-            <span className="chat-skill-popover-actions">
-              <small>↑↓ · Enter</small>
-              <Link className="chat-skill-manage-link" to="/settings#settings-skills">
-                管理
-              </Link>
-            </span>
-          </div>
-          <div className="chat-skill-list">
-            {filteredSkills.length ? (
-              filteredSkills.map((skill, idx) => (
-                <button
-                  key={skill.id}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === activeIndex}
-                  title={skill.description}
-                  className={"chat-skill-option" + (idx === activeIndex ? " active" : "")}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    pickSkill(skill);
-                  }}
-                >
-                  <div className="chat-skill-option-main">
-                    <span className="chat-skill-option-left">
-                      <code className="chat-skill-cmd">/{skill.id}</code>
-                      <span className="chat-skill-name">{skill.name}</span>
-                    </span>
-                    <span className="chat-skill-tags">
-                      {skill.targetEntity !== "none" ? (
-                        <small className="chat-skill-badge">
-                          @{TYPE_LABEL[skill.targetEntity]}
-                        </small>
-                      ) : null}
-                      {skill.longRunning ? (
-                        <small className="chat-skill-badge is-muted">后台</small>
-                      ) : null}
-                      {skill.source === "user" ? (
-                        <small className="chat-skill-badge is-muted">自定义</small>
-                      ) : null}
-                    </span>
-                  </div>
-                  <p className="chat-skill-desc">{skill.description}</p>
-                </button>
-              ))
-            ) : (
-              <p className="chat-mention-empty">没有匹配的应用内 Skill</p>
-            )}
-          </div>
-        </div>
+        <ComposerSkillPopover
+          popoverRef={menuPopoverRef}
+          items={filteredSkills}
+          activeIndex={activeIndex}
+          onPick={pickSkill}
+        />
       ) : null}
 
       {mentionQuery !== null ? (
-        <div
-          ref={menuPopoverRef}
-          className="chat-mention-popover"
-          role="listbox"
-          aria-label="引用实体"
-        >
-          {filteredMentions.length ? (
-            filteredMentions.map((item, idx) => (
-              <button
-                key={`${item.type}-${item.id}`}
-                type="button"
-                role="option"
-                aria-selected={idx === activeIndex}
-                className={"chat-mention-option" + (idx === activeIndex ? " active" : "")}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  pickMention(item);
-                }}
-              >
-                <MentionIcon type={item.type} />
-                <span className="chat-mention-label">{item.label}</span>
-                <small className="chat-mention-tag">
-                  {item.type === "member" && item.meta
-                    ? `${TYPE_LABEL[item.type]} · ${item.meta}`
-                    : TYPE_LABEL[item.type]}
-                </small>
-              </button>
-            ))
-          ) : (
-            <p className="chat-mention-empty">没有匹配的需求、仓库、工作台、版本或成员</p>
-          )}
-        </div>
+        <ComposerMentionPopover
+          popoverRef={menuPopoverRef}
+          items={filteredMentions}
+          activeIndex={activeIndex}
+          onPick={pickMention}
+        />
       ) : null}
 
       {contextPopover ? (
@@ -798,7 +615,7 @@ export function ChatComposer({
                     return;
                   }
                   if (matchedSkill) onSkillChange?.(matchedSkill);
-                  if (action.prompt) onChange(action.prompt);
+                  if (action.prompt) onChange(ensureMentionsInText(action.prompt, mentions));
                   requestAnimationFrame(() => textareaRef.current?.focus());
                 }}
               >
@@ -827,8 +644,22 @@ export function ChatComposer({
           </div>
         ) : null}
 
-        {selectedSkill || mentions.length > 0 ? (
+        {selectedSkill || workerAgents.length > 0 ? (
           <div className="chat-composer-mentions">
+            {workerAgents.length > 0 && onWorkerRoutingChange ? (
+              <ActiveWorkerRoutingBadge
+                agents={workerAgents}
+                permissionMode={workerPermissionMode}
+                autoDispatch={workerAutoDispatch}
+                onClear={() =>
+                  onWorkerRoutingChange({
+                    agents: [],
+                    permissionMode: workerPermissionMode,
+                    autoDispatch: false,
+                  })
+                }
+              />
+            ) : null}
             {selectedSkill ? (
               <span className="chat-skill-pill">
                 <Sparkles size={12} />
@@ -848,25 +679,6 @@ export function ChatComposer({
                 + {TARGET_HINT[selectedSkill.targetEntity]}
               </button>
             ) : null}
-            {mentions.map((item) => (
-              <span className="chat-mention-pill" key={`${item.type}-${item.id}`}>
-                <MentionIcon type={item.type} />
-                <span>{item.label}</span>
-                <button
-                  type="button"
-                  aria-label={"移除引用 " + item.label}
-                  onClick={() =>
-                    onMentionsChange(
-                      mentions.filter(
-                        (entry) => !(entry.type === item.type && entry.id === item.id),
-                      ),
-                    )
-                  }
-                >
-                  <X size={11} />
-                </button>
-              </span>
-            ))}
           </div>
         ) : null}
 
@@ -884,12 +696,18 @@ export function ChatComposer({
         ) : null}
 
         <div className="chat-composer-input-row">
-          <textarea
-            ref={textareaRef}
-            aria-label="对话输入框"
+          <InlineMentionTextarea
+            textareaRef={textareaRef}
+            ariaLabel="对话输入框"
             rows={1}
             value={value}
+            mentions={mentions}
             disabled={disabled && !streaming}
+            autoResize={{
+              minHeight: isEditing ? COMPOSER_MIN_HEIGHT : COMPOSER_IDLE_HEIGHT,
+              maxHeight: COMPOSER_MAX_HEIGHT,
+              onScrollableChange: setScrollable,
+            }}
             placeholder={
               selectedSkill
                 ? `已选 /${selectedSkill.id}，${needsTargetHint ? `输入 @ ${TARGET_HINT[selectedSkill.targetEntity]} 或直接补充说明…` : "补充要求或按 Enter 直接执行…"}`
@@ -901,10 +719,11 @@ export function ChatComposer({
               setFocused(true);
               onFocusComposer?.();
             }}
-            onChange={(event) => {
-              const next = event.target.value;
+            onChange={(next, cursor) => {
               onChange(next);
-              detectTriggers(next, event.target.selectionStart ?? next.length);
+              const reconciled = reconcileMentionsWithText(next, mentions);
+              if (reconciled !== mentions) onMentionsChange(reconciled);
+              detectTriggers(next, cursor);
             }}
             onSelect={(event) => {
               if (mentionQuery !== null || skillQuery !== null) {
@@ -934,6 +753,15 @@ export function ChatComposer({
             <div className="chat-composer-bar">
               <div className="chat-composer-tools">
                 {leadingToolSlot}
+                {onWorkerRoutingChange ? (
+                  <ComposerWorkerSelector
+                    selectedAgents={workerAgents}
+                    permissionMode={workerPermissionMode}
+                    autoDispatch={workerAutoDispatch}
+                    disabled={disabled && !streaming}
+                    onChange={onWorkerRoutingChange}
+                  />
+                ) : null}
                 {skills.length > 0 ? (
                   <button
                     type="button"

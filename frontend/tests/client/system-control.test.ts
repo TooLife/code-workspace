@@ -301,17 +301,17 @@ test("全系统控制工具支持读取状态、即时关闭团队协作/释放�
     // 4. 启停 Skill 与内置工具
     const skillOff = await quickTool.execute({
       action: "toggle_skill",
-      skill_id: "code-search",
+      skill_id: "repo-summary",
       enabled: false,
     });
-    assert.ok((readState(home).disabledSkills ?? []).includes("code-search"));
+    assert.ok((readState(home).disabledSkills ?? []).includes("repo-summary"));
     assert.equal(skillOff.uiEffects?.[0]?.type, "invalidate_queries");
     await quickTool.execute({
       action: "toggle_skill",
-      skill_id: "code-search",
+      skill_id: "repo-summary",
       enabled: true,
     });
-    assert.ok(!(readState(home).disabledSkills ?? []).includes("code-search"));
+    assert.ok(!(readState(home).disabledSkills ?? []).includes("repo-summary"));
 
     const toolOff = await quickTool.execute({
       action: "toggle_agent_tool",

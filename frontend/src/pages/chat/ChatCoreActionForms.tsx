@@ -114,6 +114,7 @@ export function ActionIntentIcon({
   }
   if (
     intent === "open_workspace_tool" ||
+    intent === "dispatch_workers" ||
     intent === "archive_release" ||
     intent === "send_notification" ||
     intent === "manage_repository_group" ||
@@ -221,6 +222,8 @@ export type ChatCoreActionFormsProps = {
   refStepNo?: number;
   /** Real materialized path already rendered outside the form (avoids duplicate/stale path line). */
   resolvedPath?: string;
+  /** Already linked requirement IDs when a batch schedule_requirement task resumes from partial_failed. */
+  completedRequirementIds?: string[];
 };
 
 export function ChatCoreActionForms({
@@ -242,6 +245,7 @@ export function ChatCoreActionForms({
   inTaskPlan = false,
   refStepNo,
   resolvedPath = "",
+  completedRequirementIds,
 }: ChatCoreActionFormsProps) {
   if (intent === "create_requirement") {
     const contentText = String(payload.content_md || "");
@@ -503,16 +507,37 @@ export function ChatCoreActionForms({
     const changes: ScheduleChange[] = Array.isArray(preview.changes)
       ? (preview.changes as ScheduleChange[])
       : [];
+    const batchRequirements = Array.isArray(payload.requirements)
+      ? (payload.requirements as Array<{
+          requirement_id?: string;
+          requirement_key?: string;
+          requirement_title?: string;
+        }>)
+      : [];
+    const doneIdSet = new Set(completedRequirementIds ?? []);
     return (
       <div className="chat-card-form">
         <div className="chat-card-grid">
-          <label>
-            目标需求
-            <input
-              value={`${String(payload.requirement_key || preview.requirement_key || "")} ${String(payload.requirement_title || preview.requirement_title || "")}`.trim()}
-              disabled
-            />
-          </label>
+          {batchRequirements.length <= 1 ? (
+            <label>
+              目标需求
+              <input
+                value={`${String(payload.requirement_key || preview.requirement_key || "")} ${String(payload.requirement_title || preview.requirement_title || "")}`.trim()}
+                disabled
+              />
+            </label>
+          ) : (
+            <label>
+              关联需求（{batchRequirements.length} 条）
+              <input
+                value={batchRequirements
+                  .map((item) => String(item.requirement_key || item.requirement_id || "").trim())
+                  .filter(Boolean)
+                  .join("、")}
+                disabled
+              />
+            </label>
+          )}
           <label>
             目标发布日期
             <input
@@ -523,6 +548,21 @@ export function ChatCoreActionForms({
             />
           </label>
         </div>
+        {batchRequirements.length > 1 ? (
+          <ul className="chat-card-list">
+            {batchRequirements.map((item, idx) => {
+              const reqId = String(item.requirement_id || "");
+              const isDone = Boolean(reqId && doneIdSet.has(reqId));
+              return (
+                <li key={reqId || `${item.requirement_key || idx}`}>
+                  <code>{String(item.requirement_key || reqId)}</code>{" "}
+                  {String(item.requirement_title || "")}
+                  {isDone ? "（已关联）" : ""}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
         {previewLoading ? <p className="chat-card-meta">正在重新计算版本号预览…</p> : null}
         {previewError ? <p className="chat-card-error">{previewError}</p> : null}
         {preview.summary ? (

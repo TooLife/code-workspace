@@ -6,6 +6,7 @@ import { useWorkspaces } from "../../api/hooks.ts";
 import { useLocalMounts, useTeamMode } from "../../api/local.ts";
 import { AppShell } from "../../components/AppShell.tsx";
 import { Empty, ErrorState } from "../../components/Ui.tsx";
+import { BringToChatAction } from "../../components/BringToChatAction.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { DeployWatchPanel } from "./DeployWatchPanel.tsx";
 import { HandoffCard } from "./HandoffCard.tsx";
@@ -86,23 +87,21 @@ export function InboxPage() {
             {inboxCount > 0 ? <span className="agent-count-pill">{inboxCount} 待处理</span> : null}
           </div>
           <div className="agent-page-actions">
-            <Link
+            <BringToChatAction
               className="agent-handoff-btn"
-              to="/chat"
-              state={buildChatHandoffState({ prefillSkillId: "watch-deploy" })}
+              handoff={buildChatHandoffState({ prefillSkillId: "watch-deploy" })}
             >
               <Activity size={13} />
               <code>/watch-deploy</code>
-            </Link>
-            <Link
+            </BringToChatAction>
+            <BringToChatAction
               className="agent-handoff-btn"
-              to="/chat"
-              state={buildChatHandoffState({ prefillSkillId: "handoff" })}
+              handoff={buildChatHandoffState({ prefillSkillId: "handoff" })}
             >
               <Sparkles size={13} />
               <code>/handoff</code>
               <span>发起交付</span>
-            </Link>
+            </BringToChatAction>
           </div>
         </header>
 
@@ -180,14 +179,13 @@ export function InboxPage() {
                   : "完成开发或合入 test 后，可在对话中输入 /handoff @队友，由主 Agent 自动整理上下文交付给下游。"
               }
             />
-            <Link
+            <BringToChatAction
               className="agent-handoff-btn"
-              to="/chat"
-              state={buildChatHandoffState({ prefillSkillId: "handoff" })}
+              handoff={buildChatHandoffState({ prefillSkillId: "handoff" })}
             >
               <Sparkles size={13} />
               <span>在对话中运行 /handoff</span>
-            </Link>
+            </BringToChatAction>
           </div>
         ) : (
           <div className="collab-card-list">

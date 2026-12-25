@@ -146,11 +146,15 @@ export function agentStoragePaths(
       : platform === "win32"
         ? paths.join(env.APPDATA || paths.join(home, "AppData", "Roaming"), "Cursor", "User")
         : paths.join(env.XDG_CONFIG_HOME || paths.join(home, ".config"), "Cursor", "User");
+  const claudeRoot = env.CLAUDE_CONFIG_DIR || paths.join(home, ".claude");
+  const cursorRoot = paths.join(home, ".cursor");
   const antigravityRoot = env.ANTIGRAVITY_HOME || paths.join(home, ".gemini", "antigravity");
   const grokRoot = env.GROK_HOME || paths.join(home, ".grok");
   return {
     cursorUser,
-    claudeProjects: paths.join(env.CLAUDE_CONFIG_DIR || paths.join(home, ".claude"), "projects"),
+    cursorPlans: paths.join(cursorRoot, "plans"),
+    claudeProjects: paths.join(claudeRoot, "projects"),
+    claudePlans: paths.join(claudeRoot, "plans"),
     codexSessions: paths.join(env.CODEX_HOME || paths.join(home, ".codex"), "sessions"),
     openCodeDatabase: paths.join(
       env.XDG_DATA_HOME || paths.join(home, ".local", "share"),

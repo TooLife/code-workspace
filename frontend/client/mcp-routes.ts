@@ -128,6 +128,12 @@ function toChatAgentTool(
     category: `MCP · ${tool.serverName}`,
     kind: "mcp",
     serverName: tool.serverName,
+    actionMeta: {
+      intent: "call_mcp_tool",
+      risk: approvalMode === "auto" ? "normal" : "external",
+      defaultOutputKey: "text",
+      outputFields: ["text", "structured", "server_name", "tool_name"],
+    },
     description: `[MCP ${tool.serverName} · ${readTag}] ${tool.description}`,
     parameters: tool.inputSchema,
     ...(approvalMode !== "auto"

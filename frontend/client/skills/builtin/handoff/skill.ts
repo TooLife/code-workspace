@@ -9,7 +9,12 @@ import {
   type RequirementDto,
   type WorkspaceDto,
 } from "../../../agent-tool-helpers.ts";
-import { tryGit, type ChatActionProposal, type ChatAgentStep } from "../../../runtime/index.ts";
+import {
+  collectWorkspaceGitSummary,
+  tryGit,
+  type ChatActionProposal,
+  type ChatAgentStep,
+} from "../../../runtime/index.ts";
 import type {
   LoadedSkillDocument,
   RegisteredSkillHandler,
@@ -35,22 +40,43 @@ type RepoDtoWithPipeline = RepositoryDto & {
   };
 };
 
-async function collectMountedGitSnapshot(dir: string) {
-  if (!dir || !fs.existsSync(dir)) return { branch: "", sha: "", changedFiles: [] as string[] };
-  const [branchOut, shaOut, diffOut] = await Promise.all([
-    tryGit(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => undefined),
+async function collectMountedGitSnapshot(dir: string, alias: string, compareBranch?: string) {
+  if (!dir || !fs.existsSync(dir)) {
+    return { branch: "", sha: "", changedFiles: [] as string[], riskFiles: [] as string[] };
+  }
+  const [shaOut, summary] = await Promise.all([
     tryGit(dir, ["rev-parse", "--short=7", "HEAD"]).catch(() => undefined),
+    collectWorkspaceGitSummary(
+      [{ alias, folderPath: dir, compareBranch: compareBranch || "production" }],
+      "vs_base",
+    ).catch(() => null),
+  ]);
+  const repo = summary?.repos[0];
+  if (repo?.available) {
+    const changedFiles = repo.files.map((f) => f.path).slice(0, 25);
+    const riskFiles = repo.files
+      .filter((f) => f.riskTags.includes("ddl_or_script"))
+      .map((f) => `${alias}:${f.path}`);
+    return {
+      branch: repo.branch,
+      sha: (shaOut || "").trim(),
+      changedFiles,
+      riskFiles,
+    };
+  }
+  const [branchOut, diffOut] = await Promise.all([
+    tryGit(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => undefined),
     tryGit(dir, ["diff", "--name-only", "HEAD~3..HEAD"]).catch(() => undefined),
   ]);
-  const changedFiles = (diffOut || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 15);
   return {
     branch: (branchOut || "").trim(),
     sha: (shaOut || "").trim(),
-    changedFiles,
+    changedFiles: (diffOut || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 15),
+    riskFiles: [] as string[],
   };
 }
 
@@ -141,13 +167,15 @@ export const handoffSkillHandler: RegisteredSkillHandler = {
     }> = [];
     const wikiLinks: Array<{ title: string; url: string }> = [];
 
+    const riskHighlights: string[] = [];
     for (const mount of selectedWs?.repositories ?? []) {
       const repo = repoById.get(mount.repository_id);
       const alias = repo?.alias || mount.repository_id;
       const folder =
         mountedInfo?.repositoryFolders?.[mount.repository_id] ||
         (mountedInfo?.directory ? path.join(mountedInfo.directory, alias) : "");
-      const gitSnap = await collectMountedGitSnapshot(folder);
+      const gitSnap = await collectMountedGitSnapshot(folder, alias, repo?.commit_compare_branch);
+      riskHighlights.push(...gitSnap.riskFiles);
       repoRefs.push({
         alias,
         branch: gitSnap.branch || mount.branch || "",
@@ -197,6 +225,14 @@ export const handoffSkillHandler: RegisteredSkillHandler = {
             (r) =>
               `\`${r.alias}\`（分支 \`${r.branch || "-"}\`${r.commit_sha ? ` · ${r.commit_sha}` : ""}）`,
           )
+          .join("、")}`,
+      );
+    }
+    if (riskHighlights.length > 0) {
+      summaryParts.push(
+        `DDL/脚本变更提醒：${riskHighlights
+          .slice(0, 8)
+          .map((item) => `\`${item}\``)
           .join("、")}`,
       );
     }

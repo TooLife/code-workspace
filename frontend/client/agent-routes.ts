@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import {
   buildUserMultimodalContent,
   CHAT_HISTORY_WINDOW,
   compactConversationHistory,
   createFlightRecorder,
   createRoleSettingsResolver,
+  defaultManagedCliRunner,
+  defaultWorkerSessionManager,
   deleteLongTermMemory,
   estimateTokens,
   evaluateCompactionNeed,
@@ -16,11 +19,15 @@ import {
   isLikelyTextOnlyModel,
   LazyInterruptFileCheckpointer,
   loadLongTermMemories,
+  normalizeWorkerPermissionMode,
   recallLongTermMemories,
+  refineSessionTitleFromProposals,
   resolveAiSettingsForRole,
   resolveModelContextLimit,
+  resolveWorkerAgentId,
   runChatAgentTurn,
   saveLongTermMemory,
+  summarizeSessionTitle,
   type ChatActionProposal,
   type ChatAgentGraphState,
   type ChatAgentStep,
@@ -29,12 +36,17 @@ import {
   type ChatAttachmentMeta,
   type ChatMessageContent,
   type ChatStreamEvent,
+  type ChatSubAgentMeta,
   type CompactableMessage,
   type FlightRecorder,
   type HydratedImageAttachment,
   type LongTermMemoryKind,
+  type OrchestrationManager,
+  type PublicOrchestrationBatch,
   type ToolApprovalResolution,
   type UpdateManager,
+  type WorkerAgentId,
+  type WorkerPermissionMode,
 } from "./runtime/index.ts";
 import type { FastifyInstance } from "fastify";
 import {
@@ -46,7 +58,8 @@ import {
 } from "./agent-attachments.ts";
 import { clientBackendFetch } from "./api-client.ts";
 import { buildChatAgentSystemPromptParts, createChatAgentTools } from "./agent-tools.ts";
-import { createAgentTurnManager, type AgentTurnManager } from "./agent-turn-runner.ts";
+import { createAgentTurnManager, writeSse, type AgentTurnManager } from "./agent-turn-runner.ts";
+import { readWorkerSessionHeartbeat } from "./agent-workflow-tools.ts";
 import {
   apiJson,
   executeSingleAction,
@@ -61,6 +74,7 @@ import { resolveApiOrigin } from "./api-client.ts";
 import { buildMcpChatTools } from "./mcp-routes.ts";
 import type { PipelineWatcherManager } from "./pipeline-watcher.ts";
 import { DECLARATIVE_TOOL_CATALOG } from "./skills/declarative-runner.ts";
+import { isWorkerConflictingAnalysisSkill } from "./skills/defaults.ts";
 import { buildSkillIndexPrompt } from "./skills/registry.ts";
 import {
   getSkillDocument,
@@ -72,7 +86,14 @@ import {
   listRunnableIsolatedSkillIds,
   startSkillChatJob,
 } from "./skills/runner.ts";
-import { isTeamModeEnabled, readState, stateDirectory, writeState } from "./state.ts";
+import {
+  buildEffectiveWorkerAgentOverrides,
+  isTeamModeEnabled,
+  readState,
+  stateDirectory,
+  writeState,
+  type ClientState,
+} from "./state.ts";
 
 const DETERMINISTIC_LOCAL_SKILLS = new Set([
   "upgrade",
@@ -87,6 +108,257 @@ type MentionInput = {
   id: string;
   label: string;
 };
+
+type WorkerRoutingInput = {
+  agents: WorkerAgentId[];
+  permissionMode: WorkerPermissionMode;
+  autoDispatch: boolean;
+};
+
+type PageContextInput = {
+  path?: string;
+  workspace_id?: string;
+  requirement_id?: string;
+  release_id?: string;
+  repository_id?: string;
+};
+
+function sanitizeWorkerRouting(
+  raw?: {
+    agents?: unknown;
+    permission_mode?: unknown;
+    auto_dispatch?: unknown;
+  } | null,
+): WorkerRoutingInput {
+  if (!raw || typeof raw !== "object") {
+    return { agents: [], permissionMode: "edit", autoDispatch: false };
+  }
+  const agents: WorkerAgentId[] = [];
+  if (Array.isArray(raw.agents)) {
+    for (const entry of raw.agents) {
+      const id = resolveWorkerAgentId(entry);
+      if (id && !agents.includes(id)) agents.push(id);
+    }
+  }
+  return {
+    agents,
+    permissionMode: normalizeWorkerPermissionMode(raw.permission_mode),
+    autoDispatch: Boolean(raw.auto_dispatch),
+  };
+}
+
+function formatWorkerRoutingDirective(routing: WorkerRoutingInput, state: ClientState): string {
+  if (!routing.agents.length) return "";
+  const catalog = defaultWorkerSessionManager.detectCatalog(
+    buildEffectiveWorkerAgentOverrides(state),
+  );
+  const byId = new Map(catalog.map((item) => [item.agentId, item]));
+  const engineLines = routing.agents.map((id) => {
+    const info = byId.get(id);
+    const transportText =
+      info?.activeTransport === "acp"
+        ? "ACP 双向协议"
+        : info?.activeTransport === "stream_json"
+          ? "Stream-JSON 通道"
+          : info?.activeTransport === "desktop_handoff"
+            ? "桌面 App 透明交接"
+            : "当前本机未检测到可用安装";
+    return `- \`${id}\`（${info?.displayName || id} · 当前通道：${transportText}）`;
+  });
+  return [
+    "【Supervisor → Worker 编排执行指令（本轮已启用外部 Worker 引擎）】",
+    "当前对话作为 Supervisor（主控大脑），用户已在输入框明确指定由以下本机 Worker 引擎执行落地任务：",
+    ...engineLines,
+    `默认权限档位：\`${routing.permissionMode}\`${routing.autoDispatch ? "；用户已开启「Supervisor 拆解后免确认自动启动」（若存在 auto 权限任务将自动降级保留人工确认）" : ""}。`,
+    "执行要求：",
+    "1. **全场景派发**：凡涉及仓库源码调研、工程结构摸底、输出开发文档、技术方案设计（可用 `plan` 档位）或代码编写/修改/测试（`edit`/`auto` 档位），一律先做轻量元数据定位后调用 `propose_dispatch_workers` 派发给上方用户选中的 Worker 引擎，并在每个 worker 项明确填写 `agent_id` 与 `permission_mode`；若选择了多个引擎，可按仓库/角色拆分为并行或 DAG 接力任务。",
+    "2. **禁止抢活替代**：除纯概念闲聊或简单系统设置外，严禁主控自己输出大段源码调研/开发文档或手工代码来替代派发 Worker，也不得用内置分析 Skill 替代用户指定的外部 Worker。",
+    '3. **缺 Workspace 自动一步编排出卡**：先用只读工具（`list_workspaces` / `search_requirements` / `list_repositories`）确认目标 Workspace 是否已在当前电脑挂载；若目标仓库尚无已挂载的本地 Workspace，**禁止停在口头追问**，直接调用 `propose_task_plan` 一步编排两步卡：`t1`（`propose_create_workspace`，`kind: "local"`）→ `t2`（`propose_dispatch_workers`，`workspace: "$task:t1.id"`，延迟编译并派发给用户选中的 Worker）。仅当连目标仓库都未明确时才简明追问。',
+  ].join("\n");
+}
+
+function summarizeSubAgentArtifact(markdown: string): string {
+  const clean = markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  return clean.length > 160 ? `${clean.slice(0, 159)}…` : clean;
+}
+
+/**
+ * 将隔离执行的 Sub-Agent（内置隔离 Skill / 仓级分析）内部几十上百步收敛为单条 `kind: "sub_agent"` 聚合步骤：
+ * - 主对话仅展示紧凑的 Sub-Agent 产物卡片（标题、引擎、状态、计数与一句话摘要），不再平铺内部工具调用刷屏；
+ * - 完整思考链与工具明细留在本机 `FlightRecorder`（由 `run_id` 关联），用户点击卡片时在右侧抽屉按需查看。
+ */
+function createSubAgentStepAggregator(options: {
+  stepId: string;
+  title: string;
+  subtitle: string;
+  engine: string;
+  target?: string;
+  subAgentId: string;
+  runId?: string;
+  emitStep: (event: "step_start" | "step_update" | "step_done", step: ChatAgentStep) => void;
+}) {
+  const startedAt = Date.now();
+  const seenToolIds = new Set<string>();
+  const seenSubWorkerIds = new Set<string>();
+  let latestStage = "正在启动独立 Sub-Agent…";
+  let lastEmitAt = 0;
+
+  const buildStep = (
+    status: "running" | "completed" | "error",
+    extra?: { summary?: string; artifactPreview?: string },
+  ): ChatAgentStep => {
+    const meta: ChatSubAgentMeta = {
+      source: "skill",
+      sub_agent_id: options.subAgentId,
+      ...(options.runId ? { run_id: options.runId } : {}),
+      engine: options.engine,
+      ...(options.target ? { target: options.target } : {}),
+      stats: {
+        tool_calls: seenToolIds.size,
+        ...(seenSubWorkerIds.size > 0 ? { sub_workers: seenSubWorkerIds.size } : {}),
+      },
+      ...(extra?.artifactPreview ? { artifact_preview: extra.artifactPreview } : {}),
+    };
+    const statBrief = [
+      seenToolIds.size > 0 ? `${seenToolIds.size} 次工具调用` : "",
+      seenSubWorkerIds.size > 0 ? `${seenSubWorkerIds.size} 个子仓分析` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const summary =
+      extra?.summary ||
+      (status === "running"
+        ? statBrief
+          ? `${latestStage}（${statBrief}）`
+          : latestStage
+        : statBrief || "独立执行完成");
+    return {
+      id: options.stepId,
+      kind: "sub_agent",
+      title: options.title,
+      subtitle: options.subtitle,
+      tool_name: options.engine,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+      status,
+      summary,
+      detail: "",
+      sub_agent: meta,
+    };
+  };
+
+  options.emitStep("step_start", buildStep("running"));
+
+  const trackInternal = (step: ChatAgentStep, forceEmit = false) => {
+    if (step.kind === "tool" || step.kind === "mcp") {
+      seenToolIds.add(step.id);
+    }
+    const isSubWorkerStep =
+      step.tool_name === "analyze_repos" ||
+      step.title.includes("Sub-Agent") ||
+      step.id.includes("worker");
+    if (isSubWorkerStep) {
+      seenSubWorkerIds.add(step.id);
+    }
+    const titleText = step.title?.trim() || "";
+    const summaryText = step.summary?.trim() || "";
+    const nextStage =
+      titleText && summaryText && summaryText !== titleText
+        ? `${titleText} · ${summaryText}`
+        : titleText || summaryText;
+    if (nextStage) {
+      latestStage = nextStage.length > 140 ? `${nextStage.slice(0, 139)}…` : nextStage;
+    }
+    const isMilestone =
+      forceEmit || isSubWorkerStep || summaryText.includes("达预算") || step.status === "error";
+    const now = Date.now();
+    if (isMilestone || now - lastEmitAt >= 240) {
+      lastEmitAt = now;
+      options.emitStep("step_update", buildStep("running"));
+    }
+  };
+
+  return {
+    onStepStart: (step: ChatAgentStep) => trackInternal(step, seenToolIds.size === 0),
+    onStepUpdate: (step: ChatAgentStep) => trackInternal(step, false),
+    onStepDone: (step: ChatAgentStep) => trackInternal(step, false),
+    finish: (result: { status: "completed" | "error"; markdown?: string; error?: string }) => {
+      const artifactPreview =
+        result.status === "completed" && result.markdown
+          ? summarizeSubAgentArtifact(result.markdown)
+          : undefined;
+      const summary =
+        result.status === "error"
+          ? result.error || "Sub-Agent 执行失败"
+          : seenToolIds.size > 0
+            ? `已完成 · ${seenToolIds.size} 次工具调用${
+                seenSubWorkerIds.size > 0 ? ` · ${seenSubWorkerIds.size} 个子仓` : ""
+              }`
+            : "已完成独立执行";
+      const doneStep = buildStep(result.status, { summary, artifactPreview });
+      options.emitStep("step_done", doneStep);
+      return doneStep;
+    },
+  };
+}
+
+function formatActiveBatchesContext(batches: PublicOrchestrationBatch[]): string {
+  if (!batches.length) return "";
+  const lines: string[] = ["【当前会话关联的下游 Worker 编排血缘态】"];
+  for (const batch of batches.slice(0, 3)) {
+    lines.push(
+      `- 批次 \`${batch.batchId}\`「${batch.title}」（状态：${batch.status} · Workspace：${batch.workspaceSlug || batch.workspaceId}）`,
+    );
+    for (const w of batch.workers) {
+      const planStat = w.livePlanEntries?.length
+        ? ` · Plan ${w.livePlanEntries.filter((e) => e.status === "completed").length}/${w.livePlanEntries.length}`
+        : "";
+      const summary = w.workerSummary?.summary
+        ? ` · 摘要：${w.workerSummary.summary.replace(/\s+/g, " ").slice(0, 140)}`
+        : "";
+      lines.push(
+        `  · [${w.taskKey}] ${w.title}（引擎：${w.agentId || w.tool}${w.transport ? `/${w.transport}` : ""} · 状态：${w.status}${planStat}${summary}）`,
+      );
+    }
+    const pendingDecisions = batch.decisions.filter((d) => d.status === "pending");
+    for (const d of pendingDecisions) {
+      lines.push(
+        `  · [待拍板 Decision Gate] decision_id=\`${d.decisionId}\` · 来自「${d.workerTitle}」：${d.question}${d.options?.length ? `（可选：${d.options.join(" / ")}）` : ""}`,
+      );
+    }
+  }
+  lines.push(
+    "若用户本轮发言是在回答上述待拍板 Decision Gate（含 ACP 权限审批），请立即调用 `answer_worker_decision(decision_id, answer)` 唤醒挂起中的 Worker。",
+  );
+  return lines.join("\n");
+}
+
+function formatPageContextHint(
+  page?: PageContextInput | null,
+  mentions: MentionInput[] = [],
+): string {
+  if (!page || typeof page !== "object") return "";
+  const mentionedIds = new Set(mentions.map((m) => `${m.type}:${m.id}`));
+  const items: string[] = [];
+  if (page.workspace_id && !mentionedIds.has(`workspace:${page.workspace_id}`)) {
+    items.push(`当前浏览 Workspace ID：\`${page.workspace_id}\``);
+  }
+  if (page.requirement_id && !mentionedIds.has(`requirement:${page.requirement_id}`)) {
+    items.push(`当前浏览需求 ID：\`${page.requirement_id}\``);
+  }
+  if (page.release_id && !mentionedIds.has(`release:${page.release_id}`)) {
+    items.push(`当前浏览版本 ID：\`${page.release_id}\``);
+  }
+  if (page.repository_id && !mentionedIds.has(`repository:${page.repository_id}`)) {
+    items.push(`当前浏览仓库 ID：\`${page.repository_id}\``);
+  }
+  if (!items.length) return "";
+  return `【用户当前所在页面上下文（未显式 @ 时可作为默认操作目标参考）】\n${items.join("；")}`;
+}
 
 type ChatMessageDto = {
   id: string;
@@ -114,19 +386,6 @@ function todayDateString(): string {
   return `${y}-${m}-${d}`;
 }
 
-function deriveSessionTitle(content: string, attachments: ChatAttachmentMeta[] = []): string {
-  const clean = content.replace(/\s+/g, " ").trim();
-  if (!clean) {
-    if (attachments.length > 0) {
-      const firstName = (attachments[0]?.filename || "").replace(/\.[^.]+$/, "").trim();
-      const raw = firstName ? `图片对话 · ${firstName}` : "图片对话";
-      return raw.length > 26 ? raw.slice(0, 26) + "…" : raw;
-    }
-    return "新对话";
-  }
-  return clean.length > 26 ? clean.slice(0, 26) + "…" : clean;
-}
-
 function formatMentionsContext(mentions: MentionInput[]): string {
   if (!mentions.length) return "";
   return mentions
@@ -136,6 +395,139 @@ function formatMentionsContext(mentions: MentionInput[]): string {
         : `- [${item.type}] ${item.label} (id: ${item.id})`,
     )
     .join("\n");
+}
+
+/**
+ * 预内联用户 `@mention` 实体的轻量元数据（挂载仓库、本机目录状态、关联需求/版本），
+ * 让主 Agent 首轮无需重复调用 `search_requirements` / `list_workspaces` 即可直接定位目标，节省首轮往返与 Token。
+ */
+async function buildEnrichedMentionsContext(
+  apiOrigin: string,
+  state: ClientState,
+  mentions: MentionInput[],
+): Promise<string> {
+  if (!mentions.length) return "";
+  const capped = mentions.slice(0, 6);
+  const needsRepoAliasLookup = capped.some((m) => m.type === "workspace");
+  let repoAliasById: Map<string, string> | null = null;
+  const ensureRepoAliases = async (): Promise<Map<string, string>> => {
+    if (repoAliasById) return repoAliasById;
+    repoAliasById = new Map();
+    const res = await apiJson<{ items?: Array<{ id: string; alias: string }> }>(
+      apiOrigin,
+      "/api/repositories?page=1&page_size=200",
+    ).catch(() => ({ ok: false as const, status: 0, body: undefined }));
+    if (res.ok && Array.isArray(res.body?.items)) {
+      for (const r of res.body.items) {
+        if (r?.id && r?.alias) repoAliasById.set(r.id, r.alias);
+      }
+    }
+    return repoAliasById;
+  };
+  if (needsRepoAliasLookup) {
+    await ensureRepoAliases();
+  }
+
+  const lines = await Promise.all(
+    capped.map(async (item) => {
+      if (item.type === "member") {
+        return `- [member] ${item.label} (owner_slug: ${item.id})`;
+      }
+      const base = `- [${item.type}] ${item.label} (id: ${item.id})`;
+      try {
+        if (item.type === "workspace") {
+          const res = await apiJson<{
+            id: string;
+            slug?: string;
+            kind?: string;
+            requirement_id?: string | null;
+            repositories?: Array<{ repository_id: string; branch?: string }>;
+          }>(apiOrigin, `/api/workspaces/${encodeURIComponent(item.id)}`);
+          if (!res.ok || !res.body) return base;
+          const ws = res.body;
+          const mount = state.mounts?.[ws.id];
+          const mounted = Boolean(mount?.directory);
+          const aliasMap = await ensureRepoAliases();
+          const repoTexts = (ws.repositories ?? []).map((entry) => {
+            const alias = aliasMap.get(entry.repository_id) || entry.repository_id;
+            return entry.branch ? `${alias}@${entry.branch}` : alias;
+          });
+          const extras = [
+            ws.slug ? `slug=${ws.slug}` : "",
+            ws.kind ? `kind=${ws.kind}` : "",
+            `mounted=${mounted}`,
+            mount?.directory ? `dir=${mount.directory}` : "",
+            ws.requirement_id ? `requirement_id=${ws.requirement_id}` : "",
+            repoTexts.length ? `repos=[${repoTexts.join(", ")}]` : "",
+          ].filter(Boolean);
+          return extras.length ? `${base} · ${extras.join(" | ")}` : base;
+        }
+        if (item.type === "requirement") {
+          const res = await apiJson<{
+            id: string;
+            key?: string;
+            title?: string;
+            release_id?: string | null;
+            workspace_id?: string | null;
+            archived_at?: string | null;
+            cancelled_at?: string | null;
+          }>(apiOrigin, `/api/requirements/${encodeURIComponent(item.id)}`);
+          if (!res.ok || !res.body) return base;
+          const req = res.body;
+          const extras = [
+            req.key ? `key=${req.key}` : "",
+            req.cancelled_at
+              ? "status=cancelled"
+              : req.archived_at
+                ? "status=archived"
+                : "status=active",
+            req.release_id ? `release_id=${req.release_id}` : "",
+            req.workspace_id ? `workspace_id=${req.workspace_id}` : "",
+          ].filter(Boolean);
+          return extras.length ? `${base} · ${extras.join(" | ")}` : base;
+        }
+        if (item.type === "repository") {
+          const res = await apiJson<{
+            id: string;
+            alias?: string;
+            commit_compare_branch?: string;
+          }>(apiOrigin, `/api/repositories/${encodeURIComponent(item.id)}`);
+          if (!res.ok || !res.body) return base;
+          const repo = res.body;
+          const localPath = state.repositoryPaths?.[repo.id];
+          const extras = [
+            repo.alias ? `alias=${repo.alias}` : "",
+            repo.commit_compare_branch ? `base=${repo.commit_compare_branch}` : "",
+            localPath ? `local_path=${localPath}` : "",
+          ].filter(Boolean);
+          return extras.length ? `${base} · ${extras.join(" | ")}` : base;
+        }
+        if (item.type === "release") {
+          const res = await apiJson<{
+            id: string;
+            name?: string;
+            release_date?: string;
+            archived_at?: string | null;
+          }>(apiOrigin, `/api/releases/${encodeURIComponent(item.id)}`);
+          if (!res.ok || !res.body) return base;
+          const rel = res.body;
+          const extras = [
+            rel.name ? `name=${rel.name}` : "",
+            rel.release_date ? `date=${rel.release_date}` : "",
+            `archived=${Boolean(rel.archived_at)}`,
+          ].filter(Boolean);
+          return extras.length ? `${base} · ${extras.join(" | ")}` : base;
+        }
+      } catch {
+        // graceful fallback to plain mention line
+      }
+      return base;
+    }),
+  );
+  if (mentions.length > capped.length) {
+    lines.push(formatMentionsContext(mentions.slice(capped.length)));
+  }
+  return lines.join("\n");
 }
 
 function clampText(value: string, max: number): string {
@@ -237,6 +629,201 @@ type RecordedTurnUsage = ChatAgentTurnUsage & {
 
 const MAX_USAGE_CACHE = 200;
 
+const ACTIVE_ORCHESTRATION_STATUSES = new Set([
+  "planned",
+  "running",
+  "waiting_decision",
+  "reviewing",
+]);
+
+function isOrchestrationBatchActive(status?: string): boolean {
+  return Boolean(status && ACTIVE_ORCHESTRATION_STATUSES.has(status));
+}
+
+function buildCompletedBatchObservation(
+  homeDir: string,
+  batch: PublicOrchestrationBatch,
+): Record<string, unknown> {
+  const totalSlots = batch.workers.reduce((sum, w) => sum + Math.max(1, w.reportedPlans.length), 0);
+  // 留足 24,000 字符总窗口，保证序列化后稳居 MAX_TOOL_OUTPUT_CHARS (28,000) 内且不发生外层截断
+  const perReportBudget = Math.max(4_500, Math.floor(24_000 / Math.max(1, totalSlots)));
+
+  const workerRows = batch.workers.map((w) => {
+    const workerSession = w.workerSessionId
+      ? defaultWorkerSessionManager.getSession(homeDir, w.workerSessionId)
+      : null;
+    const latestCliRun =
+      !workerSession && w.cliRunIds.length > 0
+        ? defaultManagedCliRunner.getRun(homeDir, w.cliRunIds[w.cliRunIds.length - 1]!)
+        : null;
+    const acceptance = workerSession?.acceptance ?? latestCliRun?.acceptance;
+    const codeChangesDetected = acceptance
+      ? Boolean(acceptance.hasChanges)
+      : w.permissionMode === "plan"
+        ? false
+        : undefined;
+
+    const plans = w.reportedPlans.map((p) => {
+      let fullMarkdown = "";
+      try {
+        if (p.absPath && fs.existsSync(p.absPath)) {
+          fullMarkdown = fs.readFileSync(p.absPath, "utf8");
+        }
+      } catch {
+        fullMarkdown = "";
+      }
+      const truncated = fullMarkdown.length > perReportBudget;
+      const markdown = truncated ? fullMarkdown.slice(0, perReportBudget) : fullMarkdown;
+      return {
+        id: p.id,
+        title: p.title,
+        rel_path: p.relPath,
+        ...(p.targetFiles?.length ? { target_files: p.targetFiles } : {}),
+        ...(fullMarkdown ? { total_chars: fullMarkdown.length, truncated, markdown } : {}),
+      };
+    });
+
+    const hasSubstantialPlanMarkdown = plans.some((p) => (p.markdown?.length ?? 0) >= 300);
+    const fullTextFallback = (
+      workerSession?.finalSummary ||
+      w.workerSummary?.summary ||
+      latestCliRun?.finalSummary ||
+      ""
+    ).trim();
+
+    let summaryBlock: Record<string, unknown> | undefined;
+    if (hasSubstantialPlanMarkdown) {
+      const lead = (w.workerSummary?.summary || fullTextFallback).slice(0, 320);
+      summaryBlock = {
+        ...(w.workerSummary ? { ...w.workerSummary } : {}),
+        summary:
+          lead + (fullTextFallback.length > 320 ? "…（完整正文见 reported_plans[].markdown）" : ""),
+        full_report_in_plans: true,
+      };
+    } else if (fullTextFallback) {
+      const truncated = fullTextFallback.length > perReportBudget;
+      summaryBlock = {
+        ...(w.workerSummary ? { ...w.workerSummary } : {}),
+        summary: truncated ? fullTextFallback.slice(0, perReportBudget) : fullTextFallback,
+        total_chars: fullTextFallback.length,
+        truncated,
+      };
+    }
+
+    return {
+      task_key: w.taskKey,
+      role: w.role,
+      title: w.title,
+      ...(w.repositoryAlias ? { repository_alias: w.repositoryAlias } : {}),
+      agent: w.agentId || w.tool,
+      permission_mode: w.permissionMode,
+      status: w.status,
+      ...(codeChangesDetected !== undefined ? { code_changes_detected: codeChangesDetected } : {}),
+      ...(acceptance
+        ? {
+            acceptance_totals: {
+              changed_repos: acceptance.totals.changedRepos,
+              changed_files: acceptance.totals.changedFiles,
+              insertions: acceptance.totals.insertions,
+              deletions: acceptance.totals.deletions,
+              new_commits: acceptance.totals.newCommits,
+            },
+          }
+        : {}),
+      ...(w.error ? { error: w.error } : {}),
+      ...(summaryBlock ? { worker_summary: summaryBlock } : {}),
+      reported_plans: plans,
+      ...(w.reviewHistory.length
+        ? {
+            review_history: w.reviewHistory.slice(-2).map((r) => ({
+              attempt: r.attempt,
+              verdict: r.verdict,
+              feedback: r.feedback,
+            })),
+          }
+        : {}),
+    };
+  });
+
+  const allReadOnlyPlan =
+    batch.workers.length > 0 && batch.workers.every((w) => w.permissionMode === "plan");
+  const anyCodeChanges = workerRows.some((w) => w.code_changes_detected === true);
+  const anyTruncated = workerRows.some(
+    (w) =>
+      w.reported_plans.some((p) => Boolean(p.truncated)) ||
+      Boolean((w.worker_summary as { truncated?: boolean } | undefined)?.truncated),
+  );
+
+  const noteParts = [
+    "所有子 Agent 编排任务已到达终态，以上为各子 Agent 的真实交卷摘要与完整 Plan/报告正文。请立即汇总核心设计结论并继续推进用户最初交代的后续步骤；若后续包含删除/归档/外发/改码等高危动作，必须生成确认卡片由用户确认，严禁跳过确认。",
+  ];
+  if (allReadOnlyPlan && !anyCodeChanges) {
+    noteParts.push(
+      "本批次全部子 Agent 均为只读 plan 模式且未产生代码改动，无需额外调用 get_workspace_git_status 验脏。",
+    );
+  }
+  if (anyTruncated) {
+    noteParts.push(
+      "若某份报告标记 truncated=true 且你需要后半段细节，可直接调用 inspect_worker_batch(batch_id, worker_task_key, offset) 读取剩余正文切片，禁止重复派发相同子 Agent 调研。",
+    );
+  }
+
+  return {
+    intent: "dispatch_workers",
+    batch_id: batch.batchId,
+    title: batch.title,
+    goal: batch.goal,
+    status: batch.status,
+    workspace_id: batch.workspaceId,
+    ...(batch.workspaceSlug ? { workspace_slug: batch.workspaceSlug } : {}),
+    all_workers_read_only_plan: allReadOnlyPlan,
+    any_code_changes: anyCodeChanges,
+    ...(batch.summaryMd ? { summary_md: batch.summaryMd.slice(0, 4000) } : {}),
+    ...(batch.finishedAt ? { finished_at: batch.finishedAt } : {}),
+    workers: workerRows,
+    decisions: batch.decisions.map((d) => ({
+      decision_id: d.decisionId,
+      worker_role: d.workerRole,
+      question: d.question,
+      status: d.status,
+      ...(d.answer ? { answer: d.answer } : {}),
+    })),
+    note: noteParts.join(" "),
+  };
+}
+
+function formatRunningBatchSnapshot(homeDir: string, batches: PublicOrchestrationBatch[]): string {
+  const lines: string[] = [];
+  for (const batch of batches) {
+    lines.push(
+      `后台子 Agent 编排批次「**${batch.title}**」（\`${batch.batchId}\`）仍在执行中（状态：\`${batch.status}\`）：`,
+    );
+    for (const w of batch.workers) {
+      const hb = readWorkerSessionHeartbeat(homeDir, w.workerSessionId, w.startedAt);
+      const elapsedText =
+        hb?.elapsed_seconds !== null && hb?.elapsed_seconds !== undefined
+          ? `，已运行 ${hb.elapsed_seconds}s`
+          : "";
+      const planText = w.reportedPlans.length ? `，已产出 ${w.reportedPlans.length} 份 Plan` : "";
+      const previewText = hb?.last_preview ? ` · 最新进展：${hb.last_preview}` : "";
+      lines.push(
+        `- **${w.role}**（${w.title} · \`${w.agentId || w.tool}\`）：\`${w.status}\`${elapsedText}${planText}${previewText}`,
+      );
+    }
+    const pendingDecisions = batch.decisions.filter((d) => d.status === "pending");
+    for (const d of pendingDecisions) {
+      lines.push(
+        `- **待拍板问题**（${d.workerRole}）：${d.question}${d.options?.length ? `（可选：${d.options.join(" / ")}）` : ""} — 可直接在上方编排卡片点击选项或回复答案。`,
+      );
+    }
+  }
+  lines.push(
+    "",
+    "所有子 Agent 完成后系统将**自动唤醒**主 Agent 汇总方案并推进后续步骤，无需反复发送「继续」。",
+  );
+  return lines.join("\n");
+}
+
 export function registerAgentRoutes(
   app: FastifyInstance,
   home = stateDirectory(),
@@ -244,12 +831,165 @@ export function registerAgentRoutes(
   turnManager: AgentTurnManager = createAgentTurnManager(),
   updateManager?: UpdateManager,
   pipelineWatcher?: PipelineWatcherManager,
+  orchestrationManager?: OrchestrationManager,
 ) {
   const load = () => readState(home);
   const sessionUsage = new Map<string, RecordedTurnUsage>();
   const sessionActiveSkills = new Map<string, Set<string>>();
   const executingCards = new Set<string>();
   const resumingThreads = new Set<string>();
+  const wakeupTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const buildAutoExecuteAction = (recorder: FlightRecorder) => {
+    return async (proposal: ChatActionProposal) => {
+      if (!isSingleActionIntent(proposal.intent)) {
+        return {
+          status: "failed" as const,
+          error_message: `不支持自主执行的动作意图：${proposal.intent}`,
+        };
+      }
+      return executeSingleAction(
+        {
+          app,
+          apiOrigin,
+          home,
+          load,
+          recorder,
+          ...(updateManager ? { updateManager } : {}),
+          ...(pipelineWatcher ? { pipelineWatcher } : {}),
+        },
+        {
+          intent: proposal.intent,
+          title: proposal.title,
+          payload: proposal.payload || {},
+          preview: proposal.preview || {},
+        },
+      );
+    };
+  };
+
+  const syncAutonomousReceiptCards = async (
+    proposals: ChatActionProposal[],
+    savedCards: ActionCardDto[] | undefined,
+    overrideState?: ClientState,
+  ) => {
+    if (!savedCards?.length) return;
+    for (let idx = 0; idx < proposals.length && idx < savedCards.length; idx += 1) {
+      const proposal = proposals[idx];
+      const card = savedCards[idx];
+      if (!proposal?.initialStatus || !card?.id) continue;
+      const patched = await apiJson<ActionCardDto>(
+        apiOrigin,
+        `/api/chats/actions/${encodeURIComponent(card.id)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            status: proposal.initialStatus,
+            result: proposal.initialResult || {},
+            error_message: proposal.initialErrorMessage || "",
+          }),
+        },
+        overrideState,
+      ).catch(() => ({
+        ok: false as const,
+        status: 0,
+        body: undefined as ActionCardDto | undefined,
+      }));
+      if (patched.ok && patched.body) {
+        savedCards[idx] = patched.body;
+      } else {
+        savedCards[idx] = {
+          ...card,
+          status: proposal.initialStatus,
+          result: proposal.initialResult || {},
+          error_message: proposal.initialErrorMessage || "",
+        };
+      }
+    }
+  };
+
+  const findWaitingThreadsForSession = (
+    targetSessionId: string,
+    batchId?: string,
+  ): Array<{ threadId: string; waitingBatchIds: string[] }> => {
+    const cp = new FileCheckpointer<ChatAgentGraphState>(home);
+    const matched: Array<{ threadId: string; waitingBatchIds: string[] }> = [];
+    for (const summary of cp.listThreads()) {
+      if (summary.status !== "interrupted") continue;
+      const latest = cp.latest(summary.threadId);
+      if (!latest || latest.status !== "interrupted") continue;
+      if (latest.state.sessionId !== targetSessionId) continue;
+      const waitingBatchIds = (latest.state.pendingApprovals ?? [])
+        .map((p) => p.waitingBatchId)
+        .filter((id): id is string => Boolean(id));
+      if (!waitingBatchIds.length) continue;
+      if (batchId && !waitingBatchIds.includes(batchId)) continue;
+      matched.push({ threadId: summary.threadId, waitingBatchIds });
+    }
+    return matched;
+  };
+
+  let routesClosed = false;
+  const scheduleWakeupForCompletedBatch = (batch: PublicOrchestrationBatch, attempt = 0) => {
+    if (routesClosed || !batch.parentSessionId) return;
+    const parentSessionId = batch.parentSessionId;
+    const runWakeup = async () => {
+      if (routesClosed) return;
+      const waiting = findWaitingThreadsForSession(parentSessionId, batch.batchId);
+      if (waiting.length === 0) {
+        if (turnManager.get(parentSessionId) && attempt < 20) {
+          scheduleRetry();
+        }
+        return;
+      }
+      for (const item of waiting) {
+        if (routesClosed) return;
+        if (resumingThreads.has(item.threadId)) continue;
+        try {
+          const res = await app.inject({
+            method: "POST",
+            url: `/local/agent/sessions/${encodeURIComponent(parentSessionId)}/resume`,
+            payload: { threadId: item.threadId },
+          });
+          if (res.statusCode === 409 && attempt < 20) {
+            scheduleRetry();
+            return;
+          }
+        } catch {
+          // ignore wakeup error when server is shutting down
+        }
+      }
+    };
+    const scheduleRetry = () => {
+      if (routesClosed) return;
+      const timer = setTimeout(() => {
+        wakeupTimers.delete(timer);
+        scheduleWakeupForCompletedBatch(batch, attempt + 1);
+      }, 200);
+      wakeupTimers.add(timer);
+    };
+    const timer = setTimeout(
+      () => {
+        wakeupTimers.delete(timer);
+        void runWakeup();
+      },
+      attempt === 0 ? 30 : 200,
+    );
+    wakeupTimers.add(timer);
+  };
+
+  const unsubscribeOrchestrationGlobal = orchestrationManager?.subscribeGlobal((event) => {
+    if (event.type === "done" && event.batch.parentSessionId) {
+      scheduleWakeupForCompletedBatch(event.batch);
+    }
+  });
+
+  app.addHook("onClose", async () => {
+    routesClosed = true;
+    unsubscribeOrchestrationGlobal?.();
+    for (const timer of wakeupTimers) clearTimeout(timer);
+    wakeupTimers.clear();
+  });
 
   const bindInterruptedApprovalCards = (
     checkpointer: {
@@ -380,11 +1120,16 @@ export function registerAgentRoutes(
     settings: { baseUrl: string; model: string; apiKey: string };
     signal?: AbortSignal;
     recorder?: FlightRecorder;
+    excludeSkillIds?: ReadonlySet<string>;
     emitStep: (event: "step_start" | "step_update" | "step_done", step: ChatAgentStep) => void;
     emitProposal: (proposal: ChatActionProposal) => void;
     collectedProposals: ChatActionProposal[];
   }): ChatAgentTool[] => {
-    const runnableSkillIds = listRunnableIsolatedSkillIds(home);
+    const runnableSkillIds = listRunnableIsolatedSkillIds(home).filter((id) => {
+      if (options.excludeSkillIds?.has(id)) return false;
+      const doc = getSkillDocument(id, home);
+      return !doc?.manifest.explicitOnly;
+    });
     const runnableSet = new Set(runnableSkillIds);
     const capabilityParts: string[] = [];
     if (runnableSet.has("think")) capabilityParts.push("动手前跨仓方案论证与定范围（think）");
@@ -487,6 +1232,35 @@ export function registerAgentRoutes(
         },
         execute: async (args) => {
           const skillId = String(args.skill_id || "").trim();
+          const skillDoc = getSkillDocument(skillId, home);
+          if (skillDoc?.manifest.explicitOnly) {
+            throw new Error(
+              `Skill「/${skillId}」仅允许用户显式通过 /${skillId} 触发，禁止隐式调用。`,
+            );
+          }
+          if (options.excludeSkillIds?.has(skillId)) {
+            throw new Error(
+              `当前已启用外部 Worker 执行引擎，请直接派发给用户选中的 Worker，不要改用 /${skillId} 替代。`,
+            );
+          }
+          const subStepId = `sub-agent-${skillId}-${randomUUID().slice(0, 6)}`;
+          const targetHint =
+            (typeof args.repository === "string" && args.repository.trim()) ||
+            (typeof args.workspace === "string" && args.workspace.trim()) ||
+            (typeof args.release === "string" && args.release.trim()) ||
+            (Array.isArray(args.repositories) && args.repositories.length
+              ? args.repositories.map(String).join("、")
+              : undefined);
+          const aggregator = createSubAgentStepAggregator({
+            stepId: subStepId,
+            title: `Sub-Agent · ${skillDoc?.manifest.name || `/${skillId}`}`,
+            subtitle: `/${skillId}`,
+            engine: skillId,
+            target: targetHint,
+            subAgentId: subStepId,
+            runId: options.recorder?.runId,
+            emitStep: options.emitStep,
+          });
           const { promise } = startSkillChatJob({
             skillId,
             sessionId: options.sessionId,
@@ -505,18 +1279,28 @@ export function registerAgentRoutes(
               parentAgentId: "main",
             },
             signal: options.signal,
-            onStepStart: (step) => options.emitStep("step_start", step),
-            onStepUpdate: (step) => options.emitStep("step_update", step),
-            onStepDone: (step) => options.emitStep("step_done", step),
+            onStepStart: aggregator.onStepStart,
+            onStepUpdate: aggregator.onStepUpdate,
+            onStepDone: aggregator.onStepDone,
             onProposal: (proposal) => {
               options.collectedProposals.push(proposal);
               options.emitProposal(proposal);
             },
           });
           rememberSkill(options.sessionId, skillId);
-          const outcome = await promise;
+          let outcome;
+          try {
+            outcome = await promise;
+            aggregator.finish({ status: "completed", markdown: outcome.markdown });
+          } catch (skillErr) {
+            aggregator.finish({
+              status: "error",
+              error: skillErr instanceof Error ? skillErr.message : "Sub-Agent 执行失败",
+            });
+            throw skillErr;
+          }
           return {
-            summary: `已完成 Skill /${skillId}`,
+            summary: `已完成 Sub-Agent /${skillId}`,
             data: {
               skill_id: skillId,
               markdown: outcome.markdown,
@@ -642,6 +1426,7 @@ export function registerAgentRoutes(
         home,
         ...(updateManager ? { updateManager } : {}),
         ...(pipelineWatcher ? { pipelineWatcher } : {}),
+        ...(orchestrationManager ? { orchestrationManager } : {}),
       }),
       ...buildSkillMetaTools({
         sessionId: sessionId || "meta",
@@ -877,6 +1662,7 @@ export function registerAgentRoutes(
       home,
       ...(updateManager ? { updateManager } : {}),
       ...(pipelineWatcher ? { pipelineWatcher } : {}),
+      ...(orchestrationManager ? { orchestrationManager } : {}),
     }),
     ...buildSkillMetaTools({
       sessionId: "catalog",
@@ -1176,13 +1962,28 @@ export function registerAgentRoutes(
       mentions?: MentionInput[];
       attachment_ids?: string[];
       skill?: { id?: string } | null;
+      auto_title?: boolean;
+      worker_routing?: {
+        agents?: string[];
+        permission_mode?: string;
+        auto_dispatch?: boolean;
+      } | null;
+      page_context?: PageContextInput | null;
     };
     const content = String(body.content || "").trim();
     const mentions = sanitizeMentions(Array.isArray(body.mentions) ? body.mentions : []);
     const attachmentIds = sanitizeAttachmentIds(body.attachment_ids);
+    const workerRouting = sanitizeWorkerRouting(body.worker_routing);
+    const pageContext =
+      body.page_context && typeof body.page_context === "object" ? body.page_context : null;
     const isManualCompactCommand = /^\/compact(?:\s|$)/i.test(content);
+    const isTaskResumeCommand =
+      !isManualCompactCommand &&
+      attachmentIds.length === 0 &&
+      mentions.length === 0 &&
+      /^(?:\/resume|resume|继续|继续执行|恢复执行|继续任务)[！!。.\s]*$/i.test(content);
     const requestedSkillId = (() => {
-      if (isManualCompactCommand) return "";
+      if (isManualCompactCommand || isTaskResumeCommand) return "";
       const explicit = typeof body.skill?.id === "string" ? body.skill.id.trim() : "";
       if (explicit) return explicit;
       const slash = content.match(/^\/([a-z0-9-]+)(?:\s|$)/);
@@ -1203,6 +2004,7 @@ export function registerAgentRoutes(
     const isDeterministicLocalSkill = DETERMINISTIC_LOCAL_SKILLS.has(requestedSkillId);
     if (
       !isDeterministicLocalSkill &&
+      !isTaskResumeCommand &&
       (!chatRoute.settings.baseUrl || !chatRoute.settings.model || !chatRoute.settings.apiKey)
     ) {
       return reply.code(400).send({
@@ -1230,11 +2032,13 @@ export function registerAgentRoutes(
     );
     const activeTurnModel = isManualCompactCommand
       ? compactRoute.settings.model
-      : isDeterministicLocalSkill
-        ? "deterministic-local-skill"
-        : isExplicitIsolated
-          ? resolveRole(explicitSkillDoc?.manifest.modelRole || "coordinator").settings.model
-          : chatRoute.settings.model;
+      : isTaskResumeCommand
+        ? "deterministic-task-resume"
+        : isDeterministicLocalSkill
+          ? "deterministic-local-skill"
+          : isExplicitIsolated
+            ? resolveRole(explicitSkillDoc?.manifest.modelRole || "coordinator").settings.model
+            : chatRoute.settings.model;
 
     try {
       const sessionRes = await apiJson<ChatSessionDto & { message?: string }>(
@@ -1311,18 +2115,29 @@ export function registerAgentRoutes(
     const controller = activeTurn.controller;
     reply.hijack();
     activeTurn.attach(reply.raw, { includeSnapshot: false });
+    const postFinishWakeupBatches: PublicOrchestrationBatch[] = [];
 
     const runDetachedTurn = async () => {
       let updatedTitle = "";
-      if (session.title === "新对话" && (session.messages ?? []).length === 0) {
-        const candidateTitle = deriveSessionTitle(effectiveContent, userAttachments);
-        const titleRes = await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ title: candidateTitle }),
-        }).catch(() => ({ ok: false as const }));
-        if (titleRes.ok) {
-          updatedTitle = candidateTitle;
-          activeTurn.emit("title_updated", { title: updatedTitle });
+      const isFirstTurn = (session.messages ?? []).length === 0;
+      const allowAutoTitle =
+        isFirstTurn && (session.title === "新对话" || body.auto_title === true);
+      if (allowAutoTitle) {
+        const candidateTitle = summarizeSessionTitle({
+          content: effectiveContent,
+          mentions,
+          skillId: requestedSkillId,
+          attachments: userAttachments,
+        });
+        if (candidateTitle && candidateTitle !== session.title) {
+          const titleRes = await apiJson(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ title: candidateTitle }),
+          }).catch(() => ({ ok: false as const }));
+          if (titleRes.ok) {
+            updatedTitle = candidateTitle;
+            activeTurn.emit("title_updated", { title: updatedTitle });
+          }
         }
       }
 
@@ -1590,6 +2405,342 @@ export function registerAgentRoutes(
         return;
       }
 
+      if (isTaskResumeCommand) {
+        if (orchestrationManager) {
+          const sessionBatches = orchestrationManager.listBatches({ parentSessionId: sessionId });
+          const activeSessionBatches = sessionBatches.filter((b) =>
+            isOrchestrationBatchActive(b.status),
+          );
+          if (activeSessionBatches.length > 0) {
+            const snapshotMd = formatRunningBatchSnapshot(home, activeSessionBatches);
+            const waitStep: ChatAgentStep = {
+              id: "step-batch-status-snapshot",
+              kind: "tool",
+              title: "读取后台子 Agent 编排实时进度",
+              subtitle: "Orchestration",
+              tool_name: "inspect_worker_batch",
+              duration_ms: 1,
+              status: "completed",
+              summary: `${activeSessionBatches.length} 个子 Agent 批次仍在运行中，完工后自动唤醒`,
+              detail: snapshotMd.slice(0, 3000),
+            };
+            emit({ type: "step_start", step: { ...waitStep, status: "running" } });
+            emit({ type: "step_done", step: waitStep });
+            emit({ type: "text_delta", delta: snapshotMd });
+            const savedAssistant = await apiJson<
+              ChatMessageDto & { action_cards?: ActionCardDto[] }
+            >(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
+              method: "POST",
+              body: JSON.stringify({
+                role: "assistant",
+                content_md: snapshotMd,
+                steps: sanitizeSteps([waitStep]),
+                status: "completed",
+                action_cards: [],
+              }),
+            });
+            if (savedAssistant.ok) {
+              if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+              activeTurn.emit("persisted", {
+                message: savedAssistant.body,
+                title: updatedTitle || session.title,
+              });
+            }
+            recorder.finish("succeeded");
+            activeTurn.emit("done", {
+              content: snapshotMd,
+              steps: [waitStep],
+              proposals: [],
+              usage: { rounds: 0 },
+            });
+            return;
+          }
+
+          const waitingThreads = findWaitingThreadsForSession(sessionId);
+          for (const wt of waitingThreads) {
+            for (const bId of wt.waitingBatchIds) {
+              const b = orchestrationManager.getBatch(bId);
+              if (b && !isOrchestrationBatchActive(b.status)) {
+                postFinishWakeupBatches.push(b);
+              }
+            }
+          }
+          if (postFinishWakeupBatches.length > 0) {
+            const wakeMd =
+              "检测到后台子 Agent 编排批次已完工，正在唤醒主 Agent 汇总产出并继续后续步骤…";
+            emit({ type: "text_delta", delta: wakeMd });
+            const savedAssistant = await apiJson<
+              ChatMessageDto & { action_cards?: ActionCardDto[] }
+            >(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
+              method: "POST",
+              body: JSON.stringify({
+                role: "assistant",
+                content_md: wakeMd,
+                steps: [],
+                status: "completed",
+                action_cards: [],
+              }),
+            });
+            if (savedAssistant.ok) {
+              if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+              activeTurn.emit("persisted", {
+                message: savedAssistant.body,
+                title: updatedTitle || session.title,
+              });
+            }
+            recorder.finish("succeeded");
+            activeTurn.emit("done", {
+              content: wakeMd,
+              steps: [],
+              proposals: [],
+              usage: { rounds: 0 },
+            });
+            return;
+          }
+        }
+
+        const resumableCard = (() => {
+          const msgs = Array.isArray(session.messages) ? session.messages : [];
+          for (let mIdx = msgs.length - 1; mIdx >= 0; mIdx -= 1) {
+            const cardsInMsg = Array.isArray(msgs[mIdx]?.action_cards)
+              ? (msgs[mIdx].action_cards as ActionCardDto[])
+              : [];
+            for (let cIdx = cardsInMsg.length - 1; cIdx >= 0; cIdx -= 1) {
+              const candidate = cardsInMsg[cIdx];
+              if (
+                candidate &&
+                (candidate.status === "partial_failed" ||
+                  candidate.status === "failed" ||
+                  candidate.status === "pending")
+              ) {
+                return candidate;
+              }
+            }
+          }
+          return null;
+        })();
+
+        if (resumableCard) {
+          const resumeStep: ChatAgentStep = {
+            id: "step-task-resume",
+            kind: "tool",
+            title: `从断点继续执行：${resumableCard.title}`,
+            subtitle: "Task Resume",
+            tool_name: "resume_action_card",
+            duration_ms: 0,
+            status: "running",
+            summary: "",
+            detail: "",
+          };
+          const started = Date.now();
+          emit({ type: "step_start", step: resumeStep });
+          try {
+            let executePayload: Record<string, unknown> = {};
+            let blockedReason = "";
+
+            if (
+              resumableCard.intent === "task_plan" &&
+              Array.isArray(resumableCard.payload?.tasks)
+            ) {
+              const planTasks = resumableCard.payload.tasks as Array<{
+                id: string;
+                intent: string;
+                title: string;
+                status: string;
+                payload?: Record<string, unknown>;
+                preview?: Record<string, unknown>;
+              }>;
+              const pausedTask = planTasks.find((t) => t.status === "waiting_confirm");
+              const failedTask = planTasks.find(
+                (t) => t.status === "partial_failed" || t.status === "failed",
+              );
+              if (pausedTask) {
+                const needsExplicitCheckbox =
+                  (pausedTask.intent === "delete_workspace" &&
+                    Boolean(pausedTask.preview?.requires_confirmation) &&
+                    Array.isArray(pausedTask.preview?.warnings) &&
+                    (pausedTask.preview.warnings as unknown[]).length > 0 &&
+                    !Boolean(pausedTask.payload?.discard_changes)) ||
+                  (pausedTask.intent === "send_notification" &&
+                    ((Boolean(pausedTask.preview?.stale) &&
+                      !Boolean(pausedTask.payload?.confirm_stale)) ||
+                      (Boolean(pausedTask.preview?.already_sent) &&
+                        !Boolean(pausedTask.payload?.confirm_repeat))));
+                if (needsExplicitCheckbox) {
+                  blockedReason = `步骤「${pausedTask.title}」存在风险勾选确认项，请在上方卡片勾选确认后再点击「确认并继续执行」。`;
+                } else {
+                  executePayload = { confirmedTaskId: pausedTask.id };
+                }
+              } else if (failedTask) {
+                executePayload = { retryTaskId: failedTask.id };
+              }
+            } else if (resumableCard.status === "partial_failed") {
+              if (resumableCard.intent === "create_workspace") {
+                executePayload = { retryMaterialize: true };
+              } else if (resumableCard.intent === "create_repository") {
+                executePayload = { retryClone: true };
+              } else if (resumableCard.intent === "delete_workspace") {
+                executePayload = { retryDeleteDefinition: true };
+              } else if (resumableCard.intent === "update_workspace") {
+                executePayload = { retryApply: true };
+              }
+            }
+
+            let replyMd = "";
+            if (blockedReason) {
+              replyMd = blockedReason;
+            } else {
+              const execRes = await app.inject({
+                method: "POST",
+                url: `/local/agent/actions/${encodeURIComponent(resumableCard.id)}/execute`,
+                payload: executePayload,
+              });
+              const updatedCard = JSON.parse(execRes.body || "{}") as ActionCardDto & {
+                message?: string;
+              };
+              if (execRes.statusCode >= 400) {
+                throw new Error(
+                  updatedCard.message || `续跑任务失败（HTTP ${execRes.statusCode}）`,
+                );
+              }
+              activeTurn.emit("ui_effect", {
+                effect: {
+                  type: "invalidate_queries",
+                  queryKeys: [
+                    "chat-session",
+                    "chat-sessions",
+                    "requirements",
+                    "releases",
+                    "workspaces",
+                    "archives",
+                  ],
+                },
+              });
+
+              if (updatedCard.intent === "task_plan" && Array.isArray(updatedCard.payload?.tasks)) {
+                const updatedTasks = updatedCard.payload.tasks as Array<{
+                  id: string;
+                  intent: string;
+                  title: string;
+                  status: string;
+                  preview?: Record<string, unknown>;
+                  error_message?: string;
+                }>;
+                const enabledCount = updatedTasks.filter((t) => t.status !== "skipped").length;
+                const doneCount = updatedTasks.filter((t) => t.status === "succeeded").length;
+                const waiting = updatedTasks.find((t) => t.status === "waiting_confirm");
+                const failed = updatedTasks.find(
+                  (t) => t.status === "partial_failed" || t.status === "failed",
+                );
+                if (updatedCard.status === "succeeded") {
+                  replyMd = `已从断点继续执行「${updatedCard.title}」，全部 **${doneCount}/${enabledCount}** 步已完成。`;
+                } else if (waiting) {
+                  const reqCount =
+                    typeof waiting.preview?.requirement_count === "number"
+                      ? `（涉及 ${waiting.preview.requirement_count} 条需求${
+                          typeof waiting.preview?.workspace_count === "number"
+                            ? `、${waiting.preview.workspace_count} 个 Workspace`
+                            : ""
+                        }）`
+                      : "";
+                  const summaryHint = String(
+                    waiting.preview?.plan_summary || waiting.preview?.summary || "",
+                  ).trim();
+                  replyMd = [
+                    `已从断点推进「${updatedCard.title}」（已完成 ${doneCount}/${enabledCount} 步），当前在 **${waiting.title}** 暂停待确认${reqCount}。`,
+                    ...(summaryHint ? [`- 实时预览：${summaryHint}`] : []),
+                    "请核对上方任务卡片内容后点击「确认并继续执行」，或直接回复 `resume` / `继续` 确认执行。",
+                  ].join("\n");
+                } else if (failed) {
+                  replyMd = [
+                    `已从断点继续执行「${updatedCard.title}」（当前完成 ${doneCount}/${enabledCount} 步），步骤 **${failed.title}** 未通过：`,
+                    `- ${failed.error_message || updatedCard.error_message || "执行失败"}`,
+                    "处理问题后可再次发送 `resume` 或点击卡片重试按钮，从当前断点继续剩余步骤。",
+                  ].join("\n");
+                } else {
+                  replyMd = `已更新「${updatedCard.title}」执行状态（${updatedCard.status}）。`;
+                }
+              } else if (updatedCard.status === "succeeded") {
+                replyMd = `已从断点继续执行「${updatedCard.title}」，现已完成。`;
+              } else if (updatedCard.status === "pending") {
+                replyMd = `已刷新「${updatedCard.title}」最新预览，请核对上方卡片后再次确认或回复 \`resume\` 继续。`;
+              } else {
+                replyMd = `继续执行「${updatedCard.title}」未完成：${updatedCard.error_message || "执行失败"}。问题解决后可再次发送 \`resume\` 继续。`;
+              }
+            }
+
+            const stepDone: ChatAgentStep = {
+              ...resumeStep,
+              duration_ms: Math.max(1, Date.now() - started),
+              status: "completed",
+              summary: replyMd.split("\n")[0] || "已续跑任务计划",
+            };
+            emit({ type: "step_done", step: stepDone });
+            emit({ type: "text_delta", delta: replyMd });
+            const savedAssistant = await apiJson<
+              ChatMessageDto & { action_cards?: ActionCardDto[] }
+            >(apiOrigin, `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
+              method: "POST",
+              body: JSON.stringify({
+                role: "assistant",
+                content_md: replyMd,
+                steps: sanitizeSteps([stepDone]),
+                status: "completed",
+                action_cards: [],
+              }),
+            });
+            if (!savedAssistant.ok) {
+              throw new AgentApiError(
+                extractApiError(
+                  savedAssistant.body,
+                  `保存任务续跑结果失败（HTTP ${savedAssistant.status}）`,
+                ),
+                {
+                  stage: "persist_task_resume_message",
+                  method: "POST",
+                  endpoint: `/api/chats/${encodeURIComponent(sessionId)}/messages`,
+                  httpStatus: savedAssistant.status,
+                  responseBody: savedAssistant.body,
+                },
+              );
+            }
+            if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
+            recorder.finish("succeeded");
+            activeTurn.emit("persisted", {
+              message: savedAssistant.body,
+              title: updatedTitle || session.title,
+            });
+            activeTurn.emit("done", {
+              content: replyMd,
+              steps: [stepDone],
+              proposals: [],
+              usage: { rounds: 1 },
+            });
+          } catch (failure) {
+            const message = failure instanceof Error ? failure.message : "续跑任务计划失败";
+            const savedErr = await persistErrorMessage(message, streamedSteps);
+            if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+            recorder.finish("failed", message, buildFailureDiagnostic(failure));
+            activeTurn.emit("error", { message });
+          }
+          return;
+        }
+
+        if (
+          !chatRoute.settings.baseUrl ||
+          !chatRoute.settings.model ||
+          !chatRoute.settings.apiKey
+        ) {
+          const message =
+            "当前对话没有待续跑的任务计划，如需继续自由对话请先在设置页配置 AI 模型。";
+          const savedErr = await persistErrorMessage(message);
+          if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
+          recorder.finish("failed", message);
+          activeTurn.emit("error", { message });
+          return;
+        }
+      }
+
       if (requestedSkillId && !explicitSkillDoc) {
         const message = `未找到 Skill：/${requestedSkillId}`;
         recorder.finish("failed", message);
@@ -1707,6 +2858,23 @@ export function registerAgentRoutes(
           },
         });
         let streamedText = "";
+        const preSkillSteps = [...streamedSteps];
+        const explicitSubStepId = `sub-agent-${explicitSkillDoc.manifest.id}-${randomUUID().slice(0, 6)}`;
+        const explicitTarget =
+          mentions
+            .map((m) => m.label)
+            .filter(Boolean)
+            .join("、") || undefined;
+        const explicitSubAgg = createSubAgentStepAggregator({
+          stepId: explicitSubStepId,
+          title: `Sub-Agent · ${explicitSkillDoc.manifest.name}`,
+          subtitle: `/${explicitSkillDoc.manifest.id}`,
+          engine: explicitSkillDoc.manifest.id,
+          target: explicitTarget,
+          subAgentId: explicitSubStepId,
+          runId: recorder.runId,
+          emitStep: (type, step) => emit({ type, step }),
+        });
         const { job, promise } = startSkillChatJob({
           skillId: explicitSkillDoc.manifest.id,
           sessionId,
@@ -1726,9 +2894,9 @@ export function registerAgentRoutes(
             recorder,
           },
           signal: controller.signal,
-          onStepStart: (step) => emit({ type: "step_start", step }),
-          onStepUpdate: (step) => emit({ type: "step_update", step }),
-          onStepDone: (step) => emit({ type: "step_done", step }),
+          onStepStart: explicitSubAgg.onStepStart,
+          onStepUpdate: explicitSubAgg.onStepUpdate,
+          onStepDone: explicitSubAgg.onStepDone,
           onProposal: (proposal) => emit({ type: "action_card", proposal }),
           onTextDelta: (delta) => {
             if (!delta) return;
@@ -1738,6 +2906,11 @@ export function registerAgentRoutes(
           onFinished: async (finishedJob) => {
             try {
               if (finishedJob.state === "succeeded") {
+                const finalizedSubStep = explicitSubAgg.finish({
+                  status: "completed",
+                  markdown: finishedJob.markdown,
+                });
+                const isolatedSteps = [...preSkillSteps, finalizedSubStep];
                 const usage: ChatAgentTurnUsage = {
                   rounds: 1,
                   ...(finishedJob.usageTokens
@@ -1755,7 +2928,7 @@ export function registerAgentRoutes(
                   body: JSON.stringify({
                     role: "assistant",
                     content_md: finishedJob.markdown,
-                    steps: sanitizeSteps(finishedJob.steps),
+                    steps: sanitizeSteps(isolatedSteps),
                     status: "completed",
                     action_cards: sanitizeActionCards(finishedJob.proposals),
                   }),
@@ -1801,14 +2974,18 @@ export function registerAgentRoutes(
                 });
                 activeTurn.emit("done", {
                   content: finishedJob.markdown,
-                  steps: finishedJob.steps,
+                  steps: isolatedSteps,
                   proposals: finishedJob.proposals,
                   usage,
                 });
               } else {
                 const cancelled = finishedJob.state === "cancelled" || controller.signal.aborted;
                 const errMsg = cancelled ? "已停止本次生成" : finishedJob.error || "Skill 执行失败";
-                const savedErr = await persistErrorMessage(errMsg, finishedJob.steps);
+                const failedSubStep = explicitSubAgg.finish({ status: "error", error: errMsg });
+                const savedErr = await persistErrorMessage(errMsg, [
+                  ...preSkillSteps,
+                  failedSubStep,
+                ]);
                 if (savedErr.ok && savedErr.body?.id) recorder.bindMessage(savedErr.body.id);
                 recorder.finish(cancelled ? "cancelled" : "failed", errMsg);
                 activeTurn.emit("error", { message: errMsg });
@@ -1839,7 +3016,17 @@ export function registerAgentRoutes(
         return;
       }
 
-      const skillSummaries = listActiveSkillSummaries(home);
+      const workerModeActive = workerRouting.agents.length > 0 && !requestedSkillId;
+      const excludedImplicitSkillIds = new Set<string>(
+        workerModeActive
+          ? listActiveSkillSummaries(home)
+              .map((item) => item.id)
+              .filter((id) => isWorkerConflictingAnalysisSkill(id))
+          : [],
+      );
+      const skillSummaries = listActiveSkillSummaries(home).filter(
+        (item) => !item.explicitOnly && !excludedImplicitSkillIds.has(item.id),
+      );
       const skillIndexPrompt = buildSkillIndexPrompt(skillSummaries);
       const inlineSkillPrompt =
         explicitSkillDoc && explicitSkillDoc.manifest.mode === "inline"
@@ -1849,10 +3036,21 @@ export function registerAgentRoutes(
             })()
           : "";
       const teamEnabled = isTeamModeEnabled(state);
+      const workerRoutingDirective = formatWorkerRoutingDirective(workerRouting, state);
+      const activeBatches = orchestrationManager
+        ? orchestrationManager.listBatches({ parentSessionId: sessionId }).slice(0, 3)
+        : [];
+      const activeBatchesContext = formatActiveBatchesContext(activeBatches);
+      const pageContextHint = formatPageContextHint(pageContext, mentions);
+      const enrichedMentionsContext = await buildEnrichedMentionsContext(
+        apiOrigin,
+        state,
+        mentions,
+      );
       const systemParts = buildChatAgentSystemPromptParts({
         today: todayDateString(),
         localRoot: state.root,
-        mentionsContext: formatMentionsContext(mentions),
+        mentionsContext: enrichedMentionsContext,
         enabledSkillIds: skillSummaries.map((item) => item.id),
         teamEnabled,
         teamIdentity: teamEnabled
@@ -1863,11 +3061,15 @@ export function registerAgentRoutes(
               effectiveApiOrigin: resolveApiOrigin(state, apiOrigin),
             }
           : undefined,
+        workerRoutingDirective,
+        activeBatchesContext,
+        pageContextHint,
       });
       const baseSystemWithoutMemory = [
         systemParts.systemBase,
         systemParts.rules,
         systemParts.mentions ? `\n${systemParts.mentions}` : "",
+        systemParts.supervisorContext ? `\n${systemParts.supervisorContext}` : "",
         skillIndexPrompt ? `\n${skillIndexPrompt}` : "",
         inlineSkillPrompt,
       ]
@@ -2216,6 +3418,9 @@ export function registerAgentRoutes(
               recorder,
               ...(updateManager ? { updateManager } : {}),
               ...(pipelineWatcher ? { pipelineWatcher } : {}),
+              ...(orchestrationManager ? { orchestrationManager } : {}),
+              ...(workerRouting.agents.length ? { workerRouting } : {}),
+              ...(liveMcpTools.length ? { extraDelegateTools: liveMcpTools } : {}),
             }),
             ...buildSkillMetaTools({
               sessionId,
@@ -2224,6 +3429,9 @@ export function registerAgentRoutes(
               settings: coordinatorRoute.settings,
               signal: controller.signal,
               recorder,
+              ...(excludedImplicitSkillIds.size > 0
+                ? { excludeSkillIds: excludedImplicitSkillIds }
+                : {}),
               emitStep: (type, step) => emit({ type, step }),
               emitProposal: (proposal) => emit({ type: "action_card", proposal }),
               collectedProposals: collectedSkillProposals,
@@ -2265,6 +3473,9 @@ export function registerAgentRoutes(
               rules: systemParts.rules,
               ruleCount: systemParts.ruleCount,
               mentions: systemParts.mentions,
+              ...(systemParts.supervisorContext
+                ? { supervisorContext: systemParts.supervisorContext }
+                : {}),
               skillIndexPrompt,
               inlineSkillPrompt,
               longTermMemoryBlock,
@@ -2316,10 +3527,31 @@ export function registerAgentRoutes(
           threadId: turnThreadId,
           checkpointer: turnCheckpointer,
           externalProposalCount: () => collectedSkillProposals.length,
+          autoExecuteAction: buildAutoExecuteAction(recorder),
           emit,
         });
         const allSteps = streamedSteps.length > 0 ? streamedSteps : result.steps;
         const allProposals = [...collectedSkillProposals, ...result.proposals];
+        if (allowAutoTitle && allProposals.length > 0) {
+          const refinedTitle = refineSessionTitleFromProposals(
+            allProposals,
+            updatedTitle || session.title,
+          );
+          if (refinedTitle) {
+            const patchTitleRes = await apiJson(
+              apiOrigin,
+              `/api/chats/${encodeURIComponent(sessionId)}`,
+              {
+                method: "PATCH",
+                body: JSON.stringify({ title: refinedTitle }),
+              },
+            ).catch(() => ({ ok: false as const }));
+            if (patchTitleRes.ok) {
+              updatedTitle = refinedTitle;
+              activeTurn.emit("title_updated", { title: updatedTitle });
+            }
+          }
+        }
         const postTurnState = load();
         const persistWithInitialState =
           resolveApiOrigin(postTurnState, apiOrigin) !==
@@ -2360,6 +3592,12 @@ export function registerAgentRoutes(
           );
         }
 
+        await syncAutonomousReceiptCards(
+          allProposals,
+          savedAssistant.body?.action_cards,
+          persistWithInitialState ? turnInitialState : undefined,
+        );
+
         if (result.status === "interrupted" && result.threadId) {
           bindInterruptedApprovalCards(
             turnCheckpointer,
@@ -2367,6 +3605,108 @@ export function registerAgentRoutes(
             savedAssistant.body?.id,
             savedAssistant.body?.action_cards,
           );
+          if (orchestrationManager && result.pendingApprovals?.length) {
+            for (const p of result.pendingApprovals) {
+              if (!p.waitingBatchId) continue;
+              const b = orchestrationManager.getBatch(p.waitingBatchId);
+              if (b && !isOrchestrationBatchActive(b.status)) {
+                postFinishWakeupBatches.push(b);
+              }
+            }
+          }
+        }
+
+        // Supervisor 免确认自动启动编排（含高危 auto 权限强制护栏）
+        if (
+          workerRouting.autoDispatch &&
+          savedAssistant.body?.action_cards?.length &&
+          !controller.signal.aborted
+        ) {
+          for (let idx = 0; idx < savedAssistant.body.action_cards.length; idx += 1) {
+            const card = savedAssistant.body.action_cards[idx];
+            if (card.intent !== "dispatch_workers" || card.status !== "pending") continue;
+            const rawWorkers = Array.isArray(card.payload?.workers)
+              ? (card.payload.workers as Array<Record<string, unknown>>)
+              : [];
+            const hasAutoPermission =
+              workerRouting.permissionMode === "auto" ||
+              rawWorkers.some((w) => String(w.permission_mode || "") === "auto");
+            if (hasAutoPermission) {
+              recorder.emit({
+                agentId: "main",
+                kind: "guardrail_event",
+                title: "命中高危全自动权限（auto）护栏：已拦截免确认自动启动，保留人工确认卡片",
+                source: {
+                  file: "frontend/client/agent-routes.ts",
+                  fn: "POST /local/agent/sessions/:id/turns",
+                },
+                data: {
+                  rule: "P-20_auto_permission_dispatch_guard",
+                  cardId: card.id,
+                  workerCount: rawWorkers.length,
+                },
+              });
+              continue;
+            }
+            try {
+              const outcome = await executeSingleAction(
+                {
+                  app,
+                  apiOrigin,
+                  home,
+                  load,
+                  recorder,
+                  ...(updateManager ? { updateManager } : {}),
+                  ...(pipelineWatcher ? { pipelineWatcher } : {}),
+                },
+                {
+                  cardId: card.id,
+                  intent: "dispatch_workers",
+                  title: card.title,
+                  payload: card.payload || {},
+                  preview: card.preview || {},
+                },
+              );
+              const patched = await apiJson<ActionCardDto>(
+                apiOrigin,
+                `/api/chats/actions/${encodeURIComponent(card.id)}`,
+                {
+                  method: "PATCH",
+                  body: JSON.stringify({
+                    status: outcome.status,
+                    result: outcome.result || {},
+                    error_message: outcome.error_message || "",
+                  }),
+                },
+                persistWithInitialState ? turnInitialState : undefined,
+              );
+              if (patched.ok && patched.body) {
+                savedAssistant.body.action_cards[idx] = patched.body;
+              } else {
+                savedAssistant.body.action_cards[idx] = {
+                  ...card,
+                  status: outcome.status as ActionCardDto["status"],
+                  result: outcome.result || {},
+                  error_message: outcome.error_message || "",
+                };
+              }
+            } catch (autoErr) {
+              const errMsg =
+                autoErr instanceof Error ? autoErr.message : "自动启动子 Agent 编排失败";
+              const patched = await apiJson<ActionCardDto>(
+                apiOrigin,
+                `/api/chats/actions/${encodeURIComponent(card.id)}`,
+                {
+                  method: "PATCH",
+                  body: JSON.stringify({ status: "failed", error_message: errMsg }),
+                },
+                persistWithInitialState ? turnInitialState : undefined,
+              );
+              if (patched.ok && patched.body) {
+                savedAssistant.body.action_cards[idx] = patched.body;
+              }
+            }
+          }
         }
 
         rememberUsage(sessionId, result.usage);
@@ -2429,6 +3769,9 @@ export function registerAgentRoutes(
       })
       .finally(() => {
         activeTurn.finish();
+        for (const completedBatch of postFinishWakeupBatches) {
+          scheduleWakeupForCompletedBatch(completedBatch);
+        }
       });
   });
 
@@ -2466,6 +3809,7 @@ export function registerAgentRoutes(
     let diskCheckpointer: FileCheckpointer<ChatAgentGraphState>;
     let latestCp: NonNullable<ReturnType<FileCheckpointer<ChatAgentGraphState>["latest"]>>;
     const resolutions: ToolApprovalResolution[] = [];
+    const activeWaitingBatchIds: string[] = [];
     let recorder: FlightRecorder;
     let turn: ReturnType<AgentTurnManager["start"]>;
 
@@ -2547,37 +3891,136 @@ export function registerAgentRoutes(
           const map = await ensureFallbackCards();
           card = map.get(pending.toolCallId);
         }
+
+        const resolvedBatchId =
+          pending.waitingBatchId ||
+          (card?.intent === "dispatch_workers" && typeof card.result?.batch_id === "string"
+            ? card.result.batch_id
+            : "");
+        if (resolvedBatchId && orchestrationManager) {
+          const batch = orchestrationManager.getBatch(resolvedBatchId);
+          if (batch) {
+            if (isOrchestrationBatchActive(batch.status)) {
+              activeWaitingBatchIds.push(batch.batchId);
+              if (!pending.waitingBatchId) {
+                diskCheckpointer.updateLatestState(threadId, (prev) => ({
+                  ...prev,
+                  pendingApprovals: prev.pendingApprovals.map((item) =>
+                    item.toolCallId === pending.toolCallId
+                      ? {
+                          ...item,
+                          waitingBatchId: batch.batchId,
+                          waitingWorkspaceId: batch.workspaceId,
+                        }
+                      : item,
+                  ),
+                }));
+              }
+              continue;
+            }
+            resolutions.push({
+              toolCallId: pending.toolCallId,
+              ...(card?.id ? { cardId: card.id } : {}),
+              status:
+                batch.status === "completed"
+                  ? "succeeded"
+                  : batch.status === "partial_failed"
+                    ? "partial_failed"
+                    : "cancelled",
+              output: buildCompletedBatchObservation(home, batch),
+              summary: `子 Agent 编排批次「${batch.title}」已完成（${batch.status}）`,
+            });
+            continue;
+          }
+        }
+
         if (!card) continue;
+
+        const buildCardObservation = (targetCard: ActionCardDto): Record<string, unknown> => {
+          if (targetCard.intent === "call_mcp_tool") {
+            return {
+              server: String(
+                targetCard.result?.server_name ||
+                  targetCard.payload?.server_name ||
+                  pending.serverName ||
+                  "",
+              ),
+              tool: String(
+                targetCard.result?.tool_name || targetCard.payload?.tool_name || pending.toolName,
+              ),
+              text: typeof targetCard.result?.text === "string" ? targetCard.result.text : "",
+              ...(targetCard.result?.structured !== undefined
+                ? { structured: targetCard.result.structured }
+                : {}),
+            };
+          }
+          if (targetCard.intent === "task_plan" && Array.isArray(targetCard.payload?.tasks)) {
+            const planTasks = targetCard.payload.tasks as Array<{
+              id: string;
+              intent: string;
+              title: string;
+              status: string;
+              result?: Record<string, unknown>;
+              error_message?: string;
+            }>;
+            return {
+              intent: "task_plan",
+              card_id: targetCard.id,
+              title: targetCard.title,
+              status: targetCard.status,
+              result: targetCard.result || {},
+              tasks: planTasks.map((t) => ({
+                id: t.id,
+                intent: t.intent,
+                title: t.title,
+                status: t.status,
+                result: t.result || {},
+                ...(t.error_message ? { error: t.error_message } : {}),
+              })),
+            };
+          }
+          return {
+            intent: targetCard.intent,
+            card_id: targetCard.id,
+            title: targetCard.title,
+            status: targetCard.status,
+            result: targetCard.result || {},
+            ...(targetCard.error_message ? { error: targetCard.error_message } : {}),
+          };
+        };
 
         if (card.status === "succeeded") {
           const executedArgs =
+            card.intent === "call_mcp_tool" &&
             card.payload?.arguments &&
             typeof card.payload.arguments === "object" &&
             !Array.isArray(card.payload.arguments)
               ? (card.payload.arguments as Record<string, unknown>)
-              : pending.args;
+              : card.intent === "call_mcp_tool"
+                ? pending.args
+                : card.payload || pending.args;
           resolutions.push({
             toolCallId: pending.toolCallId,
             cardId: card.id,
             status: "succeeded",
             executedArgs,
-            output: {
-              server: String(
-                card.result?.server_name || card.payload?.server_name || pending.serverName || "",
-              ),
-              tool: String(card.result?.tool_name || card.payload?.tool_name || pending.toolName),
-              text: typeof card.result?.text === "string" ? card.result.text : "",
-              ...(card.result?.structured !== undefined
-                ? { structured: card.result.structured }
-                : {}),
-            },
+            output: buildCardObservation(card),
+          });
+        } else if (card.status === "partial_failed") {
+          resolutions.push({
+            toolCallId: pending.toolCallId,
+            cardId: card.id,
+            status: "partial_failed",
+            output: buildCardObservation(card),
+            error: card.error_message || "部分步骤执行失败",
           });
         } else if (card.status === "failed") {
           resolutions.push({
             toolCallId: pending.toolCallId,
             cardId: card.id,
             status: "failed",
-            error: card.error_message || "MCP 工具执行失败",
+            output: buildCardObservation(card),
+            error: card.error_message || "操作卡片执行失败",
           });
         } else if (card.status === "cancelled") {
           resolutions.push({
@@ -2586,6 +4029,27 @@ export function registerAgentRoutes(
             status: "cancelled",
           });
         }
+      }
+
+      if (resolutions.length === 0 && activeWaitingBatchIds.length > 0) {
+        reply.hijack();
+        reply.raw.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        writeSse(reply.raw, "done", {
+          waiting: true,
+          batchIds: activeWaitingBatchIds,
+          content: "",
+          steps: [],
+          proposals: [],
+          usage: { rounds: 0 },
+          status: "interrupted",
+          threadId,
+        });
+        reply.raw.end();
+        return;
       }
 
       if (resolutions.length === 0) {
@@ -2634,6 +4098,7 @@ export function registerAgentRoutes(
     const controller = activeTurn.controller;
     reply.hijack();
     activeTurn.attach(reply.raw, { includeSnapshot: false });
+    const postResumeWakeupBatches: PublicOrchestrationBatch[] = [];
 
     const streamedSteps: ChatAgentStep[] = [];
     const emit = (event: ChatStreamEvent) => {
@@ -2699,6 +4164,8 @@ export function registerAgentRoutes(
               recorder,
               ...(updateManager ? { updateManager } : {}),
               ...(pipelineWatcher ? { pipelineWatcher } : {}),
+              ...(orchestrationManager ? { orchestrationManager } : {}),
+              ...(liveMcpTools.length ? { extraDelegateTools: liveMcpTools } : {}),
             }),
             ...buildSkillMetaTools({
               sessionId,
@@ -2732,6 +4199,7 @@ export function registerAgentRoutes(
           resume: true,
           approvalResolutions: resolutions,
           externalProposalCount: () => collectedSkillProposals.length,
+          autoExecuteAction: buildAutoExecuteAction(recorder),
           emit,
         });
 
@@ -2776,6 +4244,12 @@ export function registerAgentRoutes(
             );
           }
 
+          await syncAutonomousReceiptCards(
+            allProposals,
+            savedAssistant.body?.action_cards,
+            persistResumeWithInitial ? resumeInitialState : undefined,
+          );
+
           if (result.status === "interrupted" && result.threadId) {
             bindInterruptedApprovalCards(
               diskCheckpointer,
@@ -2783,6 +4257,15 @@ export function registerAgentRoutes(
               savedAssistant.body?.id,
               savedAssistant.body?.action_cards,
             );
+            if (orchestrationManager && result.pendingApprovals?.length) {
+              for (const p of result.pendingApprovals) {
+                if (!p.waitingBatchId) continue;
+                const b = orchestrationManager.getBatch(p.waitingBatchId);
+                if (b && !isOrchestrationBatchActive(b.status)) {
+                  postResumeWakeupBatches.push(b);
+                }
+              }
+            }
           }
 
           if (savedAssistant.body?.id) recorder.bindMessage(savedAssistant.body.id);
@@ -2822,6 +4305,9 @@ export function registerAgentRoutes(
       } finally {
         resumingThreads.delete(threadId);
         activeTurn.finish();
+        for (const completedBatch of postResumeWakeupBatches) {
+          scheduleWakeupForCompletedBatch(completedBatch);
+        }
       }
     })().catch(() => {
       resumingThreads.delete(threadId);
@@ -2929,6 +4415,28 @@ export function registerAgentRoutes(
           fn: "POST /local/agent/actions/:cardId/execute",
         },
       });
+      let delegateToolMap: Map<string, ChatAgentTool> | null = null;
+      if (card.intent === "task_plan") {
+        const liveMcpTools = await buildMcpChatTools(initialState).catch(
+          () => [] as ChatAgentTool[],
+        );
+        const allPlanTools = [
+          ...createChatAgentTools(apiOrigin, load, {
+            app,
+            previewReviewNotification,
+            home,
+            sessionId: card.session_id || "",
+            recorder: actionRecorder,
+            ...(updateManager ? { updateManager } : {}),
+            ...(pipelineWatcher ? { pipelineWatcher } : {}),
+            ...(orchestrationManager ? { orchestrationManager } : {}),
+            ...(liveMcpTools.length ? { extraDelegateTools: liveMcpTools } : {}),
+          }),
+          ...liveMcpTools,
+        ];
+        delegateToolMap = new Map(allPlanTools.map((tool) => [tool.name, tool]));
+      }
+
       const execCtx = {
         app,
         apiOrigin,
@@ -2937,6 +4445,9 @@ export function registerAgentRoutes(
         recorder: actionRecorder,
         ...(updateManager ? { updateManager } : {}),
         ...(pipelineWatcher ? { pipelineWatcher } : {}),
+        ...(delegateToolMap
+          ? { resolveDelegateTool: (toolName: string) => delegateToolMap!.get(toolName) }
+          : {}),
       };
 
       const sanitizedRequestBody =

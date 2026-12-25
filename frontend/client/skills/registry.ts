@@ -88,10 +88,11 @@ export function listSkillSummaries(userSkillsDir?: string): SkillPublicSummary[]
 }
 
 export function buildSkillIndexPrompt(skills: SkillPublicSummary[]): string {
-  if (!skills.length) return "";
+  const autoRoutable = skills.filter((skill) => !skill.explicitOnly);
+  if (!autoRoutable.length) return "";
   const lines = [
     "可用应用内 Skills（用户可通过 /skill-id 显式调用，你也可在命中对应意图时通过 run_skill 或 load_skill 工具调用）：",
-    ...skills.map(
+    ...autoRoutable.map(
       (skill) =>
         `- /${skill.id}（${skill.name}，${skill.mode === "isolated" ? "独立子执行" : "内联指导"}）：${skill.description}`,
     ),

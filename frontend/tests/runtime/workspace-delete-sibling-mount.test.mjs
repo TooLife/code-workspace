@@ -88,3 +88,25 @@ test("no sibling mount lets the workspace be removed", (t) => {
   assert.deepEqual(remove(f, []), { deleted: true });
   assert.equal(fs.existsSync(f.root), false);
 });
+
+test("workspace containing .cwm directory and extra loose files is deleted directly without extra-file validation", (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.root, ".cwm", "dispatches"), { recursive: true });
+  fs.writeFileSync(path.join(f.root, ".cwm", "dispatches", "brief.md"), "# brief\n");
+  fs.mkdirSync(path.join(f.root, "custom-notes"), { recursive: true });
+  fs.writeFileSync(path.join(f.root, "custom-notes", "draft.txt"), "note\n");
+  fs.writeFileSync(path.join(f.root, "README.local.md"), "loose\n");
+
+  const result = removeLocalWorkspace({
+    id: "workspace-under-test",
+    parentDirectory: f.parent,
+    workspaceFile: f.file,
+    backupDirectory: path.join(f.parent, "backups"),
+    mounts: [{ folder_path: f.repo }],
+    otherMounts: [],
+    discardChanges: false,
+  });
+
+  assert.deepEqual(result, { deleted: true });
+  assert.equal(fs.existsSync(f.root), false);
+});

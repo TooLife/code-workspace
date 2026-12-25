@@ -2,16 +2,26 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  collectWorkspaceArtifacts,
   defaultManagedCliRunner,
   detectIdeAvailability,
   HANDOFF_BRIEF_FILENAME,
   isManagedCliTool,
   listAgentSessionDigests,
+  normalizePermissionMode,
+  resolveWorkerAgentId,
   runGit,
+  workerAgentIdToLegacyCliTool,
   type ChatAgentTool,
+  type GitDiffScope,
   type Ide,
+  type ManagedCliTool,
+  type OrchestrationManager,
+  type WorkerAgentId,
+  type WorkerPermissionMode,
 } from "./runtime/index.ts";
 import { stateDirectory, type ClientState } from "./state.ts";
+import { buildWorkspaceArtifactsInput } from "./workspace-artifact-routes.ts";
 import {
   fetchAllApiPages,
   fetchRepositoryGroups,
@@ -26,7 +36,17 @@ import {
   type WorkspaceDto,
 } from "./agent-tool-helpers.ts";
 
+export type WorkflowWorkerRouting = {
+  agents: WorkerAgentId[];
+  permissionMode?: WorkerPermissionMode;
+  autoDispatch?: boolean;
+};
+
 export type WorkflowToolsOptions = {
+  home?: string;
+  sessionId?: string;
+  orchestrationManager?: OrchestrationManager;
+  workerRouting?: WorkflowWorkerRouting;
   previewReviewNotification?: (releaseId: string) => Promise<{
     channel?: { platform?: string; purpose?: string };
     content?: string;
@@ -270,6 +290,54 @@ async function resolveTargetWorkspacesForRead(
   return { workspaces: linked, requirement: targetReq, allRequirements };
 }
 
+export function readWorkerSessionHeartbeat(
+  homeDir: string,
+  workerSessionId: string | undefined,
+  startedAt: string | undefined,
+): {
+  event_count: number;
+  last_activity_at: string | null;
+  last_preview: string;
+  elapsed_seconds: number | null;
+} | null {
+  if (!workerSessionId) return null;
+  const sessionPath = path.join(homeDir, "worker-sessions", `${workerSessionId}.json`);
+  try {
+    if (!fs.existsSync(sessionPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as {
+      events?: Array<{ kind?: string; text?: string; toolName?: string; timestamp?: string }>;
+      updatedAt?: string;
+    };
+    const events = Array.isArray(raw.events) ? raw.events : [];
+    const last = events[events.length - 1];
+    const lastTs = last?.timestamp || raw.updatedAt || null;
+    const recentTexts: string[] = [];
+    for (let i = events.length - 1; i >= 0 && recentTexts.length < 16; i -= 1) {
+      const ev = events[i];
+      if (ev.kind === "tool_call" && ev.toolName) {
+        recentTexts.unshift(`[工具:${ev.toolName}]`);
+        break;
+      }
+      if (typeof ev.text === "string" && ev.text.trim()) {
+        recentTexts.unshift(ev.text);
+      }
+    }
+    const preview = recentTexts.join("").replace(/\s+/g, " ").trim().slice(-140);
+    const elapsedSeconds =
+      startedAt && !Number.isNaN(Date.parse(startedAt))
+        ? Math.max(0, Math.round((Date.now() - Date.parse(startedAt)) / 1000))
+        : null;
+    return {
+      event_count: events.length,
+      last_activity_at: lastTs,
+      last_preview: preview,
+      elapsed_seconds: elapsedSeconds,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function createChatWorkflowTools(
   apiOrigin: string,
   loadState: () => ClientState,
@@ -508,14 +576,40 @@ export function createChatWorkflowTools(
             },
             { limit },
           );
-          totalSessions += digests.length;
-          return {
-            id: ws.id,
-            slug: ws.slug,
-            mounted: true,
-            directory: mount.directory,
-            session_count: digests.length,
-            sessions: digests.map((s) => ({
+          const managedSessions: Array<Record<string, unknown>> = [];
+          const clientHome = options.home || path.join(os.homedir(), ".cwm-client");
+          if (options.orchestrationManager) {
+            const batches = options.orchestrationManager
+              .listBatches({ workspaceId: ws.id })
+              .slice(0, 5);
+            for (const batch of batches) {
+              for (const w of batch.workers) {
+                const hb = readWorkerSessionHeartbeat(clientHome, w.workerSessionId, w.startedAt);
+                managedSessions.push({
+                  id: w.workerSessionId || w.dispatchId,
+                  tool: w.agentId || w.tool,
+                  transport: w.transport || "cli",
+                  title: `[编排Worker·${w.role}] ${w.title}`,
+                  status: w.status,
+                  updated_at: hb?.last_activity_at || w.updatedAt || null,
+                  turn_count: w.attempt || 1,
+                  latest_assistant_summary:
+                    w.workerSummary?.summary ||
+                    hb?.last_preview ||
+                    (w.status === "running" ? "正在执行中…" : ""),
+                  recent_user_requests: [w.prompt.slice(0, 140)],
+                  touched_files: w.reportedPlans.flatMap((p) => p.targetFiles || []).slice(0, 10),
+                  pending_or_blocked:
+                    w.status === "waiting_decision" ? "等待 Decision Gate 拍板" : "",
+                  reported_plans_count: w.reportedPlans.length,
+                  ...(hb ? { live_activity: hb } : {}),
+                });
+              }
+            }
+          }
+          const combined = [
+            ...managedSessions,
+            ...digests.map((s) => ({
               id: s.id,
               tool: s.tool,
               title: s.title,
@@ -527,6 +621,15 @@ export function createChatWorkflowTools(
               touched_files: s.touchedFiles,
               pending_or_blocked: s.pendingOrBlocked,
             })),
+          ].slice(0, limit);
+          totalSessions += combined.length;
+          return {
+            id: ws.id,
+            slug: ws.slug,
+            mounted: true,
+            directory: mount.directory,
+            session_count: combined.length,
+            sessions: combined,
           };
         });
         return {
@@ -698,7 +801,7 @@ export function createChatWorkflowTools(
                 pending_or_blocked: d.pendingOrBlocked,
               })),
               recent_managed_runs: defaultManagedCliRunner
-                .listRuns(stateDirectory(), ws.id)
+                .listRuns(options.home || stateDirectory(), ws.id)
                 .slice(0, 5)
                 .map((r) => ({
                   run_id: r.runId,
@@ -717,6 +820,33 @@ export function createChatWorkflowTools(
                   output_tail: r.output.slice(-600),
                   ...(r.error ? { error: r.error } : {}),
                 })),
+              recent_orchestrations: (options.orchestrationManager
+                ? options.orchestrationManager.listBatches({ workspaceId: ws.id }).slice(0, 4)
+                : []
+              ).map((b) => ({
+                batch_id: b.batchId,
+                title: b.title,
+                status: b.status,
+                workers: b.workers.map((w) => ({
+                  dispatch_id: w.dispatchId,
+                  task_key: w.taskKey,
+                  role: w.role,
+                  title: w.title,
+                  tool: w.tool,
+                  repository_alias: w.repositoryAlias || "",
+                  status: w.status,
+                  attempt: w.attempt,
+                  reported_plans_count: w.reportedPlans.length,
+                })),
+                pending_decisions: b.decisions
+                  .filter((d) => d.status === "pending")
+                  .map((d) => ({
+                    decision_id: d.decisionId,
+                    worker_role: d.workerRole,
+                    question: d.question,
+                    options: d.options ?? [],
+                  })),
+              })),
               repositories: repoSummaries,
             };
           }),
@@ -735,6 +865,12 @@ export function createChatWorkflowTools(
       name: "propose_open_workspace_tool",
       label: "整理打开本地工具提案",
       category: "Workspaces",
+      actionMeta: {
+        intent: "open_workspace_tool",
+        risk: "normal",
+        defaultOutputKey: "workspace_id",
+        outputFields: ["workspace_id", "workspace_slug", "directory", "ide"],
+      },
       description:
         "生成「打开本地 IDE / 派发 CLI Agent」确认卡片，用户确认后在本机客户端启动 Cursor Agent、Grok Build、VS Code、IntelliJ IDEA、Codex、Claude Code、OpenCode、Antigravity 或其 CLI 终端打开指定 Workspace；对 5 款 CLI 工具（claudecode-cli / codex-cli / cursor-cli / opencode-cli / grok-cli）支持打开前自动写入 `.cwm-handoff.md` 并免复制自动注入开局提示词，或选择 `run_mode='managed'` 在本机后台托管非交互运行。",
       parameters: {
@@ -905,6 +1041,13 @@ export function createChatWorkflowTools(
       name: "propose_archive_release",
       label: "整理归档版本提案",
       category: "Releases",
+      actionMeta: {
+        intent: "archive_release",
+        risk: "destructive",
+        defaultOutputKey: "id",
+        outputFields: ["id", "name"],
+        refreshPreviewBeforeConfirm: true,
+      },
       description:
         "生成「归档发布版本」确认卡片，先实时拉取归档影响预览（受影响的需求与 Workspace 数量、版本号冻结提示与排期顺序校验），由用户确认后归档。",
       parameters: {
@@ -984,6 +1127,13 @@ export function createChatWorkflowTools(
       name: "propose_send_notification",
       label: "整理发送群通知提案",
       category: "Releases",
+      actionMeta: {
+        intent: "send_notification",
+        risk: "external",
+        defaultOutputKey: "release_id",
+        outputFields: ["release_id", "kind"],
+        refreshPreviewBeforeConfirm: true,
+      },
       description:
         "生成「发送版本审查通知 / 推送计划通知」确认卡片：先实时拉取通知正文预览、Webhook 渠道、是否已重复发送与审查报告是否过期，由用户在卡片内核对（必要时勾选过期/重复确认）后发出。",
       parameters: {
@@ -1090,6 +1240,12 @@ export function createChatWorkflowTools(
       name: "propose_manage_repository_group",
       label: "整理管理仓库分组提案",
       category: "Repositories",
+      actionMeta: {
+        intent: "manage_repository_group",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "name", "action"],
+      },
       description:
         "生成「创建 / 更新 / 删除仓库业务模块分组」确认卡片，支持设置分组名称、说明以及主要仓库（建 Workspace 模板默认勾选）与辅助仓库列表。",
       parameters: {
@@ -1298,6 +1454,477 @@ export function createChatWorkflowTools(
               changes,
             },
           },
+        };
+      },
+    },
+    {
+      name: "get_workspace_artifacts",
+      label: "读取 Workspace 统一产出物",
+      category: "Workspaces",
+      description:
+        "只读工具：聚合读取指定 Workspace（或需求关联 Workspace）在当前电脑上的 5 类产出物：外部/托管 Agent 的 Plan 方案与 Plan-vs-Diff 对账结果、多仓 Git Diff 与新增文件（含 DDL/配置/依赖风险标签与 Agent 归因）、容器目录非 Git 产物、最近测试/构建验证命令结果，以及待拍板 Decision Gate。",
+      parameters: {
+        type: "object",
+        properties: {
+          workspace: { type: "string", description: "可选，Workspace ID 或 slug" },
+          requirement: { type: "string", description: "可选，需求编号或 ID" },
+          scope: {
+            type: "string",
+            enum: ["working_tree", "vs_base"],
+            description:
+              "可选，Diff 范围：working_tree（未提交改动，默认）或 vs_base（相对基线全部改动）",
+          },
+        },
+      },
+      execute: async (args) => {
+        const state = loadState();
+        const homeDir = options.home || stateDirectory();
+        const scope: GitDiffScope = args.scope === "vs_base" ? "vs_base" : "working_tree";
+        const { workspaces, requirement } = await resolveTargetWorkspacesForRead(apiOrigin, args);
+        if (!workspaces.length) {
+          return {
+            summary: requirement
+              ? `需求 ${requirement.key} 尚未关联 Workspace`
+              : "未找到关联 Workspace",
+            data: { workspaces: [] },
+          };
+        }
+        const results = await Promise.all(
+          workspaces.slice(0, 3).map(async (ws) => {
+            const mount = state.mounts[ws.id];
+            if (!mount?.directory || !fs.existsSync(mount.directory)) {
+              return { id: ws.id, slug: ws.slug, mounted: false };
+            }
+            const input = await buildWorkspaceArtifactsInput({
+              apiOrigin,
+              home: homeDir,
+              state,
+              workspaceId: ws.id,
+              scope,
+              orchestrationManager: options.orchestrationManager,
+            });
+            const snapshot = await collectWorkspaceArtifacts(input);
+            return {
+              id: ws.id,
+              slug: ws.slug,
+              mounted: true,
+              scope: snapshot.scope,
+              summary: snapshot.summary,
+              plans: snapshot.plans.slice(0, 8).map((p) => ({
+                id: p.id,
+                title: p.title,
+                source: p.source,
+                tool: p.toolLabel,
+                status: p.status,
+                pinned: p.pinned,
+                updated_at: p.updatedAt,
+                excerpt: p.previewExcerpt,
+                reconciliation: p.reconciliation
+                  ? {
+                      planned: p.reconciliation.plannedFiles.length,
+                      matched: p.reconciliation.matchedChanged.length,
+                      untouched: p.reconciliation.untouchedPlanned.slice(0, 10),
+                      unplanned: p.reconciliation.unplannedChanged.slice(0, 10),
+                    }
+                  : null,
+              })),
+              changed_files: snapshot.diffs.slice(0, 30).map((d) => ({
+                repo: d.repoAlias,
+                path: d.path,
+                status: d.status,
+                insertions: d.insertions,
+                deletions: d.deletions,
+                is_new: d.isNewFile,
+                risk_tags: d.riskTags,
+                attributed_to: d.attributedTo?.label || null,
+              })),
+              new_files: snapshot.newFiles.slice(0, 20).map((f) => `${f.repoAlias}:${f.path}`),
+              container_files: snapshot.containerFiles.slice(0, 12).map((c) => ({
+                rel_path: c.relPath,
+                kind: c.kind,
+                category: c.category,
+              })),
+              verifications: snapshot.verifications.slice(0, 6).map((v) => ({
+                command: v.command,
+                status: v.status,
+                tool: v.toolLabel,
+                timestamp: v.timestamp,
+              })),
+            };
+          }),
+        );
+        return {
+          summary: `已聚合 ${results.length} 个 Workspace 的 5 类产出物（范围：${scope}）`,
+          data: { scope, workspaces: results },
+        };
+      },
+    },
+    {
+      name: "propose_dispatch_workers",
+      label: "编排派发多子 Agent 任务",
+      category: "Workspaces",
+      actionMeta: {
+        intent: "dispatch_workers",
+        risk: "normal",
+        defaultOutputKey: "batch_id",
+        outputFields: [
+          "batch_id",
+          "workspace_id",
+          "workspace_slug",
+          "worker_count",
+          "batch_status",
+        ],
+      },
+      description:
+        "生成可编辑的「主/子 Agent 多任务编排」确认卡片（dispatch_workers）：支持按仓库拆分并行子任务、通过 depends_on 声明先后依赖、同仓写任务自动写锁排队（只读 plan 可并发），可选开启主 Agent 自动验收打回上限，并通过本机回环回调支持子 Agent 实时上报 Plan 与 Decision Gate 提问。",
+      parameters: {
+        type: "object",
+        properties: {
+          workspace: { type: "string", description: "必填，目标 Workspace ID 或 slug" },
+          title: { type: "string", description: "可选，整批编排标题" },
+          goal: { type: "string", description: "可选，整批编排总体目标与验收关注点" },
+          auto_review_enabled: {
+            type: "boolean",
+            description: "可选，是否开启主 Agent 自动验收打回，默认 false（由用户在卡片勾选确认）",
+          },
+          max_retries: {
+            type: "number",
+            description: "可选，自动验收打回单任务最大重试轮数（1~3，默认 1）",
+          },
+          workers: {
+            type: "array",
+            minItems: 1,
+            maxItems: 10,
+            description: "子 Agent 任务数组",
+            items: {
+              type: "object",
+              properties: {
+                task_key: {
+                  type: "string",
+                  description: "可选任务标识，如 backend / frontend / w1",
+                },
+                role: {
+                  type: "string",
+                  description: "角色名称，如 后端开发 / 前端联调 / 代码审查",
+                },
+                title: { type: "string", description: "子任务短标题" },
+                repository: {
+                  type: "string",
+                  description: "可选，目标仓库别名（留空则作用于整 Workspace）",
+                },
+                agent_id: {
+                  type: "string",
+                  enum: ["claude", "grok", "codex", "antigravity"],
+                  description:
+                    "推荐，指定统一 Worker 执行引擎（claude / grok / codex / antigravity），将优先走标准 ACP 双向协议通道",
+                },
+                tool: {
+                  type: "string",
+                  enum: ["claudecode-cli", "cursor-cli", "grok-cli", "codex-cli", "opencode-cli"],
+                  description: "可选兼容字段，留空时由 agent_id 自动推导或选用本机已安装 CLI",
+                },
+                permission_mode: {
+                  type: "string",
+                  enum: ["plan", "edit", "auto"],
+                  description:
+                    "可选，权限档位：plan（只读分析）、edit（编辑代码，默认）、auto（高危全自动）",
+                },
+                prompt: { type: "string", description: "必填，派发给该子 Agent 的具体任务指令" },
+                depends_on: {
+                  type: "array",
+                  items: { type: "string" },
+                  description: "可选，前置依赖的 task_key 列表",
+                },
+              },
+              required: ["prompt"],
+            },
+          },
+        },
+        required: ["workspace", "workers"],
+      },
+      execute: async (args) => {
+        const state = loadState();
+        const [allWorkspaces, repositories] = await Promise.all([
+          fetchAllApiPages<WorkspaceDto>(apiOrigin, "/api/workspaces"),
+          fetchAllApiPages<RepositoryDto>(apiOrigin, "/api/repositories"),
+        ]);
+        const target = resolveWorkspaceStrict(
+          allWorkspaces.filter((item) => !item.archived_at),
+          String(args.workspace || ""),
+          "编排派发",
+        );
+        const mount = state.mounts[target.id];
+        if (!mount?.directory || !fs.existsSync(mount.directory)) {
+          throw new Error(`Workspace ${target.slug} 尚未挂载到本机，请先挂载后再派发子 Agent`);
+        }
+        const rawWorkers = Array.isArray(args.workers)
+          ? (args.workers as Array<Record<string, unknown>>)
+          : [];
+        if (!rawWorkers.length) throw new Error("请至少编排 1 个子 Agent 任务");
+
+        const availability = detectIdeAvailability(state.tools);
+        const preferredCli: ManagedCliTool =
+          (
+            [
+              "claudecode-cli",
+              "cursor-cli",
+              "grok-cli",
+              "codex-cli",
+              "opencode-cli",
+            ] as ManagedCliTool[]
+          ).find((id) => availability[id]) ?? "claudecode-cli";
+        const repoById = new Map(repositories.map((r) => [r.id, r]));
+        const availableRepos = (target.repositories ?? []).map((entry) => ({
+          repository_id: entry.repository_id,
+          alias: repoById.get(entry.repository_id)?.alias || entry.repository_id,
+          branch: entry.branch || "",
+        }));
+
+        const builtWorkers = rawWorkers.slice(0, 10).map((raw, idx) => {
+          const prompt = String(raw.prompt || "").trim();
+          if (!prompt) throw new Error(`第 ${idx + 1} 个子任务缺少指令 prompt`);
+          const taskKey = String(raw.task_key || `w${idx + 1}`).trim() || `w${idx + 1}`;
+          const repoQuery = String(raw.repository || "").trim();
+          let repositoryId = "";
+          let repositoryAlias = "";
+          if (repoQuery) {
+            const matched = availableRepos.find(
+              (r) =>
+                r.repository_id === repoQuery || r.alias.toLowerCase() === repoQuery.toLowerCase(),
+            );
+            if (!matched) {
+              throw new Error(
+                `Workspace ${target.slug} 未挂载仓库「${repoQuery}」，可选仓库：${availableRepos.map((r) => r.alias).join("、") || "无"}`,
+              );
+            }
+            repositoryId = matched.repository_id;
+            repositoryAlias = matched.alias;
+          }
+          const routingAgents = options.workerRouting?.agents ?? [];
+          const explicitAgentId =
+            resolveWorkerAgentId(raw.agent_id) ??
+            (routingAgents.length > 0 ? routingAgents[idx % routingAgents.length] : null);
+          const rawTool = String(raw.tool || "").trim();
+          const tool: ManagedCliTool = isManagedCliTool(rawTool)
+            ? rawTool
+            : explicitAgentId
+              ? workerAgentIdToLegacyCliTool(explicitAgentId)
+              : preferredCli;
+          const permissionMode = normalizePermissionMode(
+            raw.permission_mode ?? options.workerRouting?.permissionMode ?? "edit",
+          );
+          const dependsOn = Array.isArray(raw.depends_on)
+            ? raw.depends_on.map((d) => String(d).trim()).filter(Boolean)
+            : [];
+          return {
+            task_key: taskKey,
+            role:
+              String(raw.role || "").trim() ||
+              (repositoryAlias ? `${repositoryAlias} 开发` : `子 Agent ${idx + 1}`),
+            title: String(raw.title || "").trim() || prompt.slice(0, 64),
+            ...(repositoryId
+              ? { repository_id: repositoryId, repository_alias: repositoryAlias }
+              : {}),
+            ...(explicitAgentId ? { agent_id: explicitAgentId } : {}),
+            tool,
+            permission_mode: permissionMode,
+            prompt,
+            depends_on: dependsOn,
+          };
+        });
+
+        const title =
+          String(args.title || "").trim() ||
+          `编排 ${builtWorkers.length} 个子 Agent 协同推进 ${target.slug}`;
+        const goal = String(args.goal || "").trim();
+        const autoReviewEnabled = Boolean(args.auto_review_enabled);
+        const maxRetries =
+          typeof args.max_retries === "number"
+            ? Math.min(3, Math.max(1, Math.round(args.max_retries)))
+            : 1;
+
+        return {
+          summary: `已生成主/子 Agent 编排确认卡片：${title}（共 ${builtWorkers.length} 个子任务）`,
+          data: {
+            workspace_id: target.id,
+            workspace_slug: target.slug,
+            worker_count: builtWorkers.length,
+          },
+          proposal: {
+            intent: "dispatch_workers",
+            title,
+            payload: {
+              workspace_id: target.id,
+              workspace_slug: target.slug,
+              ...(options.sessionId ? { parent_session_id: options.sessionId } : {}),
+              title,
+              goal,
+              auto_review_enabled: autoReviewEnabled,
+              max_retries: maxRetries,
+              workers: builtWorkers,
+            },
+            preview: {
+              workspace_slug: target.slug,
+              workspace_description: target.description || "",
+              available_repositories: availableRepos,
+              worker_count: builtWorkers.length,
+              has_auto_permission: builtWorkers.some((w) => w.permission_mode === "auto"),
+              ...(options.workerRouting?.agents?.length
+                ? { selected_agents: options.workerRouting.agents }
+                : {}),
+              ...(options.workerRouting?.autoDispatch ? { auto_dispatch_requested: true } : {}),
+            },
+          },
+        };
+      },
+    },
+    {
+      name: "inspect_worker_batch",
+      label: "查看主/子 Agent 编排状态",
+      category: "Workspaces",
+      description:
+        "只读工具：查看指定编排批次（batch_id）或 Workspace 最近编排批次下各子 Agent 的执行态、写锁排队、汇报 Plan、验收历史与待拍板 Decision Gate 提问；传入 worker_task_key 与 offset 可直接读取超长报告的剩余正文切片，无需重复派发调研。",
+      parameters: {
+        type: "object",
+        properties: {
+          batch_id: { type: "string", description: "可选，编排批次 ID" },
+          workspace: { type: "string", description: "可选，Workspace ID 或 slug" },
+          worker_task_key: {
+            type: "string",
+            description: "可选，指定单个子任务 task_key 以读取其完整报告切片",
+          },
+          offset: {
+            type: "number",
+            description: "可选，仅配合 worker_task_key 使用，从第几个字符开始切片读取，默认 0",
+          },
+          limit: {
+            type: "number",
+            description:
+              "可选，仅配合 worker_task_key 使用，最多返回字符数（上限 20000），默认 14000",
+          },
+        },
+      },
+      execute: async (args) => {
+        if (!options.orchestrationManager) {
+          return { summary: "当前客户端未启用编排调度器", data: { batches: [] } };
+        }
+        const clientHome = options.home || path.join(os.homedir(), ".cwm-client");
+        const enrichBatch = (
+          batch: ReturnType<NonNullable<typeof options.orchestrationManager>["getBatch"]>,
+        ) => {
+          if (!batch) return batch;
+          return {
+            ...batch,
+            workers: batch.workers.map((w) => {
+              const hb = readWorkerSessionHeartbeat(clientHome, w.workerSessionId, w.startedAt);
+              return hb ? { ...w, live_activity: hb } : w;
+            }),
+          };
+        };
+        const batchId = String(args.batch_id || "").trim();
+        const workerTaskKey = String(args.worker_task_key || "").trim();
+        if (batchId) {
+          const batch = options.orchestrationManager.getBatch(batchId);
+          if (!batch) throw new Error(`未找到编排批次 ${batchId}`);
+          if (workerTaskKey) {
+            const target = batch.workers.find(
+              (w) => w.taskKey === workerTaskKey || w.dispatchId === workerTaskKey,
+            );
+            if (!target) throw new Error(`批次 ${batchId} 中未找到子任务 ${workerTaskKey}`);
+            let fullText = "";
+            for (const p of target.reportedPlans) {
+              if (p.absPath && fs.existsSync(p.absPath)) {
+                try {
+                  fullText = fs.readFileSync(p.absPath, "utf8");
+                  if (fullText.trim()) break;
+                } catch {
+                  // try next
+                }
+              }
+            }
+            if (!fullText && target.workerSessionId) {
+              const sessionPath = path.join(
+                clientHome,
+                "worker-sessions",
+                `${target.workerSessionId}.json`,
+              );
+              if (fs.existsSync(sessionPath)) {
+                try {
+                  const rec = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as {
+                    finalSummary?: string;
+                  };
+                  if (rec.finalSummary) fullText = rec.finalSummary;
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            if (!fullText) fullText = target.workerSummary?.summary || "";
+            const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+            const limit = Math.min(20_000, Math.max(500, Math.floor(Number(args.limit) || 14_000)));
+            const slice = fullText.slice(offset, offset + limit);
+            return {
+              summary: `已读取子任务 ${target.taskKey} 报告切片（${offset}~${offset + slice.length}/${fullText.length} 字符）`,
+              data: {
+                batch_id: batch.batchId,
+                worker_task_key: target.taskKey,
+                role: target.role,
+                title: target.title,
+                status: target.status,
+                total_chars: fullText.length,
+                offset,
+                returned_chars: slice.length,
+                has_more: offset + slice.length < fullText.length,
+                content: slice,
+              },
+            };
+          }
+          return {
+            summary: `批次「${batch.title}」当前状态：${batch.status}（${batch.workers.length} 个子任务）`,
+            data: { batches: [enrichBatch(batch)] },
+          };
+        }
+        const { workspaces } = await resolveTargetWorkspacesForRead(apiOrigin, args);
+        const batches = workspaces.flatMap((ws) =>
+          options
+            .orchestrationManager!.listBatches({ workspaceId: ws.id })
+            .slice(0, 5)
+            .map((b) => enrichBatch(b)),
+        );
+        return {
+          summary: `共查询到 ${batches.length} 条主/子 Agent 编排批次`,
+          data: { batches },
+        };
+      },
+    },
+    {
+      name: "answer_worker_decision",
+      label: "回复子 Agent 阻塞提问",
+      category: "Workspaces",
+      description:
+        "当用户在对话中明确给出了某个待拍板 Decision Gate（decision_id）的答案时，提交答复以立即唤醒挂起等待中的子 Agent 继续执行。",
+      parameters: {
+        type: "object",
+        properties: {
+          decision_id: { type: "string", description: "必填，待拍板的决策单 ID（dec-...）" },
+          answer: { type: "string", description: "必填，用户的明确拍板结论或答复内容" },
+        },
+        required: ["decision_id", "answer"],
+      },
+      execute: async (args) => {
+        if (!options.orchestrationManager) {
+          throw new Error("当前客户端未启用编排调度器");
+        }
+        const decisionId = String(args.decision_id || "").trim();
+        const answer = String(args.answer || "").trim();
+        const updated = options.orchestrationManager.answerDecision(
+          decisionId,
+          answer,
+          "supervisor",
+        );
+        return {
+          summary: `已将答复回传给子 Agent「${updated.workerTitle}」，继续执行中`,
+          data: { decision: updated },
         };
       },
     },

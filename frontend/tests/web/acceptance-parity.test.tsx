@@ -294,7 +294,8 @@ test("虚拟 Workspace 展示远端提交记录且删除走后端 DELETE 接口"
   );
   expect(await screen.findByText("feat: remote commit")).toBeTruthy();
   expect(screen.queryByText(/创建人 未记录/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多工作区操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
   fireEvent.change(screen.getByLabelText("输入 ws-virtual-demo 确认"), {
     target: { value: "ws-virtual-demo" },
   });

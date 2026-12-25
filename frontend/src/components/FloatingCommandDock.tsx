@@ -1,27 +1,41 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowUp, AtSign, Sparkles, X } from "lucide-react";
 import {
-  ArrowUp,
-  AtSign,
-  CornerDownLeft,
-  FileText,
-  GitBranch,
-  LayoutGrid,
-  Sparkles,
-  Tag,
-  User,
-  X,
-} from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { ChatMention } from "../api/chat.ts";
-import { buildChatHandoffState } from "../lib/agent-handoff.ts";
+import {
+  startAgentTurnDetached,
+  useAgentSkills,
+  useCreateChatSession,
+  type AgentSkillSummary,
+  type ChatMention,
+  type ChatPageContextPayload,
+} from "../api/chat.ts";
 import {
   addQuickDockMention,
-  clearLastActiveSession,
-  clearQuickDockMentions,
-  removeQuickDockMention,
+  clearQuickDockDraft,
+  clearSessionRunning,
+  ensureChatTab,
+  markSessionRunning,
+  markSessionUnreadCompleted,
+  recordDockSession,
+  setLastActiveSession,
+  setQuickDockInput,
+  setQuickDockInputAndMentions,
+  setQuickDockSkillId,
   setQuickDockTarget,
+  setQuickDockWorkerRouting,
+  updateLastActiveSessionTitle,
   useChatWorkspaceState,
 } from "../lib/chat-draft-store.ts";
+import { dispatchClientUiEffects } from "../lib/client-effects.ts";
 import {
   ENTITY_QUICK_ACTIONS,
   ENTITY_TYPE_LABELS,
@@ -30,20 +44,44 @@ import {
   useActiveDraggedEntity,
   type EntityQuickAction,
 } from "../lib/entity-dnd.ts";
-import { SessionRunningSpinner, useRunningChatSessions } from "./SessionRunningIndicator.tsx";
+import {
+  findAtomicBackspaceMention,
+  hasPromptTextBeyondMentions,
+  reconcileMentionsWithText,
+} from "../lib/inline-mentions.ts";
+import { summarizeSessionTitle } from "../lib/session-title.ts";
+import {
+  ComposerMentionPopover,
+  ComposerSkillPopover,
+  detectComposerTrigger,
+  filterMentionCandidates,
+  filterSkillCandidates,
+  useComposerMentionCandidates,
+  type MentionCandidate,
+} from "./ComposerTriggerMenus.tsx";
+import { ActiveWorkerRoutingBadge, ComposerWorkerSelector } from "./ComposerWorkerSelector.tsx";
+import { DockSessionPillsBar } from "./DockSessionPillsBar.tsx";
+import { InlineMentionTextarea } from "./InlineMentionTextarea.tsx";
 import { StageManagerPopover, StageOrbTrigger } from "./StageManagerMenu.tsx";
+import { notify } from "./Ui.tsx";
 
-function DockMentionIcon({ type }: { type: ChatMention["type"] }) {
-  if (type === "requirement") return <FileText size={12} />;
-  if (type === "repository") return <GitBranch size={12} />;
-  if (type === "workspace") return <LayoutGrid size={12} />;
-  if (type === "member") return <User size={12} />;
-  return <Tag size={12} />;
-}
-
-function truncateSessionLabel(title: string, maxChars = 16): string {
+function truncateSessionLabel(title: string, maxChars = 14): string {
   const clean = title.trim() || "对话";
   return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}…` : clean;
+}
+
+function derivePageContext(pathname: string): ChatPageContextPayload | null {
+  const wsMatch = /^\/workspaces\/([^/?#]+)/.exec(pathname);
+  if (wsMatch) return { path: pathname, workspace_id: decodeURIComponent(wsMatch[1]) };
+  const reqMatch = /^\/requirements\/([^/?#]+)/.exec(pathname);
+  if (reqMatch) return { path: pathname, requirement_id: decodeURIComponent(reqMatch[1]) };
+  const verMatch = /^\/versions\/([^/?#]+)/.exec(pathname);
+  if (verMatch && verMatch[1] !== "unscheduled") {
+    return { path: pathname, release_id: decodeURIComponent(verMatch[1]) };
+  }
+  const repoMatch = /^\/repositories\/([^/?#]+)/.exec(pathname);
+  if (repoMatch) return { path: pathname, repository_id: decodeURIComponent(repoMatch[1]) };
+  return null;
 }
 
 function QuickGlassInput({
@@ -57,65 +95,462 @@ function QuickGlassInput({
   onEditingChange: (editing: boolean) => void;
   onDragOverStateChange: (over: boolean) => void;
 }) {
+  const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const createSession = useCreateChatSession();
   const chatWorkspace = useChatWorkspaceState();
-  const lastActiveSession = chatWorkspace.lastActiveSession;
-  const quickMentions = chatWorkspace.quickDockMentions;
-  const quickTarget = chatWorkspace.quickDockTarget;
-  const effectiveTarget = lastActiveSession && quickTarget === "active" ? "active" : "new";
-  const targetRoute =
-    effectiveTarget === "active" && lastActiveSession ? `/chat/${lastActiveSession.id}` : "/chat";
 
-  const [value, setValue] = useState("");
+  const lastActiveSession = chatWorkspace.lastActiveSession;
+  const value = chatWorkspace.quickDockInput;
+  const skillId = chatWorkspace.quickDockSkillId;
+  const quickMentions = useMemo(
+    () => reconcileMentionsWithText(value, chatWorkspace.quickDockMentions),
+    [value, chatWorkspace.quickDockMentions],
+  );
+  const workerAgents = chatWorkspace.quickDockWorkerAgents;
+  const permissionMode = chatWorkspace.quickDockPermissionMode;
+  const autoDispatch = chatWorkspace.quickDockAutoDispatch;
+  const quickTarget = chatWorkspace.quickDockTarget;
+  const focusNonce = chatWorkspace.quickDockFocusNonce;
+
+  const effectiveTarget = lastActiveSession && quickTarget === "active" ? "active" : "new";
+
   const [focused, setFocused] = useState(false);
+  const [pulseHighlight, setPulseHighlight] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionStart, setMentionStart] = useState(-1);
+  const [skillQuery, setSkillQuery] = useState<string | null>(null);
+  const [skillStart, setSkillStart] = useState(-1);
+  const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const menuPopoverRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
-  const editing = focused || value.trim().length > 0 || quickMentions.length > 0;
+  const lastFocusNonceRef = useRef(focusNonce);
+
+  const mentionCandidates = useComposerMentionCandidates(mentionQuery !== null);
+  const skillsQuery = useAgentSkills(focused || skillQuery !== null);
+  const skills = skillsQuery.data?.items ?? [];
+  const activeSkillSummary = useMemo(
+    () => (skillId ? (skills.find((item) => item.id === skillId) ?? null) : null),
+    [skillId, skills],
+  );
+  const filteredMentions = useMemo(() => {
+    const preferredType =
+      activeSkillSummary && activeSkillSummary.targetEntity !== "none"
+        ? activeSkillSummary.targetEntity
+        : null;
+    return filterMentionCandidates(mentionCandidates, mentionQuery, preferredType);
+  }, [mentionCandidates, mentionQuery, activeSkillSummary]);
+  const filteredSkills = useMemo(
+    () => filterSkillCandidates(skills, skillQuery),
+    [skills, skillQuery],
+  );
+
+  const editing =
+    focused ||
+    value.trim().length > 0 ||
+    quickMentions.length > 0 ||
+    Boolean(skillId) ||
+    workerAgents.length > 0 ||
+    mentionQuery !== null ||
+    skillQuery !== null;
   const latestMention = quickMentions[quickMentions.length - 1] ?? null;
   const quickSuggestions: EntityQuickAction[] = latestMention
     ? (ENTITY_QUICK_ACTIONS[latestMention.type] ?? []).slice(0, 3)
     : [];
+  const hasExtraPromptText = useMemo(
+    () => hasPromptTextBeyondMentions(value, quickMentions),
+    [value, quickMentions],
+  );
 
   useEffect(() => {
     onEditingChange(editing);
   }, [editing, onEditingChange]);
 
   useEffect(() => {
-    if (!editing) return;
+    if (mentionQuery === null && skillQuery === null) return;
+    const closeMenus = () => {
+      setMentionQuery(null);
+      setMentionStart(-1);
+      setSkillQuery(null);
+      setSkillStart(-1);
+    };
     const handleOutside = (event: MouseEvent) => {
-      const target = event.target as Node | null;
+      const target = event.target as HTMLElement | null;
       if (!target) return;
-      if (wrapperRef.current?.contains(target)) return;
-      if (!value.trim() && quickMentions.length === 0) setFocused(false);
+      if (menuPopoverRef.current?.contains(target)) return;
+      if (inputRef.current?.contains(target)) return;
+      if (target.closest(".glass-quick-chip")) return;
+      closeMenus();
     };
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
-  }, [editing, value, quickMentions.length]);
+  }, [mentionQuery, skillQuery]);
 
-  function submitQuick(opts?: {
-    text?: string;
-    skillId?: string;
-    autoSend?: boolean;
-    overrideTarget?: string;
-  }) {
-    const text = (opts?.text ?? value).trim();
-    const mentionsToSend = [...quickMentions];
-    const hasSkill = Boolean(opts?.skillId);
-    if (!text && !hasSkill && mentionsToSend.length === 0) return;
-    const shouldAutoSend = opts?.autoSend !== undefined ? opts.autoSend : Boolean(text || hasSkill);
-    const dest = opts?.overrideTarget || targetRoute;
-    setValue("");
-    setFocused(false);
-    if (mentionsToSend.length > 0) clearQuickDockMentions();
-    navigate(dest, {
-      state: buildChatHandoffState({
-        ...(text ? { prefillInput: text } : {}),
-        ...(mentionsToSend.length > 0 ? { prefillMentions: mentionsToSend } : {}),
-        ...(opts?.skillId ? { prefillSkillId: opts.skillId } : {}),
-        ...(shouldAutoSend ? { autoSend: true } : {}),
-      }),
+  // 原地「带入对话」时聚焦展开底部浮窗，并给出柔和脉动提示
+  useEffect(() => {
+    if (focusNonce === lastFocusNonceRef.current) return;
+    lastFocusNonceRef.current = focusNonce;
+    setFocused(true);
+    setPulseHighlight(true);
+    onFocusComposer();
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
     });
+    const timer = window.setTimeout(() => setPulseHighlight(false), 950);
+    return () => window.clearTimeout(timer);
+  }, [focusNonce, onFocusComposer]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const handleOutside = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (wrapperRef.current?.contains(target)) return;
+      if (target.closest(".worker-selector-popover, .stage-stack-popover, .chat-mention-popover")) {
+        return;
+      }
+      if (
+        !value.trim() &&
+        quickMentions.length === 0 &&
+        !skillId &&
+        workerAgents.length === 0 &&
+        mentionQuery === null &&
+        skillQuery === null
+      ) {
+        setFocused(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [
+    editing,
+    value,
+    quickMentions.length,
+    skillId,
+    workerAgents.length,
+    mentionQuery,
+    skillQuery,
+  ]);
+
+  function detectTriggers(text: string, cursor: number) {
+    const match = detectComposerTrigger(text, cursor, skills.length > 0 || skillQuery !== null);
+    if (match?.kind === "mention") {
+      setSkillQuery(null);
+      setSkillStart(-1);
+      setMentionStart(match.start);
+      setMentionQuery(match.query);
+      setActiveIndex(0);
+      return;
+    }
+    if (match?.kind === "skill") {
+      setMentionQuery(null);
+      setMentionStart(-1);
+      setSkillStart(match.start);
+      setSkillQuery(match.query);
+      setActiveIndex(0);
+      return;
+    }
+    setMentionQuery(null);
+    setMentionStart(-1);
+    setSkillQuery(null);
+    setSkillStart(-1);
+  }
+
+  function pickMention(candidate: MentionCandidate) {
+    const cursor = inputRef.current?.selectionStart ?? value.length;
+    const prefix = mentionStart >= 0 ? value.slice(0, mentionStart) : value;
+    const suffix = mentionStart >= 0 ? value.slice(cursor) : "";
+    const inserted = `@${candidate.label} `;
+    const nextText = prefix + inserted + suffix;
+    const nextMention: ChatMention = {
+      type: candidate.type,
+      id: candidate.id,
+      label: candidate.label,
+    };
+    setQuickDockInputAndMentions(nextText, [...quickMentions, nextMention]);
+    setMentionQuery(null);
+    setMentionStart(-1);
+    setFocused(true);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      const pos = prefix.length + inserted.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
+  function pickSkill(skill: AgentSkillSummary) {
+    const cursor = inputRef.current?.selectionStart ?? value.length;
+    const prefix = skillStart >= 0 ? value.slice(0, skillStart) : value;
+    const suffix = skillStart >= 0 ? value.slice(cursor) : "";
+    const nextText = (prefix + suffix).replace(/^\s+/, "");
+    setQuickDockInput(nextText);
+    setQuickDockSkillId(skill.id);
+    setSkillQuery(null);
+    setSkillStart(-1);
+    setFocused(true);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      const pos = nextText.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
+  function triggerQuickMenu(char: "@" | "/") {
+    const el = inputRef.current;
+    const cursor = el?.selectionStart ?? value.length;
+    const spacer = cursor > 0 && !/\s/.test(value[cursor - 1] || "") ? " " : "";
+    const next = value.slice(0, cursor) + spacer + char + value.slice(cursor);
+    const nextPos = cursor + spacer.length + 1;
+    setQuickDockInput(next);
+    setFocused(true);
+    onFocusComposer();
+    if (char === "@") {
+      setSkillQuery(null);
+      setSkillStart(-1);
+      setMentionStart(nextPos - 1);
+      setMentionQuery("");
+    } else {
+      setMentionQuery(null);
+      setMentionStart(-1);
+      setSkillStart(nextPos - 1);
+      setSkillQuery("");
+    }
+    setActiveIndex(0);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(nextPos, nextPos);
+    });
+  }
+
+  function handleQuickKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    const activeMenu =
+      skillQuery !== null && filteredSkills.length > 0
+        ? {
+            count: filteredSkills.length,
+            pick: (idx: number) => pickSkill(filteredSkills[idx] || filteredSkills[0]),
+            close: () => {
+              setSkillQuery(null);
+              setSkillStart(-1);
+            },
+          }
+        : mentionQuery !== null && filteredMentions.length > 0
+          ? {
+              count: filteredMentions.length,
+              pick: (idx: number) => pickMention(filteredMentions[idx] || filteredMentions[0]),
+              close: () => {
+                setMentionQuery(null);
+                setMentionStart(-1);
+              },
+            }
+          : null;
+
+    if (activeMenu) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx + 1) % activeMenu.count);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx - 1 + activeMenu.count) % activeMenu.count);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        activeMenu.pick(activeIndex);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        activeMenu.close();
+        return;
+      }
+    }
+    if (event.key === "Escape" && (mentionQuery !== null || skillQuery !== null)) {
+      event.preventDefault();
+      setMentionQuery(null);
+      setMentionStart(-1);
+      setSkillQuery(null);
+      setSkillStart(-1);
+      return;
+    }
+    if (event.key === "Backspace") {
+      const el = event.currentTarget;
+      const atomic = findAtomicBackspaceMention(
+        value,
+        el.selectionStart ?? value.length,
+        el.selectionEnd ?? value.length,
+        quickMentions,
+      );
+      if (atomic) {
+        event.preventDefault();
+        setQuickDockInputAndMentions(atomic.nextText, atomic.nextMentions);
+        detectTriggers(atomic.nextText, atomic.nextCursor);
+        requestAnimationFrame(() => {
+          el.setSelectionRange(atomic.nextCursor, atomic.nextCursor);
+        });
+        return;
+      }
+      if (!value && skillId) {
+        event.preventDefault();
+        setQuickDockSkillId("");
+        return;
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submitQuick();
+    } else if (event.key === "Escape") {
+      setFocused(false);
+      inputRef.current?.blur();
+    }
+  }
+
+  async function submitQuick(opts?: { text?: string; skillId?: string; autoSend?: boolean }) {
+    if (submitting) return;
+    const rawText = (opts?.text ?? value).trim();
+    const activeSkillId = (opts?.skillId ?? skillId).trim();
+    const mentionsToSend = [...quickMentions];
+    if (!rawText && !activeSkillId && mentionsToSend.length === 0) return;
+
+    if (opts?.autoSend === false) {
+      if (rawText) {
+        const merged = value.trim() ? `${value.trim()} ${rawText}` : rawText;
+        setQuickDockInput(merged);
+      }
+      if (activeSkillId) setQuickDockSkillId(activeSkillId);
+      setFocused(true);
+      requestAnimationFrame(() => inputRef.current?.focus());
+      return;
+    }
+
+    const content = activeSkillId
+      ? rawText.startsWith(`/${activeSkillId}`)
+        ? rawText
+        : rawText
+          ? `/${activeSkillId} ${rawText}`
+          : `/${activeSkillId}`
+      : rawText || "请结合已引用的上下文协助分析处理";
+
+    const routingPayload =
+      workerAgents.length > 0
+        ? {
+            agents: [...workerAgents],
+            permission_mode: permissionMode,
+            auto_dispatch: autoDispatch,
+          }
+        : undefined;
+    const pageContext = derivePageContext(location.pathname);
+
+    setSubmitting(true);
+    try {
+      let targetSessionId =
+        effectiveTarget === "active" && lastActiveSession ? lastActiveSession.id : "";
+      let targetTitle =
+        effectiveTarget === "active" && lastActiveSession ? lastActiveSession.title : "";
+      let isNewlyCreated = false;
+
+      if (!targetSessionId) {
+        isNewlyCreated = true;
+        const candidateTitle = summarizeSessionTitle({
+          content: rawText,
+          mentions: mentionsToSend,
+          skillId: activeSkillId,
+        });
+        const created = await createSession.mutateAsync(candidateTitle);
+        targetSessionId = created.id;
+        targetTitle = created.title || candidateTitle;
+        ensureChatTab(targetSessionId);
+        setLastActiveSession({ id: targetSessionId, title: targetTitle });
+      } else {
+        ensureChatTab(targetSessionId);
+      }
+
+      recordDockSession({ id: targetSessionId, title: targetTitle || "对话" });
+      markSessionRunning(targetSessionId);
+      clearQuickDockDraft();
+      setMentionQuery(null);
+      setMentionStart(-1);
+      setSkillQuery(null);
+      setSkillStart(-1);
+      setFocused(false);
+      inputRef.current?.blur();
+      void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+
+      void startAgentTurnDetached(
+        targetSessionId,
+        {
+          content,
+          mentions: mentionsToSend,
+          ...(activeSkillId ? { skill: { id: activeSkillId } } : {}),
+          ...(isNewlyCreated ? { auto_title: true } : {}),
+          ...(routingPayload ? { worker_routing: routingPayload } : {}),
+          ...(pageContext ? { page_context: pageContext } : {}),
+        },
+        {
+          onTitleUpdated: (title) => {
+            updateLastActiveSessionTitle(targetSessionId, title);
+            recordDockSession({ id: targetSessionId, title });
+            void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+          },
+          onUiEffect: (effect) => {
+            dispatchClientUiEffects([effect], {
+              queryClient,
+              navigate,
+              currentPathname: location.pathname,
+            });
+          },
+          onPersisted: (_msg, title) => {
+            if (title) {
+              updateLastActiveSessionTitle(targetSessionId, title);
+              recordDockSession({ id: targetSessionId, title });
+            }
+          },
+          onDone: () => {
+            clearSessionRunning(targetSessionId);
+            markSessionUnreadCompleted(targetSessionId);
+            void queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+            void queryClient.invalidateQueries({ queryKey: ["chat-session", targetSessionId] });
+            void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+          },
+          onError: (errMsg) => {
+            clearSessionRunning(targetSessionId);
+            void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+            notify(errMsg || "后台对话执行失败", "error", `dock-turn-err-${targetSessionId}`);
+          },
+        },
+      ).catch((err) => {
+        clearSessionRunning(targetSessionId);
+        void queryClient.invalidateQueries({ queryKey: ["agent-active-sessions"] });
+        notify(
+          err instanceof Error ? err.message : "发送后台对话失败",
+          "error",
+          `dock-turn-err-${targetSessionId}`,
+        );
+      });
+    } catch (failure) {
+      notify(
+        failure instanceof Error ? failure.message : "创建对话会话失败",
+        "error",
+        "dock-create-session-err",
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function handleEntityDragEnter(event: DragEvent<HTMLDivElement>) {
@@ -150,48 +585,81 @@ function QuickGlassInput({
     setFocused(true);
     onFocusComposer();
     requestAnimationFrame(() => {
-      inputRef.current?.focus();
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
     });
   }
 
-  const canSubmit = Boolean(value.trim() || quickMentions.length > 0);
+  const canSubmit = Boolean(!submitting && (value.trim() || Boolean(skillId)));
+  const hasModeChips = Boolean(skillId || workerAgents.length > 0);
 
   return (
     <div
       ref={wrapperRef}
-      className={"glass-quick-composer" + (editing ? " is-editing" : "")}
+      className={
+        "glass-quick-composer" +
+        (editing ? " is-editing" : "") +
+        (pulseHighlight ? " is-dock-staged" : "")
+      }
       onDragEnter={handleEntityDragEnter}
       onDragOver={handleEntityDragOver}
       onDragLeave={handleEntityDragLeave}
       onDrop={handleEntityDrop}
     >
-      {quickMentions.length > 0 ? (
-        <div className="glass-dock-mentions" role="list" aria-label="已拖入引用的实体">
-          {quickMentions.map((item) => (
-            <span
-              key={`${item.type}:${item.id}`}
-              className="glass-dock-mention-chip"
-              role="listitem"
-              title={`${ENTITY_TYPE_LABELS[item.type]} · ${item.label}`}
-            >
-              <DockMentionIcon type={item.type} />
-              <span className="glass-dock-mention-label">{item.label}</span>
+      {skillQuery !== null ? (
+        <ComposerSkillPopover
+          popoverRef={menuPopoverRef}
+          items={filteredSkills}
+          activeIndex={activeIndex}
+          onPick={pickSkill}
+        />
+      ) : null}
+
+      {mentionQuery !== null ? (
+        <ComposerMentionPopover
+          popoverRef={menuPopoverRef}
+          items={filteredMentions}
+          activeIndex={activeIndex}
+          onPick={pickMention}
+        />
+      ) : null}
+
+      {hasModeChips ? (
+        <div className="glass-dock-mentions" role="list" aria-label="已选对话模式">
+          {skillId ? (
+            <span className="glass-dock-skill-chip" role="listitem">
+              <Sparkles size={11} />
+              <code>/{skillId}</code>
               <button
                 type="button"
                 className="glass-dock-mention-remove"
-                aria-label={`移除引用 ${item.label}`}
+                aria-label={`移除 Skill /${skillId}`}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => removeQuickDockMention(item.type, item.id)}
+                onClick={() => setQuickDockSkillId("")}
               >
                 <X size={11} />
               </button>
             </span>
-          ))}
+          ) : null}
+          {workerAgents.length > 0 ? (
+            <ActiveWorkerRoutingBadge
+              agents={workerAgents}
+              permissionMode={permissionMode}
+              autoDispatch={autoDispatch}
+              onClear={() => setQuickDockWorkerRouting({ agents: [], autoDispatch: false })}
+            />
+          ) : null}
         </div>
       ) : null}
 
-      {quickMentions.length > 0 && !value.trim() && quickSuggestions.length > 0 ? (
-        <div className="glass-dock-suggestions" role="region" aria-label="拖拽实体快捷指令">
+      {quickMentions.length > 0 &&
+      !hasExtraPromptText &&
+      !skillId &&
+      quickSuggestions.length > 0 ? (
+        <div className="glass-dock-suggestions" role="region" aria-label="实体快捷指令">
           {quickSuggestions.map((action) => (
             <button
               key={action.id}
@@ -199,7 +667,7 @@ function QuickGlassInput({
               className="glass-dock-suggestion-chip"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() =>
-                submitQuick({
+                void submitQuick({
                   text: action.prompt,
                   skillId: action.skillId,
                   autoSend: action.mode === "send",
@@ -214,32 +682,38 @@ function QuickGlassInput({
       ) : null}
 
       <div className="glass-quick-row">
-        <textarea
-          ref={inputRef}
+        <InlineMentionTextarea
+          textareaRef={inputRef}
           rows={1}
-          aria-label="快捷对话输入框"
+          ariaLabel="快捷对话输入框"
+          autoResize={{
+            minHeight: editing ? 36 : 29,
+            maxHeight: 180,
+          }}
           placeholder={
-            quickMentions.length > 0
-              ? `针对已引用实体输入指令，回车发往${effectiveTarget === "active" && lastActiveSession ? `「${truncateSessionLabel(lastActiveSession.title, 12)}」` : "新对话"}…`
+            skillId
+              ? `已选 /${skillId}，补充要求后回车原地后台发送…`
               : editing
-                ? "输入你的想法，按 Enter 发送到 Agent 对话…"
-                : "输入你的想法，或拖动卡片到此处引用…"
+                ? "输入你的想法，支持 @ 引用与 / Skills，Enter 后台发送…"
+                : "输入你的想法，或点击「带入对话」/ 拖动卡片到此处…"
           }
           value={value}
+          mentions={quickMentions}
           onFocus={() => {
             setFocused(true);
             onFocusComposer();
           }}
-          onChange={(event) => setValue(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              submitQuick();
-            } else if (event.key === "Escape") {
-              setFocused(false);
-              inputRef.current?.blur();
+          onChange={(next, cursor) => {
+            setQuickDockInput(next);
+            detectTriggers(next, cursor);
+          }}
+          onSelect={(event) => {
+            if (mentionQuery !== null || skillQuery !== null) {
+              const target = event.currentTarget;
+              detectTriggers(target.value, target.selectionStart ?? target.value.length);
             }
           }}
+          onKeyDown={handleQuickKeyDown}
         />
         {!editing ? (
           <button
@@ -247,7 +721,7 @@ function QuickGlassInput({
             className="glass-inline-send"
             aria-label="发送快捷消息"
             disabled={!canSubmit}
-            onClick={() => submitQuick()}
+            onClick={() => void submitQuick()}
           >
             <ArrowUp size={15} />
           </button>
@@ -259,21 +733,20 @@ function QuickGlassInput({
           <div className="glass-quick-tools">
             <div className="glass-quick-tools-left">
               {embeddedOrbSlot}
+              <ComposerWorkerSelector
+                compact
+                selectedAgents={workerAgents}
+                permissionMode={permissionMode}
+                autoDispatch={autoDispatch}
+                disabled={submitting}
+                onChange={(next) => setQuickDockWorkerRouting(next)}
+              />
               <button
                 type="button"
                 className="glass-quick-chip"
+                title="就地选择应用内 Skills（输入 / 同样触发）"
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  const mentionsToCarry = [...quickMentions];
-                  if (mentionsToCarry.length > 0) clearQuickDockMentions();
-                  setFocused(false);
-                  navigate(targetRoute, {
-                    state: buildChatHandoffState({
-                      prefillInput: "/",
-                      ...(mentionsToCarry.length > 0 ? { prefillMentions: mentionsToCarry } : {}),
-                    }),
-                  });
-                }}
+                onClick={() => triggerQuickMenu("/")}
               >
                 <Sparkles size={13} />
                 <span>Skills</span>
@@ -281,18 +754,9 @@ function QuickGlassInput({
               <button
                 type="button"
                 className="glass-quick-chip"
+                title="就地 @ 引用需求、仓库、Workspace、版本或成员"
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  const mentionsToCarry = [...quickMentions];
-                  if (mentionsToCarry.length > 0) clearQuickDockMentions();
-                  setFocused(false);
-                  navigate(targetRoute, {
-                    state: buildChatHandoffState({
-                      prefillInput: "@",
-                      ...(mentionsToCarry.length > 0 ? { prefillMentions: mentionsToCarry } : {}),
-                    }),
-                  });
-                }}
+                onClick={() => triggerQuickMenu("@")}
               >
                 <AtSign size={13} />
                 <span>引用</span>
@@ -326,7 +790,7 @@ function QuickGlassInput({
                     : "发往：新对话"}
                 </button>
               ) : (
-                <small className="glass-quick-hint">Enter 发送到对话 · Esc 收起</small>
+                <small className="glass-quick-hint">Enter 原地后台发送 · Esc 收起</small>
               )}
               <button
                 type="button"
@@ -334,7 +798,7 @@ function QuickGlassInput({
                 aria-label="发送快捷消息"
                 disabled={!canSubmit}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => submitQuick()}
+                onClick={() => void submitQuick()}
               >
                 <ArrowUp size={15} />
               </button>
@@ -350,17 +814,16 @@ export function FloatingCommandDock({
   placement = "floating",
   editing: controlledEditing,
   renderComposer,
+  aboveSlot,
   belowSlot,
 }: {
   placement?: "centered" | "floating";
   editing?: boolean;
   renderComposer?: (opts: { embeddedOrbSlot: ReactNode; onComposerFocus: () => void }) => ReactNode;
+  aboveSlot?: ReactNode;
   belowSlot?: ReactNode;
 }) {
   const location = useLocation();
-  const navigate = useNavigate();
-  const chatWorkspace = useChatWorkspaceState();
-  const { runningIds } = useRunningChatSessions();
   const activeDraggedEntity = useActiveDraggedEntity();
   const dockRef = useRef<HTMLDivElement | null>(null);
   const dockRowRef = useRef<HTMLDivElement | null>(null);
@@ -371,12 +834,8 @@ export function FloatingCommandDock({
 
   const isEditing = renderComposer ? Boolean(controlledEditing) : quickEditing;
   const onChat = location.pathname === "/" || location.pathname.startsWith("/chat");
-  const lastActiveSession = chatWorkspace.lastActiveSession;
-  const showReturnPill = Boolean(
-    !renderComposer && !onChat && lastActiveSession && !activeDraggedEntity,
-  );
   const showDragBanner = Boolean(!renderComposer && activeDraggedEntity);
-  const lastActiveRunning = Boolean(lastActiveSession && runningIds.has(lastActiveSession.id));
+  const showSessionPills = Boolean(!renderComposer && !onChat && !activeDraggedEntity);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -455,52 +914,7 @@ export function FloatingCommandDock({
         </div>
       ) : null}
 
-      {showReturnPill && lastActiveSession ? (
-        <div className="glass-return-session-bar">
-          <div className="glass-return-session-pill">
-            <button
-              type="button"
-              className="glass-return-session-btn"
-              title={`一键返回对话：${lastActiveSession.title}`}
-              onClick={() => {
-                const pendingMentions = chatWorkspace.quickDockMentions;
-                if (pendingMentions.length > 0) clearQuickDockMentions();
-                navigate(
-                  `/chat/${lastActiveSession.id}`,
-                  pendingMentions.length > 0
-                    ? { state: buildChatHandoffState({ prefillMentions: pendingMentions }) }
-                    : undefined,
-                );
-              }}
-            >
-              {lastActiveRunning ? (
-                <SessionRunningSpinner size={12} />
-              ) : (
-                <CornerDownLeft size={12} />
-              )}
-              <span className="glass-return-session-prefix">返回对话</span>
-              <span className="glass-return-session-dot" aria-hidden="true">
-                ·
-              </span>
-              <strong className="glass-return-session-title">
-                {truncateSessionLabel(lastActiveSession.title, 20)}
-              </strong>
-              {lastActiveRunning ? (
-                <span className="glass-return-session-running">进行中</span>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              className="glass-return-session-dismiss"
-              aria-label="隐藏返回对话提示"
-              title="隐藏快捷返回提示"
-              onClick={() => clearLastActiveSession()}
-            >
-              <X size={11} />
-            </button>
-          </div>
-        </div>
-      ) : null}
+      {aboveSlot ? aboveSlot : showSessionPills ? <DockSessionPillsBar /> : null}
 
       <div ref={dockRowRef} className={"glass-dock-row" + (isEditing ? " is-editing" : "")}>
         <div className="glass-orb-slot" aria-hidden={isEditing || undefined}>

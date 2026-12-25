@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../../api/client.ts";
 import { useArchiveWorkspace, useRestoreWorkspace } from "../../api/hooks.ts";
 import { ModalPortal } from "../../components/Ui.tsx";
@@ -7,22 +7,34 @@ export function ArchiveWorkspaceButton({
   workspaceId,
   slug,
   mode,
+  openNonce,
+  hideTrigger = false,
 }: {
   workspaceId: string;
   slug: string;
   mode: "archive" | "restore";
+  openNonce?: number;
+  hideTrigger?: boolean;
 }) {
   const archive = useArchiveWorkspace();
   const restore = useRestoreWorkspace();
   const action = mode === "restore" ? restore : archive;
   const [open, setOpen] = useState(false);
+  const handledOpenNonceRef = useRef(0);
   const title = mode === "restore" ? "恢复" : "归档";
   const error = action.error instanceof ApiClientError ? action.error.message : "";
+  useEffect(() => {
+    if (!openNonce || openNonce === handledOpenNonceRef.current) return;
+    handledOpenNonceRef.current = openNonce;
+    setOpen(true);
+  }, [openNonce]);
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)}>
-        {mode === "restore" ? "恢复 Workspace" : "归档 Workspace"}
-      </button>
+      {hideTrigger ? null : (
+        <button type="button" onClick={() => setOpen(true)}>
+          {mode === "restore" ? "恢复 Workspace" : "归档 Workspace"}
+        </button>
+      )}
       {open ? (
         <ModalPortal>
           <div className="dialog-overlay" onClick={() => !action.isPending && setOpen(false)} />

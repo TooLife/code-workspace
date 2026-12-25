@@ -37,6 +37,7 @@ function usePagedResource<T>(
   path: string,
   pageSize?: number,
   includeArchived = false,
+  enabled = true,
 ) {
   const extra = includeArchived ? "include_archived=true" : "";
   return useQuery({
@@ -45,16 +46,18 @@ function usePagedResource<T>(
       pageSize
         ? fetchAllPages<T>(path, pageSize, extra)
         : apiFetch<Page<T>>(path + (extra ? "?" + extra : "")),
+    enabled,
     staleTime: 15_000,
   });
 }
 
-export function useRequirements(pageSize?: number, includeArchived = false) {
+export function useRequirements(pageSize?: number, includeArchived = false, enabled = true) {
   return usePagedResource<Requirement>(
     "requirements",
     "/api/requirements",
     pageSize,
     includeArchived,
+    enabled,
   );
 }
 
@@ -365,8 +368,8 @@ export function useRestoreRelease() {
   });
 }
 
-export function useReleases(pageSize?: number, includeArchived = false) {
-  return usePagedResource<Release>("releases", "/api/releases", pageSize, includeArchived);
+export function useReleases(pageSize?: number, includeArchived = false, enabled = true) {
+  return usePagedResource<Release>("releases", "/api/releases", pageSize, includeArchived, enabled);
 }
 
 export function useCreateRepository() {
@@ -437,13 +440,14 @@ export function useRepositoryRequirements(repositoryId: string) {
   });
 }
 
-export function useRepositories(pageSize?: number) {
+export function useRepositories(pageSize?: number, enabled = true) {
   return useQuery({
     queryKey: pageSize ? ["repositories", pageSize] : ["repositories"],
     queryFn: () =>
       pageSize
         ? fetchAllPages<Repository>("/api/repositories", pageSize)
         : apiFetch<Page<Repository>>("/api/repositories"),
+    enabled,
     staleTime: 15_000,
   });
 }
@@ -671,12 +675,13 @@ export function useDeleteWorkspace() {
   });
 }
 
-export function useWorkspaces(pageSize?: number, includeArchived = false) {
+export function useWorkspaces(pageSize?: number, includeArchived = false, enabled = true) {
   return usePagedResource<WorkspaceDefinition>(
     "workspaces",
     "/api/workspaces",
     pageSize,
     includeArchived,
+    enabled,
   );
 }
 

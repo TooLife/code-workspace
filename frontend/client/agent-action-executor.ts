@@ -2,12 +2,15 @@ import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import {
   defaultMcpManager,
+  resolveTaskExpressions,
   sanitizeMcpServerForPublic,
   UpdateConflictError,
   type ChatActionIntent,
+  type ChatAgentTool,
   type ClientUiEffect,
   type FlightRecorder,
   type McpApprovalPolicy,
+  type TaskOutputBindingSource,
   type UpdateManager,
 } from "./runtime/index.ts";
 import { clientBackendFetch } from "./api-client.ts";
@@ -27,6 +30,7 @@ import {
   parseTaskRef,
   resolveOwnerSlug,
   validateRemoteUrl,
+  type ReleaseDto,
   type WorkspaceDto,
 } from "./agent-tool-helpers.ts";
 
@@ -35,6 +39,19 @@ export type SingleActionIntent = Exclude<ChatActionIntent, "task_plan">;
 export type TaskPlanItemStatus =
   "pending" | "waiting_confirm" | "running" | "succeeded" | "partial_failed" | "failed" | "skipped";
 
+export type TaskPlanCompileSpec = {
+  /** 要延迟或刷新调用的目标写工具名 */
+  tool_name: string;
+  /** 原始未求值的工具入参（支持 "$task:<id>.<path>" 与 "${$task:<id>.<path>}" 表达式） */
+  raw_params: Record<string, unknown>;
+  /** 为 true 时，执行到此步前先求值并调用目标工具编译实时 payload 与 preview */
+  deferred: boolean;
+  /** 本节点被下游 "$task:<id>" 简写引用时的默认输出字段 */
+  default_output_key?: string;
+  /** 暂停确认前是否重新编译以刷新实时预览 */
+  refresh_before_confirm?: boolean;
+};
+
 export type TaskPlanItem = {
   id: string;
   intent: SingleActionIntent;
@@ -42,6 +59,8 @@ export type TaskPlanItem = {
   depends_on: string[];
   enabled?: boolean;
   requires_confirm?: boolean;
+  default_output_key?: string;
+  compile?: TaskPlanCompileSpec;
   payload: Record<string, unknown>;
   preview: Record<string, unknown>;
   status: TaskPlanItemStatus;
@@ -70,6 +89,8 @@ export type ActionExecutionContext = {
   recorder?: FlightRecorder;
   updateManager?: UpdateManager;
   pipelineWatcher?: PipelineWatcherManager;
+  /** 按工具名查找对应写操作工具，供通用任务计划执行期延迟编译与暂停前刷新预览使用。 */
+  resolveDelegateTool?: (toolName: string) => ChatAgentTool | undefined;
 };
 
 export type ActionExecuteRequestBody = {
@@ -375,48 +396,184 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
     };
   },
 
-  async schedule_requirement({ apiOrigin }, { payload, preview }) {
-    const requirementId = String(payload.requirement_id || "").trim();
+  async schedule_requirement({ apiOrigin }, { payload, preview, previousResult }) {
     const releaseDate = String(payload.release_date || "").trim();
-    const token = String(payload.token || "").trim();
-    if (!requirementId) throw new Error("缺少待排期的需求 ID");
-    const scheduledRes = await apiJson<{ id: string; name: string; message?: string }>(
-      apiOrigin,
-      `/api/requirements/${encodeURIComponent(requirementId)}/schedule`,
-      {
-        method: "POST",
-        body: JSON.stringify({ release_date: releaseDate, token }),
-      },
-    );
-    if (scheduledRes.status === 409) {
-      const fresh = await apiJson<{ summary?: string; token?: string; changes?: unknown[] }>(
-        apiOrigin,
-        `/api/requirements/${encodeURIComponent(requirementId)}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
-      );
-      if (fresh.ok) {
-        return {
-          status: "pending",
-          payload: { ...payload, token: fresh.body.token || "" },
-          preview: {
-            ...preview,
-            summary: fresh.body.summary || "",
-            changes: fresh.body.changes || [],
-          },
-          error_message: "版本排期刚刚发生变化，已刷新最新版本号预览，请再次确认执行。",
-        };
+    const rawItems = Array.isArray(payload.requirements)
+      ? (payload.requirements as Array<{
+          requirement_id?: unknown;
+          requirement_key?: unknown;
+          requirement_title?: unknown;
+        }>)
+      : [];
+    const items =
+      rawItems.length > 0
+        ? rawItems
+            .map((item) => ({
+              requirement_id: String(item.requirement_id || "").trim(),
+              requirement_key: String(item.requirement_key || "").trim(),
+              requirement_title: String(item.requirement_title || "").trim(),
+            }))
+            .filter((item) => Boolean(item.requirement_id))
+        : [
+            {
+              requirement_id: String(payload.requirement_id || "").trim(),
+              requirement_key: String(
+                payload.requirement_key || preview.requirement_key || "",
+              ).trim(),
+              requirement_title: String(
+                payload.requirement_title || preview.requirement_title || "",
+              ).trim(),
+            },
+          ].filter((item) => Boolean(item.requirement_id));
+
+    if (items.length === 0) throw new Error("缺少待排期的需求 ID");
+
+    const completedIds: string[] = Array.isArray(previousResult?.completed_requirement_ids)
+      ? (previousResult.completed_requirement_ids as unknown[])
+          .map((id) => String(id || "").trim())
+          .filter(Boolean)
+      : [];
+    const completedKeys: string[] = Array.isArray(previousResult?.completed_requirement_keys)
+      ? (previousResult.completed_requirement_keys as unknown[])
+          .map((k) => String(k || "").trim())
+          .filter(Boolean)
+      : [];
+    const completedSet = new Set(completedIds);
+    let lastReleaseId = typeof previousResult?.id === "string" ? previousResult.id.trim() : "";
+    let lastReleaseName =
+      typeof previousResult?.name === "string" ? previousResult.name.trim() : "";
+    let executedInThisCall = 0;
+
+    const buildPartialOutcome = (
+      failedItem: { requirement_id: string; requirement_key: string },
+      reason: string,
+    ): SingleActionOutcome => {
+      const remaining = items.filter((entry) => !completedSet.has(entry.requirement_id));
+      const doneText = completedKeys.length
+        ? completedKeys.join("、")
+        : `${completedIds.length} 条需求`;
+      const failedLabel = failedItem.requirement_key || failedItem.requirement_id;
+      return {
+        status: "partial_failed",
+        result: {
+          ...(lastReleaseId ? { id: lastReleaseId } : {}),
+          ...(lastReleaseName ? { name: lastReleaseName } : {}),
+          release_date: releaseDate,
+          completed_requirement_ids: completedIds,
+          completed_requirement_keys: completedKeys,
+          remaining_requirement_ids: remaining.map((r) => r.requirement_id),
+          remaining_requirement_keys: remaining
+            .map((r) => r.requirement_key || r.requirement_id)
+            .filter(Boolean),
+          failed_requirement_id: failedItem.requirement_id,
+          ...(failedItem.requirement_key
+            ? { failed_requirement_key: failedItem.requirement_key }
+            : {}),
+          ...(lastReleaseId
+            ? {
+                href: `/versions/${lastReleaseId}`,
+                label: `查看版本 ${lastReleaseName || releaseDate}`,
+              }
+            : {}),
+        },
+        error_message: `已关联 ${doneText}；关联 ${failedLabel} 失败：${reason}（可发送 resume 或点击重试从断点继续）`,
+      };
+    };
+
+    for (const item of items) {
+      if (completedSet.has(item.requirement_id)) continue;
+
+      const isFirstOverall = completedIds.length === 0 && executedInThisCall === 0;
+      let tokenToUse = isFirstOverall ? String(payload.token || "").trim() : "";
+
+      if (!tokenToUse) {
+        const freshPreview = await apiJson<{ token?: string; message?: string }>(
+          apiOrigin,
+          `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
+        );
+        if (!freshPreview.ok) {
+          const msg =
+            freshPreview.body.message || `刷新版本号排期预览失败（HTTP ${freshPreview.status}）`;
+          if (completedIds.length > 0) return buildPartialOutcome(item, msg);
+          throw new Error(msg);
+        }
+        tokenToUse = String(freshPreview.body.token || "").trim();
       }
+
+      let scheduledRes = await apiJson<{ id: string; name: string; message?: string }>(
+        apiOrigin,
+        `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule`,
+        {
+          method: "POST",
+          body: JSON.stringify({ release_date: releaseDate, token: tokenToUse }),
+        },
+      );
+
+      if (scheduledRes.status === 409) {
+        const fresh = await apiJson<{
+          summary?: string;
+          token?: string;
+          changes?: unknown[];
+          message?: string;
+        }>(
+          apiOrigin,
+          `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
+        );
+        if (isFirstOverall) {
+          if (fresh.ok) {
+            return {
+              status: "pending",
+              payload: { ...payload, token: fresh.body.token || "" },
+              preview: {
+                ...preview,
+                summary: fresh.body.summary || "",
+                changes: fresh.body.changes || [],
+              },
+              error_message: "版本排期刚刚发生变化，已刷新最新版本号预览，请再次确认执行。",
+            };
+          }
+        } else if (fresh.ok && fresh.body.token) {
+          scheduledRes = await apiJson<{ id: string; name: string; message?: string }>(
+            apiOrigin,
+            `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule`,
+            {
+              method: "POST",
+              body: JSON.stringify({ release_date: releaseDate, token: fresh.body.token }),
+            },
+          );
+        }
+      }
+
+      if (!scheduledRes.ok) {
+        const msg = scheduledRes.body.message || `安排排期失败（HTTP ${scheduledRes.status}）`;
+        if (completedIds.length > 0) return buildPartialOutcome(item, msg);
+        throw new Error(msg);
+      }
+
+      executedInThisCall += 1;
+      completedSet.add(item.requirement_id);
+      completedIds.push(item.requirement_id);
+      if (item.requirement_key && !completedKeys.includes(item.requirement_key)) {
+        completedKeys.push(item.requirement_key);
+      }
+      lastReleaseId = scheduledRes.body.id;
+      lastReleaseName = scheduledRes.body.name;
     }
-    if (!scheduledRes.ok) {
-      throw new Error(scheduledRes.body.message || `安排排期失败（HTTP ${scheduledRes.status}）`);
-    }
+
     return {
       status: "succeeded",
       result: {
-        id: scheduledRes.body.id,
-        name: scheduledRes.body.name,
+        id: lastReleaseId,
+        name: lastReleaseName,
         release_date: releaseDate,
-        href: `/versions/${scheduledRes.body.id}`,
-        label: `查看版本 ${scheduledRes.body.name}`,
+        ...(items.length > 1
+          ? {
+              completed_requirement_ids: completedIds,
+              completed_requirement_keys: completedKeys,
+            }
+          : {}),
+        href: `/versions/${lastReleaseId}`,
+        label: `查看版本 ${lastReleaseName}`,
       },
       error_message: "",
     };
@@ -626,7 +783,7 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
             warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
           },
           error_message:
-            "检测到本地存在未提交修改、未推送提交、stash 或额外文件，请核对下方风险并勾选确认后再继续删除。",
+            "检测到本地仓库存在未提交修改、未推送提交或 stash，请核对下方风险并勾选确认后再继续删除。",
         };
       }
       localRemoved = true;
@@ -1161,6 +1318,78 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
         ...(parsed.briefPath ? { brief_path: parsed.briefPath } : {}),
         href: `/workspaces/${workspaceId}`,
         label: `查看 Workspace ${workspaceSlug || ""}`.trim(),
+      },
+      error_message: "",
+    };
+  },
+
+  async dispatch_workers({ app }, { cardId, payload, preview }) {
+    const workspaceId = String(payload.workspace_id || "").trim();
+    const workspaceSlug = String(payload.workspace_slug || preview.workspace_slug || "").trim();
+    if (!workspaceId) throw new Error("缺少目标 Workspace ID");
+    const rawWorkers = Array.isArray(payload.workers)
+      ? (payload.workers as Array<Record<string, unknown>>)
+      : [];
+    if (rawWorkers.length === 0) throw new Error("请至少保留 1 个子 Agent 任务");
+
+    const started = await injectLocalOrThrow<{
+      batch: {
+        batchId: string;
+        title: string;
+        status: string;
+        workers: Array<{ dispatchId: string; title: string; status: string }>;
+      };
+    }>(
+      app,
+      "POST",
+      `/local/workspaces/${encodeURIComponent(workspaceId)}/orchestrations`,
+      {
+        title: String(payload.title || "").trim() || `编排 ${rawWorkers.length} 个子 Agent`,
+        goal: String(payload.goal || "").trim(),
+        ...(typeof payload.parent_session_id === "string" && payload.parent_session_id
+          ? { parentSessionId: payload.parent_session_id }
+          : {}),
+        ...(cardId ? { parentCardId: cardId } : {}),
+        autoReviewPolicy: {
+          enabled: Boolean(payload.auto_review_enabled),
+          maxRetriesPerWorker:
+            typeof payload.max_retries === "number"
+              ? Math.min(3, Math.max(0, Math.round(payload.max_retries)))
+              : 1,
+        },
+        workers: rawWorkers.map((w, idx) => ({
+          taskKey: String(w.task_key || `w${idx + 1}`).trim() || `w${idx + 1}`,
+          role: String(w.role || "").trim(),
+          title: String(w.title || "").trim(),
+          prompt: String(w.prompt || "").trim(),
+          ...(typeof w.repository_id === "string" && w.repository_id
+            ? { repositoryId: w.repository_id }
+            : {}),
+          ...(typeof w.repository_alias === "string" && w.repository_alias
+            ? { repositoryAlias: w.repository_alias }
+            : {}),
+          tool: String(w.tool || "claudecode-cli"),
+          ...(typeof w.agent_id === "string" && w.agent_id ? { agentId: w.agent_id } : {}),
+          permissionMode: String(w.permission_mode || "edit"),
+          dependsOn: Array.isArray(w.depends_on)
+            ? w.depends_on.map((d) => String(d).trim()).filter(Boolean)
+            : [],
+        })),
+      },
+      "启动主/子 Agent 编排批次失败",
+    );
+
+    return {
+      status: "succeeded",
+      result: {
+        workspace_id: workspaceId,
+        ...(workspaceSlug ? { workspace_slug: workspaceSlug } : {}),
+        batch_id: started.batch.batchId,
+        worker_count: started.batch.workers.length,
+        batch_status: started.batch.status,
+        href: `/workspaces/${workspaceId}?tab=agents`,
+        artifacts_href: `/workspaces/${workspaceId}?tab=artifacts`,
+        label: "前往 Workspace 查看编排与产出",
       },
       error_message: "",
     };
@@ -1959,10 +2188,79 @@ async function resolveUpstreamBindingsForTask(
       }
     } else if (task.intent === "schedule_requirement" && reqKey) {
       const releaseDate = String(payload.release_date || "").trim();
-      if (releaseDate) {
+      if (releaseDate && !Array.isArray(payload.requirements)) {
         title = `排期 ${reqKey} → ${releaseDate}`;
       }
     }
+  }
+
+  // 3b. Resolve requirement_ref entries inside batch payload.requirements[]
+  if (Array.isArray(payload.requirements)) {
+    const nextReqEntries = (payload.requirements as Array<Record<string, unknown>>).map((entry) => {
+      const entryRefId = parseTaskRef(entry.requirement_ref);
+      if (!entryRefId) return entry;
+      const dep = completedById.get(entryRefId);
+      if (!dep || typeof dep.result?.id !== "string" || !dep.result.id) {
+        throw new Error(`前置步骤 ${entryRefId} 尚未产生有效的需求 ID`);
+      }
+      return {
+        ...entry,
+        requirement_id: dep.result.id,
+        requirement_key: String(dep.result.key || entry.requirement_key || ""),
+        requirement_title: String(dep.result.title || entry.requirement_title || ""),
+      };
+    });
+    payload.requirements = nextReqEntries;
+    if (nextReqEntries[0] && typeof nextReqEntries[0].requirement_id === "string") {
+      payload.requirement_id = nextReqEntries[0].requirement_id;
+      if (typeof nextReqEntries[0].requirement_key === "string") {
+        payload.requirement_key = nextReqEntries[0].requirement_key;
+      }
+      if (typeof nextReqEntries[0].requirement_title === "string") {
+        payload.requirement_title = nextReqEntries[0].requirement_title;
+      }
+    }
+  }
+
+  // 4. Resolve release_ref (from upstream schedule_requirement / update_release)
+  const relRefId = parseTaskRef(payload.release_ref);
+  if (relRefId) {
+    const dep = completedById.get(relRefId);
+    if (!dep || typeof dep.result?.id !== "string" || !dep.result.id) {
+      throw new Error(`前置步骤 ${relRefId} 尚未产生有效的版本 ID`);
+    }
+    const relId = dep.result.id;
+    const relName = String(dep.result.name || payload.release_name || "").trim();
+    const relDate = String(dep.result.release_date || payload.release_date || "").trim();
+    payload.release_id = relId;
+    if (relName) {
+      payload.release_name = relName;
+      preview.release_name = relName;
+    }
+    if (relDate) {
+      payload.release_date = relDate;
+      preview.release_date = relDate;
+    }
+    if (task.intent === "archive_release" && relName) {
+      title = `归档版本 ${relName}`;
+    }
+  } else if (
+    task.intent === "archive_release" &&
+    !String(payload.release_id || "").trim() &&
+    String(payload.release_date || "").trim()
+  ) {
+    const targetDate = String(payload.release_date || "").trim();
+    const releases = await fetchAllApiPages<ReleaseDto>(ctx.apiOrigin, "/api/releases");
+    const matched = releases.find((item) => !item.archived_at && item.release_date === targetDate);
+    if (!matched) {
+      throw new Error(`未找到发布日期为 ${targetDate} 的未归档版本`);
+    }
+    payload.release_id = matched.id;
+    payload.release_name = matched.name;
+    preview.release_name = matched.name;
+    preview.release_date = matched.release_date || targetDate;
+    preview.published = Boolean(matched.published_at);
+    title = `归档版本 ${matched.name}`;
   }
 
   return { ...task, title, payload, preview };
@@ -2111,9 +2409,112 @@ export async function executeTaskPlan(
       );
     }
 
-    // Resolve upstream $task:<id> bindings (only if not retrying a partial_failed task that already created its entity)
+    // 通用延迟编译 / 暂停前刷新预览：对任意带 compile 声明的工具步骤统一求值 "$task:<id>.<path>" 并调用原工具编译
     const isRetryingPartial = task.status === "partial_failed";
-    if (!isRetryingPartial) {
+    const compileSpec = task.compile;
+    let compiledJustNow = false;
+    let compiledFromDeferred = false;
+
+    if (!isRetryingPartial && compileSpec?.tool_name) {
+      const needsDeferredCompile = compileSpec.deferred === true;
+      const needsConfirmRefresh =
+        !needsDeferredCompile &&
+        Boolean(compileSpec.refresh_before_confirm) &&
+        confirmedTaskId !== task.id;
+
+      if (needsDeferredCompile || needsConfirmRefresh) {
+        const delegateTool = ctx.resolveDelegateTool?.(compileSpec.tool_name);
+        if (!delegateTool) {
+          const msg = `无法解析步骤 ${task.id} 对应的工具「${compileSpec.tool_name}」，请确认该工具已启用`;
+          tasks[i] = { ...task, status: "failed", error_message: msg };
+          return await savePlan(completedById.size > 0 ? "partial_failed" : "failed", msg);
+        }
+        try {
+          const outputsByTaskId: Record<string, TaskOutputBindingSource> = {};
+          for (const [depId, depTask] of completedById.entries()) {
+            outputsByTaskId[depId] = {
+              result: depTask.result || {},
+              defaultOutputKey: depTask.default_output_key || depTask.compile?.default_output_key,
+            };
+          }
+          const resolvedParams = resolveTaskExpressions(
+            compileSpec.raw_params,
+            outputsByTaskId,
+          ) as Record<string, unknown>;
+          const delegated = await delegateTool.execute(resolvedParams);
+          if (!delegated.proposal) {
+            throw new Error(`工具 ${compileSpec.tool_name} 未返回有效的确认提案`);
+          }
+          const compiledProp = delegated.proposal;
+          const metaRisk = delegateTool.actionMeta?.risk ?? "normal";
+          const nextRequiresConfirm =
+            Boolean(task.requires_confirm) ||
+            metaRisk !== "normal" ||
+            (task.intent === "delete_requirement" && compiledProp.payload.mode === "permanent") ||
+            (task.intent === "delete_workspace" &&
+              compiledProp.payload.delete_definition === true) ||
+            (task.intent === "update_release" && compiledProp.preview.merged === true) ||
+            (task.intent === "manage_repository_group" && compiledProp.payload.action === "delete");
+
+          task = {
+            ...task,
+            title: compiledProp.title || task.title,
+            requires_confirm: nextRequiresConfirm,
+            payload: compiledProp.payload,
+            preview: { ...compiledProp.preview, deferred_preview: false },
+            compile: { ...compileSpec, deferred: false },
+            error_message: "",
+          };
+          tasks[i] = task;
+          compiledJustNow = true;
+          compiledFromDeferred = needsDeferredCompile;
+          ctx.recorder?.emit({
+            agentId: `action:${task.id}`,
+            parentAgentId: "action:task_plan",
+            kind: "action_execution",
+            title: `通用延迟编译步骤 ${task.id} (${compileSpec.tool_name})`,
+            source: {
+              file: "frontend/client/agent-action-executor.ts",
+              fn: "executeTaskPlan",
+            },
+            data: {
+              phase: "deferred_compile",
+              taskId: task.id,
+              toolName: compileSpec.tool_name,
+              intent: task.intent,
+              rawParams: compileSpec.raw_params,
+              resolvedParams,
+              compiledPayload: task.payload,
+              compiledPreview: task.preview,
+            },
+          });
+        } catch (failure) {
+          const message = failure instanceof Error ? failure.message : "延迟编译步骤参数失败";
+          tasks[i] = { ...task, status: "failed", error_message: message };
+          ctx.recorder?.emit({
+            agentId: `action:${task.id}`,
+            parentAgentId: "action:task_plan",
+            kind: "action_execution",
+            title: `延迟编译失败 · ${task.id} (${compileSpec.tool_name})`,
+            source: {
+              file: "frontend/client/agent-action-executor.ts",
+              fn: "executeTaskPlan",
+            },
+            data: {
+              phase: "error",
+              taskId: task.id,
+              toolName: compileSpec.tool_name,
+              intent: task.intent,
+              error: message,
+            },
+          });
+          return await savePlan(completedById.size > 0 ? "partial_failed" : "failed", message);
+        }
+      }
+    }
+
+    // 兼容历史已落库卡片及前置可编辑 create_workspace 卡片的旧字段绑定
+    if (!isRetryingPartial && !compiledJustNow) {
       const payloadBeforeResolve = task.payload;
       try {
         task = await resolveUpstreamBindingsForTask(ctx, task, completedById);
@@ -2156,8 +2557,36 @@ export async function executeTaskPlan(
       }
     }
 
+    // 延迟编译产出的排期步骤：展示最新版本号预览并暂停确认（对应 P-10）
+    if (
+      compiledFromDeferred &&
+      task.intent === "schedule_requirement" &&
+      confirmedTaskId !== task.id
+    ) {
+      tasks[i] = { ...task, status: "waiting_confirm", error_message: "" };
+      ctx.recorder?.emit({
+        agentId: `action:${task.id}`,
+        parentAgentId: "action:task_plan",
+        kind: "guardrail_event",
+        title: `排期步骤 ${task.id} 自动拉取实时版本号预览并暂停待确认`,
+        source: { file: "frontend/client/agent-action-executor.ts", fn: "executeTaskPlan" },
+        data: {
+          rule: "P-10_task_plan_schedule_preview_gate",
+          taskId: task.id,
+          requirementId: String(task.payload.requirement_id || ""),
+          releaseDate: String(task.payload.release_date || ""),
+          preview: tasks[i].preview,
+        },
+      });
+      return await savePlan("pending", "");
+    }
+
     // Gate A2-1: schedule_requirement with empty token (deferred until upstream requirement was created) -> fetch live preview & pause
-    if (task.intent === "schedule_requirement" && !String(task.payload.token || "").trim()) {
+    if (
+      !isRetryingPartial &&
+      task.intent === "schedule_requirement" &&
+      !String(task.payload.token || "").trim()
+    ) {
       const requirementId = String(task.payload.requirement_id || "").trim();
       const releaseDate = String(task.payload.release_date || "").trim();
       if (!requirementId || !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)) {
@@ -2214,6 +2643,64 @@ export async function executeTaskPlan(
       isDestructiveTaskNeedingConfirm(task) &&
       confirmedTaskId !== task.id
     ) {
+      // 仅对无 compile 元信息的旧版归档卡片做兜底实时刷新（新版已由通用延迟编译阶段通过 propose_archive_release 完成）
+      if (task.intent === "archive_release" && !compiledJustNow) {
+        const releaseId = String(task.payload.release_id || "").trim();
+        if (!releaseId) {
+          const msg = "缺少待归档的版本 ID";
+          tasks[i] = { ...task, status: "failed", error_message: msg };
+          return await savePlan(completedById.size > 0 ? "partial_failed" : "failed", msg);
+        }
+        const previewRes = await apiJson<{
+          message?: string;
+          name?: string;
+          requirement_count?: number;
+          workspace_count?: number;
+          requirements?: Array<{ key: string; title: string; workspace_slug?: string }>;
+        }>(ctx.apiOrigin, `/api/releases/${encodeURIComponent(releaseId)}/archive-preview`);
+        if (!previewRes.ok) {
+          const msg = previewRes.body.message || `获取归档预览失败（HTTP ${previewRes.status}）`;
+          tasks[i] = { ...task, status: "failed", error_message: msg };
+          return await savePlan(completedById.size > 0 ? "partial_failed" : "failed", msg);
+        }
+
+        let planSummary = "重新归档已发布批次，保留既有版本号。";
+        const isPublished = Boolean(task.preview?.published);
+        if (!isPublished) {
+          const planRes = await apiJson<{ message?: string; summary?: string }>(
+            ctx.apiOrigin,
+            `/api/releases/${encodeURIComponent(releaseId)}/plan-preview?operation=publish`,
+          );
+          if (!planRes.ok) {
+            const msg = planRes.body.message || `当前版本暂不允许归档（HTTP ${planRes.status}）`;
+            tasks[i] = { ...task, status: "failed", error_message: msg };
+            return await savePlan(completedById.size > 0 ? "partial_failed" : "failed", msg);
+          }
+          planSummary = planRes.body.summary || "归档后版本将标记为已发布，版本号永久冻结。";
+        }
+
+        const resolvedName = String(
+          previewRes.body.name || task.payload.release_name || task.preview.release_name || "",
+        ).trim();
+        task = {
+          ...task,
+          ...(resolvedName ? { title: `归档版本 ${resolvedName}` } : {}),
+          payload: {
+            ...task.payload,
+            ...(resolvedName ? { release_name: resolvedName } : {}),
+          },
+          preview: {
+            ...task.preview,
+            deferred_preview: false,
+            ...(resolvedName ? { release_name: resolvedName } : {}),
+            plan_summary: planSummary,
+            requirement_count: previewRes.body.requirement_count ?? 0,
+            workspace_count: previewRes.body.workspace_count ?? 0,
+            requirements: (previewRes.body.requirements ?? []).slice(0, 12),
+          },
+        };
+      }
+
       tasks[i] = { ...task, status: "waiting_confirm", error_message: "" };
       ctx.recorder?.emit({
         agentId: `action:${task.id}`,
@@ -2500,6 +2987,29 @@ function summarizeCardResultBrief(
     if (typeof result.environment === "string" && result.environment) {
       parts.push(`env=${result.environment}`);
     }
+  } else if (intent === "dispatch_workers") {
+    if (typeof result.batch_id === "string" && result.batch_id) {
+      parts.push(`batch_id=${result.batch_id}`);
+    }
+    if (typeof result.worker_count === "number") {
+      parts.push(`workers=${result.worker_count}`);
+    }
+    if (typeof result.batch_status === "string" && result.batch_status) {
+      parts.push(`batch_status=${result.batch_status}`);
+    }
+  } else if (intent === "schedule_requirement") {
+    if (
+      Array.isArray(result.completed_requirement_keys) &&
+      result.completed_requirement_keys.length
+    ) {
+      parts.push(`done=${(result.completed_requirement_keys as string[]).join(",")}`);
+    }
+    if (
+      Array.isArray(result.remaining_requirement_keys) &&
+      result.remaining_requirement_keys.length
+    ) {
+      parts.push(`remaining=${(result.remaining_requirement_keys as string[]).join(",")}`);
+    }
   } else if (intent === "system_control") {
     if (typeof result.operation === "string" && result.operation) {
       parts.push(`op=${result.operation}`);
@@ -2520,7 +3030,7 @@ export function formatActionCardsForHistory(cards?: ActionCardDto[]): string {
       const enabled = tasks.filter((t) => t.status !== "skipped");
       const done = enabled.filter((t) => t.status === "succeeded").length;
       lines.push(
-        `- [task_plan] ${card.title} | 状态: ${card.status} (${done}/${enabled.length})${card.error_message ? ` | 错误: ${card.error_message}` : ""}`,
+        `- [task_plan:${card.id}] ${card.title} | 状态: ${card.status} (${done}/${enabled.length})${card.error_message ? ` | 错误: ${card.error_message}` : ""}`,
       );
       for (const task of tasks) {
         const brief = summarizeCardResultBrief(task.result || {}, task.intent, task.payload || {});

@@ -13,6 +13,7 @@ import {
   normalizePermissionMode,
   parsePredevAnalysisJson,
   parseRepoProfileDigest,
+  readWorkspaceCwmManifest,
   readRemoteBranchCommits,
   readWorkspaceCommits,
   resolveAcceptanceRepoTargets,
@@ -811,6 +812,28 @@ export function registerLocalRoutes(
       }
     }
 
+    const cwmManifest = readWorkspaceCwmManifest(mount.directory);
+    let adoptedPlan: { title: string; relPath: string; excerpt?: string } | null = null;
+    if (cwmManifest.adoptedPlanId) {
+      const pinned = cwmManifest.pinnedPlans.find((p) => p.id === cwmManifest.adoptedPlanId);
+      if (pinned) {
+        const planAbs = path.join(mount.directory, pinned.relPath);
+        let excerpt = "";
+        if (fs.existsSync(planAbs)) {
+          try {
+            excerpt = fs
+              .readFileSync(planAbs, "utf8")
+              .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")
+              .trim()
+              .slice(0, 1500);
+          } catch {
+            // ignore
+          }
+        }
+        adoptedPlan = { title: pinned.title, relPath: pinned.relPath, excerpt };
+      }
+    }
+
     return writeWorkspaceHandoffBrief(mount.directory, {
       workspaceSlug: ws.slug,
       workspaceDescription: ws.description || "",
@@ -818,6 +841,7 @@ export function registerLocalRoutes(
       repositories: repos,
       sessionDigests,
       upstreamHandoffs: [...upstreamById.values()],
+      adoptedPlan,
       customNote,
     });
   }
@@ -1940,6 +1964,8 @@ export function registerLocalRoutes(
         target: agentSessionTarget(session) || "",
         ...(digest?.latestAssistantSummary ? { latestSummary: digest.latestAssistantSummary } : {}),
         ...(digest?.touchedFiles.length ? { touchedFiles: digest.touchedFiles } : {}),
+        ...(digest?.writtenFiles?.length ? { writtenFilesCount: digest.writtenFiles.length } : {}),
+        ...(digest?.plans?.length ? { planCount: digest.plans.length } : {}),
         ...(digest?.pendingOrBlocked ? { pendingOrBlocked: digest.pendingOrBlocked } : {}),
         ...(digest?.turnCount ? { turnCount: digest.turnCount } : {}),
       };

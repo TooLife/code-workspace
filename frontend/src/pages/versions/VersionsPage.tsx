@@ -33,6 +33,7 @@ import {
   ownerSearchText,
   useOwnerFilter,
 } from "../../components/OwnerFilter.tsx";
+import { BringToChatAction } from "../../components/BringToChatAction.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { endEntityDrag, startEntityDrag } from "../../lib/entity-dnd.ts";
 import {
@@ -282,10 +283,9 @@ export function VersionsPage() {
                         <strong>{plannedRepos.length}</strong> 仓
                       </span>
                       <div className="vr-skill-group">
-                        <Link
+                        <BringToChatAction
                           className="vr-skill-chip"
-                          to="/chat"
-                          state={buildChatHandoffState({
+                          handoff={buildChatHandoffState({
                             prefillSkillId: "staging-review",
                             prefillMentions: [
                               { type: "release", id: batch.id, label: displayName },
@@ -295,7 +295,7 @@ export function VersionsPage() {
                         >
                           <Sparkles size={11} />
                           <code>/staging-review</code>
-                        </Link>
+                        </BringToChatAction>
                       </div>
                     </div>
                   </header>
@@ -677,17 +677,16 @@ export function VersionDetailPage() {
 
               {!item.archived_at ? (
                 <div className="vd-agent-actions">
-                  <Link
+                  <BringToChatAction
                     className="vd-skill-pill"
-                    to="/chat"
-                    state={buildChatHandoffState({
+                    handoff={buildChatHandoffState({
                       prefillSkillId: "staging-review",
                       prefillMentions: [{ type: "release", id: item.id, label: displayName }],
                     })}
                   >
                     <Sparkles size={13} />
                     <code>/staging-review</code>
-                  </Link>
+                  </BringToChatAction>
                   {latestReview || (releaseAudit.data?.results?.length ?? 0) > 0 ? (
                     <ReviewNotify
                       releaseId={item.id}

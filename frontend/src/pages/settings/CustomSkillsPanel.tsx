@@ -179,6 +179,7 @@ export function CustomSkillsPanel() {
                       : "内联指导"}
                   </span>
                   {item.hasUserOverride ? <span className="settings-chip">本机覆写</span> : null}
+                  {item.explicitOnly ? <span className="settings-chip">仅显式触发</span> : null}
                   {item.targetEntity !== "none" ? (
                     <span className="settings-chip">@{item.targetEntity}</span>
                   ) : null}

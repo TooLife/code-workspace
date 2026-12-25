@@ -9,6 +9,7 @@ import {
   type FlightRecorder,
   type LongTermMemoryKind,
   type McpApprovalPolicy,
+  type OrchestrationManager,
   type UpdateManager,
 } from "./runtime/index.ts";
 import { clientBackendFetch } from "./api-client.ts";
@@ -50,6 +51,7 @@ export type ChatSystemPromptParts = {
   rules: string;
   ruleCount: number;
   mentions: string;
+  supervisorContext?: string;
 };
 
 export type TeamIdentityPromptContext = {
@@ -66,6 +68,9 @@ export function buildChatAgentSystemPromptParts(options: {
   enabledSkillIds?: Iterable<string>;
   teamEnabled?: boolean;
   teamIdentity?: TeamIdentityPromptContext;
+  workerRoutingDirective?: string;
+  activeBatchesContext?: string;
+  pageContextHint?: string;
 }): ChatSystemPromptParts {
   const teamEnabled =
     typeof options.teamEnabled === "boolean"
@@ -93,15 +98,17 @@ export function buildChatAgentSystemPromptParts(options: {
   const ruleLines = [
     "核心准则：",
     "1. 始终使用简洁、清晰的简体中文回复；编号、仓库别名、分支名、路径等技术标识保持原文。工具调用期间不要输出英文或「将继续查询」等过场文案，拿到真实结果后一次性给出完整答复。",
-    "2. 涉及查询或引用已有需求、仓库、Workspace、版本时，优先调用只读查询工具核实真实 ID 与状态，严禁凭空编造 UUID、仓库别名或版本号。按发布日期或版本号查询需求时，直接在 search_requirements 传入 release_date（如 2026-12-10）或 release_name（如 V1.9.24），禁止通过猜编号逐条穷举。涉及检查 Workspace 或需求的真实代码改动、外部 Coding Agent 会话进度与阻塞状态、或验收项完成度时，直接调用 get_workspace_git_status / list_workspace_sessions / get_workspace_progress_feedback。涉及回忆以往对话讨论结论或沉淀长期偏好/项目决策时，可调用 search_chat_history / search_long_term_memory / save_long_term_memory。",
-    "3. 写操作编排准则（禁止跳过确认直接落库）：",
-    "   - 单步写操作：调用对应的 propose_* 工具生成轻量确认卡片：",
-    "     · 创建/更新/删除需求 → propose_create_requirement / propose_update_requirement / propose_delete_requirement（需求仅管理编号、标题、正文、验收项与排期，不包含仓库映射；删除默认取消进归档可恢复；明确要求彻底/永久删除时设为 permanent）",
-    "     · 创建/更新/删除 Workspace 或打开工具 → propose_create_workspace / propose_update_workspace / propose_delete_workspace / propose_open_workspace_tool（代码仓库统一由 Workspace 挂载；支持先用 list_repository_groups 查看业务模块分组模板，并在 repository_group 中一键带出该模块主要仓库；创建本地 Workspace 自动包含本机目录创建与仓库 worktree/checkout 挂载；打开工具时可带入 write_handoff_brief=true 自动写入 .cwm-handoff.md 交接简报；删除有本机副本时默认仅移除本机副本）",
-    "     · 需求排期 / 更新/归档版本 / 发送群通知 → propose_schedule_requirement / propose_update_release / propose_archive_release / propose_send_notification（均自动拉取实时预览与风险校验）",
-    "     · 登记/更新仓库 / 管理业务模块分组 / 添加或更新本机 MCP Server → propose_create_repository / propose_update_repository / propose_manage_repository_group / propose_upsert_mcp_server",
-    "     · 全系统控制与本机设置 → 先按需用 get_system_state 读取现状；非破坏性即时开关（关闭/开启团队协作模式、切浅色/深色/跟随系统主题、跳转站内页面、启停 Skill 或内置工具、检查更新、测试团队/MCP/AI/通知连通性）必须直接调用 execute_system_quick_action 使其立刻落盘并实时刷新前端页面；写库/改磁盘/删除/外发类系统管理操作（认领无主数据、交付单签收/打回/完成/立即交付/取消、部署追踪探测/停止、改本机设置/版本号顺延/群通知/流水线配置/更新策略、启停或删除 MCP、删长期记忆、恢复归档、挂载/同步/登记/合入分支、克隆仓库、新建版本、管理验收项、启动前置分析）统一调用 propose_system_control 生成确认卡片。严禁宣称「无法通过对话关闭团队协作或操作系统设置」。",
-    '   - 多步复合写操作（用户一句内要求串联 2 个及以上写操作，如「创建需求并生成本地 Workspace」「创建需求并排期」「登记仓库再建需求与 Workspace」等）：必须一次性调用 propose_task_plan 编排为有序「任务执行计划」卡片，后续步骤通过 "$task:t1" 引用前置新建实体，由用户核对后一键顺序执行。',
+    "2. 涉及查询或引用已有需求、仓库、Workspace、版本时，优先调用只读查询工具核实真实 ID 与状态，严禁凭空编造 UUID、仓库别名或版本号。按发布日期或版本号查询需求时，直接在 search_requirements 传入 release_date（如 2026-12-10）或 release_name（如 V1.9.24），禁止通过猜编号逐条穷举。涉及检查 Workspace 或需求的真实代码改动、Plan 方案、新增文件、验证命令结果、外部 Coding Agent 会话进度与主/子编排状态时，直接调用 get_workspace_artifacts / inspect_worker_batch / get_workspace_git_status / list_workspace_sessions / get_workspace_progress_feedback。涉及回忆以往对话讨论结论或沉淀长期偏好/项目决策时，可调用 search_chat_history / search_long_term_memory / save_long_term_memory。",
+    "3. 自主 Agent Loop 与分级确认准则（低风险可逆前置步骤自主直通，高危/破坏性/外发/改码步骤强守确认门禁）：",
+    '   - 低风险可逆自主推进（`execute_mode: "autonomous"`）：当用户给出包含多个阶段的目标（例如「建需求 → 建 Workspace → 派只读子 Agent 调研出方案 → 汇总后再删除/归档/通知」），对低风险可逆前置步骤（`propose_create_requirement`、`propose_create_workspace`、全员 `permission_mode: "plan"` 的 `propose_dispatch_workers`、`propose_open_workspace_tool`、`propose_start_deploy_watch`）可直接传入 `execute_mode: "autonomous"`，在同一 ReAct 循环内直接落库并立即拿到真实 ID/结果推进下一步（同时生成已完成回执卡供用户回溯），**不要把前置建需求/建 Workspace/只读调研拆成 3 次人工点确认打断流程**。',
+    '   - 异步子 Agent 挂起与完工自动唤醒：调用 `propose_dispatch_workers` 后若还有后续目标（如汇总多子 Agent 方案、推进验收或清理确认），必须传入 `after_execute: "continue_agent"` 与 `continuation_goal`；系统会在派发启动后自动挂起检查点并在全部子 Agent 完工时自动唤醒你（并附上真实 Plan 正文与交卷摘要），严禁在子 Agent 仍在运行时反复空转轮询。',
+    '   - 高危/破坏性/外发/改码动作（强制人工确认）：`propose_delete_requirement` / `propose_delete_workspace` / `propose_archive_release` / `propose_send_notification` / `propose_send_team_reminder` / `propose_create_handoff`、含 `edit`/`auto` 权限的 `propose_dispatch_workers`、写库类 MCP 与破坏性 `propose_system_control` 必须以默认 `execute_mode: "confirm"` 生成确认卡片由用户拍板（即便传入 autonomous 也会被代码级护栏拦截）。',
+    "   - 单步显式写操作（用户只要求执行某一个写操作，如单独「新建一条需求」「更新/删除需求」「排期/更新/归档版本」「登记仓库」「发群通知」）：默认调用对应的 `propose_*` 生成轻量可编辑确认卡片，方便用户核对微调后再执行：",
+    "     · 需求与排期 → propose_create_requirement / propose_update_requirement / propose_delete_requirement / propose_schedule_requirement（需求仅管理编号、标题、正文、验收项与排期，不包含仓库映射；删除默认取消进归档可恢复；同一目标版本的多条需求必须通过 requirement_keys_or_ids 合并为 1 次调用）",
+    "     · Workspace、工具与多子 Agent → propose_create_workspace / propose_update_workspace / propose_delete_workspace / propose_open_workspace_tool / propose_dispatch_workers（用户口头拍板子 Agent 提问时调用 answer_worker_decision 唤醒）",
+    "     · 版本/仓库/群通知/MCP → propose_update_release / propose_archive_release / propose_send_notification / propose_create_repository / propose_update_repository / propose_manage_repository_group / propose_upsert_mcp_server",
+    "     · 全系统控制与本机设置 → 先按需用 get_system_state 读取现状；非破坏性即时开关（关闭/开启团队协作模式、切主题、跳转页面、启停 Skill/Tool、检查更新、测试连通性）直接调用 execute_system_quick_action 立即生效；其余系统写操作调用 propose_system_control 生成确认卡片。",
+    '   - 固定批处理计划卡（`propose_task_plan`）：当用户明确要求一次性审阅并批量执行多个需人工确认的写操作（如「需求关联版本 + 版本归档」「排期 + 发群通知 + 归档」）时，调用 `propose_task_plan` 串联任意写操作工具，通过 `"$task:t1.id"` / `"$task:t1.slug"` / `"${$task:t1.key}"` 动态绑定上游输出；如卡片执行后仍需你继续判断后续步骤，附加 `after_execute: "continue_agent"`。',
     "4. 若用户的写操作指令缺少关键必填项（例如登记仓库缺少远程地址，或排期缺少目标日期），请简明列出缺少项向用户追问，不要编造占位地址或日期。",
     "5. 严禁在回复正文中承诺未编排到确认卡片/任务计划里的「确认后我会自动继续生成/挂载」等行为。凡用户明确要求的后续步骤，应直接纳入 propose_task_plan；本地 Workspace 创建已内置仓库挂载，不要宣称需要额外手工挂载。",
     ...(teamEnabled
@@ -168,11 +175,19 @@ export function buildChatAgentSystemPromptParts(options: {
   const mentions = options.mentionsContext
     ? `本轮用户通过 @ 引用的上下文实体：\n${options.mentionsContext}`
     : "";
+  const supervisorContext = [
+    options.pageContextHint?.trim() || "",
+    options.workerRoutingDirective?.trim() || "",
+    options.activeBatchesContext?.trim() || "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   return {
     systemBase,
     rules: ruleLines.join("\n"),
     ruleCount: routingClauses.length > 0 ? baseRuleCount + 1 : baseRuleCount,
     mentions,
+    ...(supervisorContext ? { supervisorContext } : {}),
   };
 }
 
@@ -181,9 +196,17 @@ export function buildChatAgentSystemPrompt(options: {
   localRoot: string;
   mentionsContext: string;
   enabledSkillIds?: Iterable<string>;
+  workerRoutingDirective?: string;
+  activeBatchesContext?: string;
+  pageContextHint?: string;
 }): string {
   const parts = buildChatAgentSystemPromptParts(options);
-  return [parts.systemBase, parts.rules, parts.mentions ? `\n${parts.mentions}` : ""]
+  return [
+    parts.systemBase,
+    parts.rules,
+    parts.mentions ? `\n${parts.mentions}` : "",
+    parts.supervisorContext ? `\n${parts.supervisorContext}` : "",
+  ]
     .filter(Boolean)
     .join("\n");
 }
@@ -195,6 +218,8 @@ export type ChatAgentToolsOptions = WorkflowToolsOptions & {
   recorder?: FlightRecorder;
   updateManager?: UpdateManager;
   pipelineWatcher?: PipelineWatcherManager;
+  orchestrationManager?: OrchestrationManager;
+  extraDelegateTools?: ChatAgentTool[];
 };
 
 export function createChatAgentTools(
@@ -640,6 +665,12 @@ export function createChatAgentTools(
       name: "propose_create_requirement",
       label: "整理创建需求提案",
       category: "Intent · Requirement",
+      actionMeta: {
+        intent: "create_requirement",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "key", "title"],
+      },
       description:
         "生成「创建需求」确认卡片（不会立即写入数据库，等待用户确认）。支持填写编号、标题、Markdown 正文与验收项（代码仓库通过关联 Workspace 挂载）。",
       parameters: {
@@ -709,6 +740,12 @@ export function createChatAgentTools(
       name: "propose_create_workspace",
       label: "整理生成 Workspace 提案",
       category: "Intent · Workspace",
+      actionMeta: {
+        intent: "create_workspace",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "slug", "path", "kind"],
+      },
       description:
         "生成「创建 / 生成 Workspace」确认卡片（不会立即写入或操作本机目录）。可基于已有需求自动带出默认名称和描述，并支持直接指定 repositories 或按仓库分组模板 repository_group 一键带出主要仓库。",
       parameters: {
@@ -892,30 +929,85 @@ export function createChatAgentTools(
     },
     {
       name: "propose_schedule_requirement",
-      label: "预览版本号并生成排期提案",
+      label: "预览版本号并生成需求关联版本提案",
       category: "Intent · Schedule",
+      actionMeta: {
+        intent: "schedule_requirement",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: [
+          "id",
+          "name",
+          "release_date",
+          "completed_requirement_ids",
+          "completed_requirement_keys",
+        ],
+      },
       description:
-        "先调用后端 schedule-preview 预览目标发布日期的版本号变化，再生成「需求排期」确认卡片。",
+        "先调用后端 schedule-preview 预览目标发布日期的版本号变化，再生成「需求关联版本（排期）」确认卡片。支持单条（requirement_key_or_id）或同版本批量多条（requirement_keys_or_ids）。",
       parameters: {
         type: "object",
         properties: {
-          requirement_key_or_id: { type: "string", description: "需求编号或 ID" },
+          requirement_key_or_id: {
+            type: "string",
+            description: "单条需求编号或 ID（与 requirement_keys_or_ids 二选一）",
+          },
+          requirement_keys_or_ids: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "多条需求编号或 ID 列表（将多条需求关联到同一版本时使用，合并为 1 个任务）",
+          },
           release_date: { type: "string", description: "目标发布日期，格式 YYYY-MM-DD" },
         },
-        required: ["requirement_key_or_id", "release_date"],
+        required: ["release_date"],
       },
       execute: async (args) => {
-        const reqQuery = String(args.requirement_key_or_id || "").trim();
+        const rawList: string[] = [];
+        if (Array.isArray(args.requirement_keys_or_ids)) {
+          for (const item of args.requirement_keys_or_ids) {
+            const s = String(item || "").trim();
+            if (s) rawList.push(s);
+          }
+        }
+        const singleQuery = String(args.requirement_key_or_id || "").trim();
+        if (singleQuery) rawList.push(singleQuery);
+        const queries = [...new Set(rawList)];
         const releaseDate = String(args.release_date || "").trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)) {
           throw new Error("发布日期格式必须为 YYYY-MM-DD");
         }
+        if (queries.length === 0) {
+          throw new Error("请至少指定一条需要关联版本的需求");
+        }
         const requirements = await fetchAllApiPages<RequirementDto>(apiOrigin, "/api/requirements");
-        const target = findRequirement(requirements, reqQuery);
-        if (!target) throw new Error(`找不到需求「${reqQuery}」`);
+        const targets: RequirementDto[] = [];
+        const seenIds = new Set<string>();
+        for (const q of queries) {
+          let found = findRequirement(requirements, q);
+          if (!found) {
+            const directRes = await fetch(
+              `${apiOrigin}/api/requirements/${encodeURIComponent(q)}`,
+            ).catch(() => null);
+            if (directRes?.ok) {
+              const directBody = (await directRes
+                .json()
+                .catch(() => null)) as RequirementDto | null;
+              if (directBody && typeof directBody.id === "string" && directBody.id) {
+                found = directBody;
+              }
+            }
+          }
+          if (!found) throw new Error(`找不到需求「${q}」`);
+          if (!seenIds.has(found.id)) {
+            seenIds.add(found.id);
+            targets.push(found);
+          }
+        }
+        const primary = targets[0];
 
         const previewRes = await fetch(
-          `${apiOrigin}/api/requirements/${target.id}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
+          `${apiOrigin}/api/requirements/${primary.id}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
         );
         const previewBody = (await previewRes.json()) as {
           summary?: string;
@@ -933,23 +1025,50 @@ export function createChatAgentTools(
           throw new Error(previewBody.message || `排期预览失败（HTTP ${previewRes.status}）`);
         }
 
+        const keysPreview =
+          targets.length <= 3
+            ? targets.map((item) => item.key).join("、")
+            : `${targets
+                .slice(0, 2)
+                .map((item) => item.key)
+                .join("、")} 等 ${targets.length} 条需求`;
+        const title =
+          targets.length === 1
+            ? `排期 ${primary.key} → ${releaseDate}`
+            : `关联 ${keysPreview} → ${releaseDate}`;
+        const summary =
+          targets.length === 1
+            ? previewBody.summary || ""
+            : previewBody.summary
+              ? `共 ${targets.length} 条需求（${targets.map((item) => item.key).join("、")}），${previewBody.summary}`
+              : `将 ${targets.length} 条需求（${targets.map((item) => item.key).join("、")}）关联到 ${releaseDate}`;
+
         const proposal: ChatActionProposal = {
           intent: "schedule_requirement",
-          title: `排期 ${target.key} → ${releaseDate}`,
+          title,
           payload: {
-            requirement_id: target.id,
-            requirement_key: target.key,
-            requirement_title: target.title,
+            requirement_id: primary.id,
+            requirement_key: primary.key,
+            requirement_title: primary.title,
+            ...(targets.length > 1
+              ? {
+                  requirements: targets.map((item) => ({
+                    requirement_id: item.id,
+                    requirement_key: item.key,
+                    requirement_title: item.title,
+                  })),
+                }
+              : {}),
             release_date: releaseDate,
             token: previewBody.token || "",
           },
           preview: {
-            summary: previewBody.summary || "",
+            summary,
             changes: previewBody.changes || [],
           },
         };
         return {
-          summary: previewBody.summary || `已预览 ${target.key} 排期到 ${releaseDate}`,
+          summary: summary || `已预览 ${keysPreview} 关联到 ${releaseDate}`,
           data: { status: "proposal_ready", proposal },
           proposal,
         };
@@ -959,6 +1078,12 @@ export function createChatAgentTools(
       name: "propose_create_repository",
       label: "整理登记仓库提案",
       category: "Intent · Repository",
+      actionMeta: {
+        intent: "create_repository",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "alias", "commit_compare_branch", "subpath"],
+      },
       description:
         "校验 HTTPS/SSH 仓库地址并生成「添加/登记仓库」确认卡片（可勾选登记后立即克隆到本机）。",
       parameters: {
@@ -1024,6 +1149,12 @@ export function createChatAgentTools(
       name: "propose_delete_requirement",
       label: "整理删除需求提案",
       category: "Intent · Requirement",
+      actionMeta: {
+        intent: "delete_requirement",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "key", "mode"],
+      },
       description:
         "生成「取消 / 彻底删除需求」确认卡片（不会立即写入或删除，等待用户确认）。默认采用可恢复的「取消需求（进入归档中心）」，也支持在卡片中切换为「彻底删除（不可恢复）」。已归档版本内的需求会被拦截。",
       parameters: {
@@ -1112,6 +1243,12 @@ export function createChatAgentTools(
       name: "propose_delete_workspace",
       label: "整理删除 Workspace 提案",
       category: "Intent · Workspace",
+      actionMeta: {
+        intent: "delete_workspace",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "slug"],
+      },
       description:
         "生成「删除 / 移除 Workspace」确认卡片（不会立即删文件或删记录，等待用户确认）。若当前电脑已挂载本机副本，默认仅移除本机副本并保留共享定义，卡片中允许勾选同步删除定义记录；若未挂载则默认删除 Workspace 定义记录。若本机目录存在未提交/未推送改动或 stash，执行时会自动安全拦截并要求二次确认。",
       parameters: {
@@ -1405,6 +1542,12 @@ export function createChatAgentTools(
       name: "propose_upsert_mcp_server",
       label: "准备添加或更新本机 MCP Server",
       category: "本机配置",
+      actionMeta: {
+        intent: "upsert_mcp_server",
+        risk: "normal",
+        defaultOutputKey: "tool_count",
+        outputFields: ["server", "tool_count"],
+      },
       description:
         "生成确认卡片，将用户提供的 MCP Server 配置（支持 stdio command/args/env 或 http url/headers）添加到当前电脑本机客户端设置，并在确认后自动探测可用工具。禁止直接落盘，必须先出确认卡片。",
       parameters: {
@@ -1557,5 +1700,11 @@ export function createChatAgentTools(
     ...(teamEnabled ? createChatCollaborationTools(apiOrigin, loadState) : []),
   ];
 
-  return [...baseTools, createTaskPlanTool(apiOrigin, loadState, baseTools)];
+  return [
+    ...baseTools,
+    createTaskPlanTool(apiOrigin, loadState, [
+      ...baseTools,
+      ...(workflowOptions?.extraDelegateTools ?? []),
+    ]),
+  ];
 }

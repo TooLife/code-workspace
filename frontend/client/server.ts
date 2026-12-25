@@ -10,20 +10,34 @@ import { backendContext, buildBackendHeadersObject, resolveApiOrigin } from "./a
 import { registerCollaborationRoutes } from "./collaboration-routes.ts";
 import { registerLocalRoutes } from "./local-routes.ts";
 import { registerMcpRoutes } from "./mcp-routes.ts";
+import {
+  createWorkerReviewEvaluator,
+  registerOrchestrationRoutes,
+} from "./orchestration-routes.ts";
 import { createPipelineWatcherManager } from "./pipeline-watcher.ts";
 import { registerApiProxy } from "./proxy.ts";
 import {
   createUpdateManager,
   defaultManagedCliRunner,
   gitExecution,
+  OrchestrationManager,
+  resolveToolCommandForIde,
+  WorkerSessionManager,
   type ClientRestartRequest,
   type UpdateManagerOptions,
 } from "./runtime/index.ts";
 import { listActiveSkillJobs } from "./skills/runner.ts";
 import { registerSkillRoutes } from "./skills/skill-routes.ts";
-import { ensureDeviceId, readState, stateDirectory, writeState } from "./state.ts";
+import {
+  buildEffectiveWorkerAgentOverrides,
+  ensureDeviceId,
+  readState,
+  stateDirectory,
+  writeState,
+} from "./state.ts";
 import { registerTeamRoutes } from "./team-routes.ts";
 import { registerUpdateRoutes } from "./update-routes.ts";
+import { registerWorkspaceArtifactRoutes } from "./workspace-artifact-routes.ts";
 
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -41,14 +55,9 @@ export async function buildClient(options?: {
   const app = Fastify({ logger: false });
   app.addHook("preHandler", (_request, _reply, done) => {
     const gitExe = readState(home).git;
-    const runNext = () => {
-      if (gitExe) {
-        gitExecution.run({ executable: gitExe }, done);
-      } else {
-        done();
-      }
-    };
-    backendContext.run({ home, fallbackOrigin: apiOrigin }, runNext);
+    backendContext.run({ home, fallbackOrigin: apiOrigin }, () =>
+      gitExe ? gitExecution.run({ executable: gitExe }, done) : done(),
+    );
   });
   app.setErrorHandler((error, _request, reply) => {
     const message = error instanceof Error ? error.message : "客户端请求失败";
@@ -56,6 +65,21 @@ export async function buildClient(options?: {
   });
   const turnManager = createAgentTurnManager();
   const pipelineWatcher = createPipelineWatcherManager({ home, fallbackApiOrigin: apiOrigin });
+  const workerSessionManager = new WorkerSessionManager();
+  const orchestrationManager = new OrchestrationManager({
+    home,
+    cliRunner: defaultManagedCliRunner,
+    workerSessionManager,
+    getWorkerAgentOverrides: () => buildEffectiveWorkerAgentOverrides(readState(home)),
+    getLoopbackOrigin: () => {
+      const addr = app.server?.address();
+      const port =
+        options?.listenConfig?.port || (addr && typeof addr === "object" ? addr.port : 0);
+      return port ? `http://127.0.0.1:${port}` : "";
+    },
+    getConfiguredCommand: (tool) => resolveToolCommandForIde(tool, readState(home).tools),
+    reviewWorker: createWorkerReviewEvaluator(() => readState(home)),
+  });
   const updateManager = createUpdateManager({
     home,
     apiOrigin,
@@ -72,7 +96,8 @@ export async function buildClient(options?: {
     getActiveTasks: () => {
       const chatTurns = turnManager.listActive().length;
       const skillJobs = listActiveSkillJobs(home).length;
-      const managedCliRuns = defaultManagedCliRunner.activeCount();
+      const managedCliRuns =
+        defaultManagedCliRunner.activeCount() + orchestrationManager.activeCount();
       return {
         chatTurns,
         skillJobs,
@@ -82,6 +107,7 @@ export async function buildClient(options?: {
     },
     cancelActiveTasks: () => {
       turnManager.cancelAll();
+      orchestrationManager.cancelAll();
       defaultManagedCliRunner.cancelAll(home);
     },
     // 仅真实运行态（带 onRequestRestart 或显式启用）才启动后台定时器，避免测试环境泄露后台网络请求
@@ -90,12 +116,27 @@ export async function buildClient(options?: {
   });
   updateManager.startBackgroundChecks();
 
-  app.addHook("onClose", () => {
+  app.addHook("onClose", async () => {
     turnManager.cancelAll();
+    orchestrationManager.dispose();
+    await workerSessionManager.dispose();
     pipelineWatcher.dispose();
     updateManager.dispose();
   });
   const localHelpers = registerLocalRoutes(app, home, apiOrigin, pipelineWatcher);
+  registerWorkspaceArtifactRoutes(app, {
+    home,
+    apiOrigin,
+    orchestrationManager,
+    generateWorkspaceHandoff: localHelpers.generateWorkspaceHandoff,
+  });
+  registerOrchestrationRoutes(app, {
+    home,
+    apiOrigin,
+    orchestrationManager,
+    workerSessionManager,
+    generateWorkspaceHandoff: localHelpers.generateWorkspaceHandoff,
+  });
   registerTeamRoutes(app, home, apiOrigin, {
     onTeamModeDisabled: () => pipelineWatcher.dispose(),
   });
@@ -109,7 +150,15 @@ export async function buildClient(options?: {
   registerSkillRoutes(app, home);
   registerUpdateRoutes(app, updateManager);
   registerAgentRunRoutes(app, home, turnManager);
-  registerAgentRoutes(app, home, apiOrigin, turnManager, updateManager, pipelineWatcher);
+  registerAgentRoutes(
+    app,
+    home,
+    apiOrigin,
+    turnManager,
+    updateManager,
+    pipelineWatcher,
+    orchestrationManager,
+  );
   registerApiProxy(app, apiOrigin, home);
   const staticDir = options?.staticDir || path.join(frontendRoot, "dist");
   if (fs.existsSync(staticDir)) {

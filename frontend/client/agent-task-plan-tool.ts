@@ -1,17 +1,21 @@
 import path from "node:path";
-import type { ChatActionProposal, ChatAgentTool } from "./runtime/index.ts";
+import {
+  extractTaskDependencies,
+  hasTaskExpression,
+  validateTaskDependencyGraph,
+  type ChatActionProposal,
+  type ChatAgentTool,
+} from "./runtime/index.ts";
 import type { ClientState } from "./state.ts";
 import type { SingleActionIntent, TaskPlanItem } from "./agent-action-executor.ts";
 import { clientBackendFetch } from "./api-client.ts";
 import {
-  deriveRepositoryAlias,
   deriveWorkspaceSlug,
   fetchAllApiPages,
   fetchRepositoryGroups,
   findRepositoryGroup,
   findRequirement,
   parseTaskRef,
-  validateRemoteUrl,
   type RepositoryDto,
   type RequirementDto,
   type WorkspaceDto,
@@ -39,33 +43,12 @@ type PlannedWorkspace = {
 
 type RawTaskInput = {
   id?: string;
+  tool?: string;
   intent?: string;
   title?: string;
   depends_on?: string[];
   params?: Record<string, unknown>;
 };
-
-const PLAN_INTENT_TO_TOOL: Partial<Record<SingleActionIntent, string>> = {
-  delete_requirement: "propose_delete_requirement",
-  delete_workspace: "propose_delete_workspace",
-  update_requirement: "propose_update_requirement",
-  update_workspace: "propose_update_workspace",
-  update_release: "propose_update_release",
-  update_repository: "propose_update_repository",
-};
-
-const ALLOWED_PLAN_INTENTS = new Set<SingleActionIntent>([
-  "create_requirement",
-  "create_workspace",
-  "schedule_requirement",
-  "create_repository",
-  "delete_requirement",
-  "delete_workspace",
-  "update_requirement",
-  "update_workspace",
-  "update_release",
-  "update_repository",
-]);
 
 function incrementDraftKey(key: string, offset: number): string {
   if (offset <= 0) return key;
@@ -113,6 +96,20 @@ function uniqueDeps(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))];
 }
 
+function isProposalDestructive(
+  intent: SingleActionIntent,
+  metaRisk: "normal" | "destructive" | "external",
+  payload: Record<string, unknown>,
+  preview: Record<string, unknown>,
+): boolean {
+  if (metaRisk !== "normal") return true;
+  if (intent === "delete_requirement" && payload.mode === "permanent") return true;
+  if (intent === "delete_workspace" && payload.delete_definition === true) return true;
+  if (intent === "update_release" && preview.merged === true) return true;
+  if (intent === "manage_repository_group" && payload.action === "delete") return true;
+  return false;
+}
+
 function derivePlanTitle(tasks: TaskPlanItem[]): string {
   if (tasks.length === 0) return "任务执行计划";
   if (tasks.length === 2) {
@@ -127,23 +124,76 @@ function derivePlanTitle(tasks: TaskPlanItem[]): string {
       const date = String(second.payload.release_date || "").trim();
       return key && date ? `创建需求 ${key} 并排期至 ${date}` : "创建需求并安排排期";
     }
+    if (first.intent === "schedule_requirement" && second.intent === "archive_release") {
+      const reqItems = Array.isArray(first.payload.requirements)
+        ? (first.payload.requirements as Array<{ requirement_key?: string }>)
+        : [];
+      const keys =
+        reqItems.length > 0
+          ? reqItems.map((item) => String(item.requirement_key || "").trim()).filter(Boolean)
+          : [String(first.payload.requirement_key || "").trim()].filter(Boolean);
+      const keyLabel =
+        keys.length <= 3
+          ? keys.join("、")
+          : `${keys.slice(0, 2).join("、")} 等 ${keys.length} 条需求`;
+      const date = String(
+        first.payload.release_date ||
+          second.payload.release_date ||
+          second.payload.release_name ||
+          "",
+      ).trim();
+      if (keyLabel && date) return `${keyLabel} 关联 ${date} 并归档`;
+      if (date) return `关联需求至 ${date} 并归档`;
+      return "需求关联版本并归档";
+    }
   }
   return `任务计划（共 ${tasks.length} 步）：${tasks[0].title}`;
 }
 
+/**
+ * 通用多步任务编排工具（Tool-Driven）：
+ * - 从 `delegateTools` 动态发现所有声明了 `actionMeta` 的内置写工具与外部 MCP 工具，彻底消除手工白名单；
+ * - 支持任意节点通过 `"$task:<id>.<field>"`、`"$task:<id>"` 或 `"${$task:<id>.<field>}"` 引用前置节点输出；
+ * - 含 `$task:*` 表达式的步骤自动走延迟编译（执行到该步时先求值再调用目标工具生成实时 payload 与 preview）。
+ */
 export function createTaskPlanTool(
   apiOrigin: string,
   loadState: () => ClientState,
   delegateTools: ChatAgentTool[],
 ): ChatAgentTool {
-  const delegateByName = new Map(delegateTools.map((tool) => [tool.name, tool]));
+  const actionTools = delegateTools.filter((tool) => Boolean(tool.actionMeta));
+  const toolByName = new Map(actionTools.map((tool) => [tool.name, tool]));
+  const toolByIntent = new Map<SingleActionIntent, ChatAgentTool>();
+  for (const tool of actionTools) {
+    const intent = tool.actionMeta!.intent;
+    if (!toolByIntent.has(intent) || tool.kind !== "mcp") {
+      if (!toolByIntent.has(intent)) {
+        toolByIntent.set(intent, tool);
+      }
+    }
+  }
+
+  const availableIntents = [...toolByIntent.keys()];
+  const availableToolNames = actionTools.map((tool) => tool.name);
+  const catalogBrief = actionTools
+    .slice(0, 30)
+    .map((tool) => {
+      const meta = tool.actionMeta!;
+      return `${tool.name}[${meta.intent} -> ${meta.outputFields.join(",")}]`;
+    })
+    .join("；");
 
   return {
     name: "propose_task_plan",
     label: "编排多步任务计划",
     category: "Intent · Task Plan",
     description:
-      "当用户的一条指令包含多个连续写操作时（例如「创建需求 + 生成并挂载本地 Workspace」「创建需求 + 安排排期」「登记仓库 + 创建需求 + 生成 Workspace」等），将全部步骤编排为一个有序可编辑的 Task 列表确认卡片，由用户核对后一键按顺序执行。注意：create_workspace（kind='local'）本身已包含本机目录创建与仓库挂载（worktree/checkout），无需额外拆分挂载步骤；后续步骤引用前置步骤新建实体时，可在 requirement_key_or_id 或 repositories[].alias 中传入 \"$task:t1\"。",
+      `通用多步任务编排工具：可将当前会话中任意写操作工具（内置 20+ propose_* 与 MCP 工具）自由串联为有序可编辑的「任务执行计划」卡片，由用户核对后顺序执行。` +
+      `规则：1）每个步骤优先用 tool（或 intent）指定目标工具，params 与该工具入参完全一致；` +
+      `2）后续步骤引用前置步骤产出时，可在 params 任意字段使用 "$task:t1.id"、"$task:t1.slug"、"$task:t1.name"、"$task:t1" 或插值 "\${$task:t1.key}"，系统会在前置完成后自动代入并延迟编译最新预览；` +
+      `3）多条需求关联同一版本时合并为 1 个 schedule_requirement（传 requirement_keys_or_ids）；create_workspace(kind='local') 已内置仓库挂载无需拆分；` +
+      `4）若需在计划执行完毕后回流真实结果继续动态决策，传 after_execute="continue_agent"。` +
+      `当前可编排工具及输出字段：${catalogBrief}`,
     parameters: {
       type: "object",
       properties: {
@@ -165,23 +215,18 @@ export function createTaskPlanTool(
             properties: {
               id: {
                 type: "string",
-                description: "可选步骤 ID（默认 t1、t2…），供后续步骤通过 $task:<id> 引用",
+                description: "可选步骤 ID（默认 t1、t2…），供后续步骤通过 $task:<id>.<field> 引用",
+              },
+              tool: {
+                type: "string",
+                enum: availableToolNames,
+                description:
+                  "推荐，目标写操作工具名（如 propose_schedule_requirement、propose_archive_release、propose_send_notification、propose_open_workspace_tool、propose_dispatch_workers 或 MCP 工具名）",
               },
               intent: {
                 type: "string",
-                enum: [
-                  "create_requirement",
-                  "create_workspace",
-                  "schedule_requirement",
-                  "create_repository",
-                  "delete_requirement",
-                  "delete_workspace",
-                  "update_requirement",
-                  "update_workspace",
-                  "update_release",
-                  "update_repository",
-                ],
-                description: "该步骤的动作类型",
+                enum: availableIntents,
+                description: "可选，与 tool 二选一；目标动作意图标识（自动映射到对应工具）",
               },
               title: {
                 type: "string",
@@ -190,15 +235,15 @@ export function createTaskPlanTool(
               depends_on: {
                 type: "array",
                 items: { type: "string" },
-                description: '可选，前置依赖步骤 ID 列表，例如 ["t1"]',
+                description: "可选，前置依赖步骤 ID 列表（引用的 $task:<id> 会自动加入依赖）",
               },
               params: {
                 type: "object",
                 description:
-                  '该步骤的业务参数（字段与对应 propose_* 工具一致）；引用前置步骤新建需求或仓库时可传 "$task:t1"。',
+                  '该步骤传给目标工具的业务参数；任意字段支持 "$task:t1.id" / "$task:t1" / "${$task:t1.key}" 引用前置节点输出。',
               },
             },
-            required: ["intent", "params"],
+            required: ["params"],
           },
         },
       },
@@ -214,12 +259,31 @@ export function createTaskPlanTool(
       }
 
       const state = loadState();
-      const [requirements, workspaces, catalog, groups] = await Promise.all([
-        fetchAllApiPages<RequirementDto>(apiOrigin, "/api/requirements"),
-        fetchAllApiPages<WorkspaceDto>(apiOrigin, "/api/workspaces?include_archived=true"),
-        fetchAllApiPages<RepositoryDto>(apiOrigin, "/api/repositories"),
-        fetchRepositoryGroups(apiOrigin),
-      ]);
+      let cachedWorkspaceContext: {
+        requirements: RequirementDto[];
+        workspaces: WorkspaceDto[];
+        catalog: RepositoryDto[];
+        groups: Awaited<ReturnType<typeof fetchRepositoryGroups>>;
+        usedSlugs: string[];
+      } | null = null;
+      const loadWorkspaceContext = async () => {
+        if (!cachedWorkspaceContext) {
+          const [requirements, workspaces, catalog, groups] = await Promise.all([
+            fetchAllApiPages<RequirementDto>(apiOrigin, "/api/requirements"),
+            fetchAllApiPages<WorkspaceDto>(apiOrigin, "/api/workspaces?include_archived=true"),
+            fetchAllApiPages<RepositoryDto>(apiOrigin, "/api/repositories"),
+            fetchRepositoryGroups(apiOrigin),
+          ]);
+          cachedWorkspaceContext = {
+            requirements,
+            workspaces,
+            catalog,
+            groups,
+            usedSlugs: workspaces.map((item) => item.slug),
+          };
+        }
+        return cachedWorkspaceContext;
+      };
 
       let baseDraftKey = "";
       let draftOffset = 0;
@@ -241,7 +305,6 @@ export function createTaskPlanTool(
         return key;
       };
 
-      const usedSlugs = workspaces.map((item) => item.slug);
       const plannedReqs: PlannedRequirement[] = [];
       const plannedRepos: PlannedRepository[] = [];
       const plannedWorkspaces: PlannedWorkspace[] = [];
@@ -256,109 +319,49 @@ export function createTaskPlanTool(
         }
         seenTaskIds.add(taskId);
 
-        const intent = String(raw.intent || "").trim() as SingleActionIntent;
-        if (!ALLOWED_PLAN_INTENTS.has(intent)) {
-          throw new Error(`任务计划不支持该步骤动作：${String(raw.intent || "")}`);
+        const toolQuery = String(raw.tool || "").trim();
+        const intentQuery = String(raw.intent || "").trim() as SingleActionIntent;
+        const delegateTool = toolQuery
+          ? toolByName.get(toolQuery)
+          : intentQuery
+            ? toolByIntent.get(intentQuery)
+            : undefined;
+        if (!delegateTool || !delegateTool.actionMeta) {
+          const label = toolQuery || intentQuery || "(空)";
+          throw new Error(`任务计划不支持该步骤工具/动作：${label}`);
         }
+
+        const meta = delegateTool.actionMeta;
+        const intent = meta.intent;
         const params =
           raw.params && typeof raw.params === "object"
-            ? (raw.params as Record<string, unknown>)
+            ? ({ ...(raw.params as Record<string, unknown>) } as Record<string, unknown>)
             : {};
+
         const explicitDeps = Array.isArray(raw.depends_on)
           ? raw.depends_on.map((item) => String(item).trim()).filter(Boolean)
           : [];
-        for (const depId of explicitDeps) {
+        const inferredDeps = extractTaskDependencies(params);
+        const deps = uniqueDeps([...explicitDeps, ...inferredDeps]);
+        for (const depId of deps) {
           if (!builtTasks.some((t) => t.id === depId)) {
             throw new Error(`步骤 ${taskId} 依赖的前置步骤「${depId}」不存在或排在当前步骤之后`);
           }
         }
-        const deps = [...explicitDeps];
 
-        if (intent === "create_repository") {
-          const remoteUrl = validateRemoteUrl(String(params.remote_url || ""));
-          const alias = String(params.alias || "").trim() || deriveRepositoryAlias(remoteUrl);
-          if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(alias)) {
-            throw new Error("仓库别名仅支持字母、数字、点、下划线和短横线");
-          }
-          if (
-            catalog.some((repo) => repo.alias.toLowerCase() === alias.toLowerCase()) ||
-            plannedRepos.some((repo) => repo.alias.toLowerCase() === alias.toLowerCase())
-          ) {
-            throw new Error(`仓库别名「${alias}」已存在`);
-          }
-          const compareBranch =
-            String(params.commit_compare_branch || "production").trim() || "production";
-          const subpath = String(params.subpath || "").trim();
-          const cloneAfter = Boolean(params.clone_after_create);
+        // 特化前端前置可编辑体验：当 create_workspace 引用上游尚未落库的 create_requirement / create_repository 时，
+        // 预先构建可编辑的仓库/分支表单（保留 requirement_ref / repository_ref 供执行器与前端联动编辑）。
+        const isPreEditableWorkspace =
+          intent === "create_workspace" &&
+          (plannedReqs.length > 0 || plannedRepos.length > 0) &&
+          (hasTaskExpression(params) ||
+            (!String(params.requirement_key_or_id || "").trim() &&
+              (plannedReqs.some((r) => deps.includes(r.taskId)) ||
+                (plannedReqs.length === 1 &&
+                  (!Array.isArray(params.repositories) || params.repositories.length === 0)))));
 
-          plannedRepos.push({
-            taskId,
-            alias,
-            commit_compare_branch: compareBranch,
-            subpath,
-          });
-          builtTasks.push({
-            id: taskId,
-            intent,
-            title: String(raw.title || "").trim() || `登记仓库：${alias}`,
-            depends_on: uniqueDeps(deps),
-            enabled: true,
-            requires_confirm: false,
-            payload: {
-              alias,
-              remote_url: remoteUrl,
-              commit_compare_branch: compareBranch,
-              subpath,
-              review_enabled:
-                params.review_enabled === undefined ? true : Boolean(params.review_enabled),
-              ai_summary_enabled: Boolean(params.ai_summary_enabled),
-              clone_after_create: cloneAfter,
-            },
-            preview: {
-              local_root: state.root,
-              missing_root: cloneAfter && !state.root,
-            },
-            status: "pending",
-            result: {},
-            error_message: "",
-          });
-          continue;
-        }
-
-        if (intent === "create_requirement") {
-          const reqTitle = String(params.title || "").trim();
-          if (!reqTitle) throw new Error(`步骤 ${taskId}（创建需求）缺少标题（title）`);
-          const key = String(params.key || "").trim() || (await allocateDraftKey());
-          const contentMd = String(params.content_md || "").trim();
-          const acceptanceItems = Array.isArray(params.acceptance_items)
-            ? params.acceptance_items.map((item) => String(item).trim()).filter(Boolean)
-            : [];
-
-          plannedReqs.push({ taskId, key, title: reqTitle });
-          builtTasks.push({
-            id: taskId,
-            intent,
-            title: String(raw.title || "").trim() || `创建需求 ${key}`,
-            depends_on: uniqueDeps(deps),
-            enabled: true,
-            requires_confirm: false,
-            payload: {
-              key,
-              title: reqTitle,
-              content_md: contentMd,
-              acceptance_items: acceptanceItems,
-            },
-            preview: {
-              acceptance_count: acceptanceItems.length,
-            },
-            status: "pending",
-            result: {},
-            error_message: "",
-          });
-          continue;
-        }
-
-        if (intent === "create_workspace") {
+        if (isPreEditableWorkspace) {
+          const wsCtx = await loadWorkspaceContext();
           const reqQuery = String(params.requirement_key_or_id || "").trim();
           let linkedExistingReq: RequirementDto | undefined;
           let linkedPlannedReq: PlannedRequirement | undefined;
@@ -369,13 +372,12 @@ export function createTaskPlanTool(
               if (parseTaskRef(reqQuery)) {
                 throw new Error(`步骤 ${taskId} 引用的需求步骤「${reqQuery}」不存在`);
               }
-              linkedExistingReq = findRequirement(requirements, reqQuery);
+              linkedExistingReq = findRequirement(wsCtx.requirements, reqQuery);
               if (!linkedExistingReq) {
                 throw new Error(`找不到需求「${reqQuery}」`);
               }
             }
           } else {
-            // Auto-link to explicit dependency or sole upstream create_requirement when user omitted requirement_key_or_id
             const depReq = plannedReqs.find((item) => deps.includes(item.taskId));
             if (depReq) {
               linkedPlannedReq = depReq;
@@ -386,19 +388,16 @@ export function createTaskPlanTool(
               linkedPlannedReq = plannedReqs[0];
             }
           }
-
-          if (linkedPlannedReq) {
-            deps.push(linkedPlannedReq.taskId);
-          }
+          if (linkedPlannedReq) deps.push(linkedPlannedReq.taskId);
 
           const linkedKey = linkedPlannedReq?.key || linkedExistingReq?.key || "";
           const linkedTitle = linkedPlannedReq?.title || linkedExistingReq?.title || "";
-          const autoSlug = linkedKey ? deriveWorkspaceSlug(linkedKey, usedSlugs) : "";
+          const autoSlug = linkedKey ? deriveWorkspaceSlug(linkedKey, wsCtx.usedSlugs) : "";
           const slug = String(params.slug || "").trim() || autoSlug;
           if (!slug) {
             throw new Error(`步骤 ${taskId}（创建 Workspace）缺少名称或关联需求`);
           }
-          usedSlugs.push(slug);
+          wsCtx.usedSlugs.push(slug);
 
           const description = String(params.description || "").trim() || linkedTitle;
           const kind: "local" | "virtual" =
@@ -419,7 +418,6 @@ export function createTaskPlanTool(
                 subpath?: string;
               }>)
             : [];
-
           const resolvedRepos: Array<{
             repository_id: string;
             repository_ref?: string;
@@ -449,13 +447,13 @@ export function createTaskPlanTool(
                 });
                 continue;
               }
-              const match = catalog.find(
+              const match = wsCtx.catalog.find(
                 (repo) =>
                   repo.alias.toLowerCase() === aliasQuery.toLowerCase() || repo.id === aliasQuery,
               );
               if (!match) {
                 throw new Error(
-                  `仓库「${aliasQuery}」尚未登记，可用仓库：${catalog.map((r) => r.alias).join("、") || "无"}`,
+                  `仓库「${aliasQuery}」尚未登记，可用仓库：${wsCtx.catalog.map((r) => r.alias).join("、") || "无"}`,
                 );
               }
               resolvedRepos.push({
@@ -469,10 +467,10 @@ export function createTaskPlanTool(
             }
           } else if (String(params.repository_group || "").trim()) {
             const groupQuery = String(params.repository_group || "").trim();
-            const group = findRepositoryGroup(groups, groupQuery);
+            const group = findRepositoryGroup(wsCtx.groups, groupQuery);
             if (!group) {
               throw new Error(
-                `找不到仓库分组模板「${groupQuery}」，可用分组：${groups.map((g) => g.name).join("、") || "无"}`,
+                `找不到仓库分组模板「${groupQuery}」，可用分组：${wsCtx.groups.map((g) => g.name).join("、") || "无"}`,
               );
             }
             const includeSecondary = Boolean(params.include_secondary_repos);
@@ -507,6 +505,7 @@ export function createTaskPlanTool(
             depends_on: uniqueDeps(deps),
             enabled: true,
             requires_confirm: false,
+            default_output_key: meta.defaultOutputKey,
             payload: {
               slug,
               description,
@@ -536,65 +535,77 @@ export function createTaskPlanTool(
           continue;
         }
 
-        if (intent === "schedule_requirement") {
-          const reqQuery = String(params.requirement_key_or_id || "").trim();
-          const releaseDate = String(params.release_date || "").trim();
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)) {
-            throw new Error(`步骤 ${taskId}（需求排期）的发布日期格式必须为 YYYY-MM-DD`);
+        // 通用路径 1：参数含 "$task:*" 动态表达式 -> 延迟编译（执行到本步前统一求值并调用目标工具编译最新预览）
+        if (hasTaskExpression(params)) {
+          const depList = uniqueDeps(deps);
+          const depLabel = depList.join("、") || "前置步骤";
+          const deferredPayload: Record<string, unknown> = {};
+          if (typeof params.release === "string" && hasTaskExpression(params.release)) {
+            deferredPayload.release_ref = params.release;
           }
-          const plannedReq =
-            matchPlannedRequirement(plannedReqs, reqQuery) ||
-            (!reqQuery && plannedReqs.length === 1 ? plannedReqs[0] : undefined);
-
-          if (plannedReq) {
-            deps.push(plannedReq.taskId);
-            builtTasks.push({
-              id: taskId,
-              intent,
-              title: String(raw.title || "").trim() || `排期 ${plannedReq.key} → ${releaseDate}`,
-              depends_on: uniqueDeps(deps),
-              enabled: true,
-              requires_confirm: false,
-              payload: {
-                requirement_id: "",
-                requirement_ref: `$task:${plannedReq.taskId}`,
-                requirement_key: plannedReq.key,
-                requirement_title: plannedReq.title,
-                release_date: releaseDate,
-                token: "",
-              },
-              preview: {
-                deferred_preview: true,
-                summary:
-                  "待前置「创建需求」完成后，系统将自动拉取真实版本号顺延预览并暂停，等待你确认后再写入排期。",
-                changes: [],
-              },
-              status: "pending",
-              result: {},
-              error_message: "",
-            });
-            continue;
+          if (
+            typeof params.requirement_key_or_id === "string" &&
+            hasTaskExpression(params.requirement_key_or_id)
+          ) {
+            deferredPayload.requirement_ref = params.requirement_key_or_id;
+          }
+          if (typeof params.release_date === "string" && params.release_date.trim()) {
+            deferredPayload.release_date = params.release_date.trim();
+          }
+          const plannedRelDate = (() => {
+            if (typeof params.release_date === "string" && params.release_date.trim()) {
+              return params.release_date.trim();
+            }
+            const refTask = builtTasks.find((t) => depList.includes(t.id));
+            return typeof refTask?.payload?.release_date === "string"
+              ? refTask.payload.release_date
+              : "";
+          })();
+          if (intent === "archive_release" && plannedRelDate) {
+            deferredPayload.release_name = plannedRelDate;
+            deferredPayload.release_date = plannedRelDate;
           }
 
-          if (parseTaskRef(reqQuery)) {
-            throw new Error(`步骤 ${taskId} 引用的需求步骤「${reqQuery}」不存在`);
-          }
-          const schedTool = delegateByName.get("propose_schedule_requirement");
-          if (!schedTool) throw new Error("缺少排期提案工具");
-          const delegated = await schedTool.execute({
-            requirement_key_or_id: reqQuery,
-            release_date: releaseDate,
-          });
-          if (!delegated.proposal) throw new Error("生成排期步骤失败");
+          const fallbackTitle = (() => {
+            if (intent === "archive_release" && plannedRelDate) {
+              return `归档版本 ${plannedRelDate}`;
+            }
+            if (intent === "schedule_requirement" && plannedRelDate) {
+              return `需求关联版本 → ${plannedRelDate}`;
+            }
+            return `${delegateTool.label}`;
+          })();
+
           builtTasks.push({
             id: taskId,
             intent,
-            title: String(raw.title || "").trim() || delegated.proposal.title,
-            depends_on: uniqueDeps(deps),
+            title: String(raw.title || "").trim() || fallbackTitle,
+            depends_on: depList,
             enabled: true,
-            requires_confirm: false,
-            payload: delegated.proposal.payload,
-            preview: delegated.proposal.preview,
+            requires_confirm: meta.risk !== "normal",
+            default_output_key: meta.defaultOutputKey,
+            compile: {
+              tool_name: delegateTool.name,
+              raw_params: params,
+              deferred: true,
+              ...(meta.defaultOutputKey ? { default_output_key: meta.defaultOutputKey } : {}),
+              ...(meta.refreshPreviewBeforeConfirm ? { refresh_before_confirm: true } : {}),
+            },
+            payload: deferredPayload,
+            preview: {
+              deferred_preview: true,
+              summary: `待前置步骤（${depLabel}）完成后，系统将自动代入真实结果并编译实时预览。`,
+              ...(intent === "archive_release"
+                ? {
+                    release_name: plannedRelDate || "目标版本",
+                    release_date: plannedRelDate,
+                    plan_summary: `待前置步骤（${depLabel}）完成后，系统将自动拉取最新归档影响预览（含受影响的需求、Workspace 与版本号变更）并暂停确认。`,
+                    requirement_count: 0,
+                    workspace_count: 0,
+                    requirements: [],
+                  }
+                : {}),
+            },
             status: "pending",
             result: {},
             error_message: "",
@@ -602,39 +613,70 @@ export function createTaskPlanTool(
           continue;
         }
 
-        // Delegate remaining existing-entity intents (update_* / delete_*) to their canonical propose_* tools
-        const toolName = PLAN_INTENT_TO_TOOL[intent];
-        const delegateTool = toolName ? delegateByName.get(toolName) : undefined;
-        if (!delegateTool) {
-          throw new Error(`步骤 ${taskId} 无法解析工具：${intent}`);
+        // 通用路径 2：无上游表达式 -> 立即委托目标工具编译（多条新建需求自动顺序分配临时编号防冲突）
+        const compileArgs: Record<string, unknown> = { ...params };
+        if (intent === "create_requirement" && !String(compileArgs.key || "").trim()) {
+          compileArgs.key = await allocateDraftKey();
         }
-        const delegated = await delegateTool.execute(params);
+        const delegated = await delegateTool.execute(compileArgs);
         if (!delegated.proposal) {
-          throw new Error(`步骤 ${taskId} 未生成有效提案`);
+          throw new Error(`步骤 ${taskId}（${delegateTool.name}）未生成有效确认卡片提案`);
         }
-        const needsConfirm =
-          (intent === "delete_requirement" && delegated.proposal.payload.mode === "permanent") ||
-          (intent === "delete_workspace" &&
-            delegated.proposal.payload.delete_definition === true) ||
-          (intent === "update_release" && delegated.proposal.preview.merged === true);
+        const prop = delegated.proposal;
+        const propPayload = prop.payload || {};
+        const propPreview = prop.preview || {};
 
+        // 记录已规划实体供后续前置可编辑步骤（如 create_workspace）参考
+        if (intent === "create_requirement") {
+          plannedReqs.push({
+            taskId,
+            key: String(propPayload.key || ""),
+            title: String(propPayload.title || ""),
+          });
+        } else if (intent === "create_repository") {
+          plannedRepos.push({
+            taskId,
+            alias: String(propPayload.alias || ""),
+            commit_compare_branch: String(propPayload.commit_compare_branch || "production"),
+            subpath: String(propPayload.subpath || ""),
+          });
+        } else if (intent === "create_workspace") {
+          plannedWorkspaces.push({
+            taskId,
+            slug: String(propPayload.slug || ""),
+            description: String(propPayload.description || ""),
+            kind: propPayload.kind === "virtual" ? "virtual" : "local",
+          });
+        }
+
+        const needsConfirm = isProposalDestructive(intent, meta.risk, propPayload, propPreview);
         builtTasks.push({
           id: taskId,
           intent,
-          title: String(raw.title || "").trim() || delegated.proposal.title,
+          title: String(raw.title || "").trim() || prop.title,
           depends_on: uniqueDeps(deps),
           enabled: true,
           requires_confirm: needsConfirm,
-          payload: delegated.proposal.payload,
-          preview: delegated.proposal.preview,
+          default_output_key: meta.defaultOutputKey,
+          compile: {
+            tool_name: delegateTool.name,
+            raw_params: compileArgs,
+            deferred: false,
+            ...(meta.defaultOutputKey ? { default_output_key: meta.defaultOutputKey } : {}),
+            ...(meta.refreshPreviewBeforeConfirm ? { refresh_before_confirm: true } : {}),
+          },
+          payload: propPayload,
+          preview: propPreview,
           status: "pending",
           result: {},
           error_message: "",
         });
       }
 
-      // A1 enforcement: if only 1 task in plan (and no $task references), return a standard lightweight single card
-      if (builtTasks.length === 1) {
+      validateTaskDependencyGraph(builtTasks);
+
+      // A1 约定：仅 1 个即时步骤时直接降级为单步轻量确认卡片
+      if (builtTasks.length === 1 && !builtTasks[0].compile?.deferred) {
         const single = builtTasks[0];
         const proposal: ChatActionProposal = {
           intent: single.intent,
@@ -660,11 +702,14 @@ export function createTaskPlanTool(
           (item.intent === "update_workspace" &&
             Boolean(item.preview.mounted_here) &&
             item.payload.sync_local !== false) ||
-          (item.intent === "delete_workspace" && Boolean(item.preview.mounted_here)),
+          (item.intent === "delete_workspace" && Boolean(item.preview.mounted_here)) ||
+          item.intent === "open_workspace_tool" ||
+          item.intent === "dispatch_workers",
       );
       const hasConfirmGate = builtTasks.some(
         (item) =>
           item.requires_confirm ||
+          Boolean(item.compile?.deferred) ||
           (item.intent === "schedule_requirement" && !String(item.payload.token || "").trim()),
       );
 

@@ -337,7 +337,7 @@ test("清除无意义占位文案，并收敛待排期、需求详情与归档�
   );
   expect(await screen.findByRole("heading", { name: "订单限流" })).toBeTruthy();
   expect(reqDetail.container.querySelector(".vd-command-bar")).toBeNull();
-  expect(screen.getByRole("link", { name: "带入对话" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "带入对话" })).toBeTruthy();
   reqDetail.unmount();
 
   // 归档中心去掉异构总数胶囊、统一 Search 组件，且无说明版本不渲染「未添加版本说明」

@@ -39,6 +39,7 @@ import { useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import remarkGfm from "remark-gfm";
+import { BringToChatAction } from "../../components/BringToChatAction.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { endEntityDrag, startEntityDrag } from "../../lib/entity-dnd.ts";
 import { isTemporaryRequirementKey } from "../../lib/requirement-key.ts";
@@ -377,10 +378,9 @@ export function RequirementsPage() {
                     <ScheduleListDialog requirement={item} release={release} />
                   </div>
                   <div className="rq-col-actions">
-                    <Link
+                    <BringToChatAction
                       className="wb-chat-quick"
-                      to="/chat"
-                      state={buildChatHandoffState({
+                      handoff={buildChatHandoffState({
                         prefillMentions: [
                           {
                             type: "requirement",
@@ -393,7 +393,7 @@ export function RequirementsPage() {
                     >
                       <Sparkles size={11} />
                       <span>对话</span>
-                    </Link>
+                    </BringToChatAction>
                     <Link
                       className="wb-table-enter"
                       aria-label={"查看需求 " + item.key}
@@ -749,10 +749,9 @@ export function RequirementDetailPage() {
                     />
                   ) : null}
                   {!item.cancelled_at ? (
-                    <Link
+                    <BringToChatAction
                       className="vd-skill-pill"
-                      to="/chat"
-                      state={buildChatHandoffState({
+                      handoff={buildChatHandoffState({
                         prefillMentions: [
                           {
                             type: "requirement",
@@ -764,7 +763,7 @@ export function RequirementDetailPage() {
                     >
                       <Sparkles size={13} />
                       <span>带入对话</span>
-                    </Link>
+                    </BringToChatAction>
                   ) : null}
                   {item.cancelled_at ? (
                     <button type="button" onClick={() => restore.mutate(item.id)}>
@@ -884,10 +883,9 @@ export function RequirementDetailPage() {
                                   workspace={workspace}
                                 />
                               ) : null}
-                              <Link
+                              <BringToChatAction
                                 className="wb-chat-quick"
-                                to="/chat"
-                                state={buildChatHandoffState({
+                                handoff={buildChatHandoffState({
                                   prefillMentions: [
                                     { type: "workspace", id: workspace.id, label: workspace.slug },
                                   ],
@@ -896,7 +894,7 @@ export function RequirementDetailPage() {
                               >
                                 <Sparkles size={11} />
                                 <span>对话</span>
-                              </Link>
+                              </BringToChatAction>
                               <Link className="vr-enter-link" to={"/workspaces/" + workspace.id}>
                                 <span>查看</span>
                                 <ArrowRight size={13} />

@@ -147,6 +147,12 @@ export function createChatCollaborationTools(
       name: "propose_create_handoff",
       label: "生成 Agent 交付单卡片",
       category: "Team Collaboration",
+      actionMeta: {
+        intent: "create_handoff",
+        risk: "external",
+        defaultOutputKey: "id",
+        outputFields: ["id", "to_member", "handoff_status"],
+      },
       description:
         "整理结构化跨成员 Agent 交付单确认卡片（含接收成员、交付摘要、涉及仓库/分支/接口契约、Wiki 链接、交接清单与给下游 Agent 的接力指引；支持可选等待 test 环境部署成功后自动解锁并 @提醒）。",
       parameters: {
@@ -286,6 +292,13 @@ export function createChatCollaborationTools(
       name: "propose_send_team_reminder",
       label: "公共群 @成员 提醒",
       category: "Team Collaboration",
+      actionMeta: {
+        intent: "send_team_reminder",
+        risk: "external",
+        defaultOutputKey: "state",
+        outputFields: ["state", "mentioned_members"],
+        refreshPreviewBeforeConfirm: true,
+      },
       description:
         "生成公共群机器人原生 @成员 提醒确认卡片（复用企业微信 / 飞书「团队协作与部署提醒」群机器人，按成员档案的 userid/手机号/open_id 触发真 @提醒）。",
       parameters: {
@@ -345,6 +358,12 @@ export function createChatCollaborationTools(
       name: "propose_start_deploy_watch",
       label: "追踪 CI/CD 与 ArgoCD 部署",
       category: "CI/CD & ArgoCD",
+      actionMeta: {
+        intent: "start_deploy_watch",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "repo_alias", "environment", "overall_status"],
+      },
       description:
         "生成构建部署追踪确认卡片：对指定仓库与环境（默认 test）启动后台 CI/CD MCP + ArgoCD MCP 自动追踪（并同步接收 Webhook 回调），到达终态后自动公共群 @提醒 并解锁关联的下游交付单。",
       parameters: {

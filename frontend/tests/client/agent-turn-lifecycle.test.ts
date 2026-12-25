@@ -376,6 +376,7 @@ test("longRunning 隔离 Skill 在 SSE 断开时继续运行，但显式 /cancel
       tools: {},
       mounts: {},
       repositoryPaths: { "r-1": repoDir },
+      enabledSkills: ["code-search"],
       ai: { baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`, model: "mock-chat", apiKey: "sk-test" },
     },
     home,

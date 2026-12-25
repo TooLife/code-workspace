@@ -96,9 +96,8 @@ export type ActionDiffChange = {
 export function parseTaskRef(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
-  if (!trimmed.startsWith("$task:")) return null;
-  const id = trimmed.slice(6).trim();
-  return id || null;
+  const match = /^\$task:([A-Za-z0-9_-]+)(?:\.[A-Za-z0-9_.\[\]]+)?$/.exec(trimmed);
+  return match ? match[1] : null;
 }
 
 export async function fetchAllApiPages<T>(apiOrigin: string, route: string): Promise<T[]> {

@@ -37,6 +37,7 @@ import {
 } from "../../api/local.ts";
 import type { PredevAnalysisStructured, Requirement } from "../../api/types.ts";
 import { formatShortStamp, notify } from "../../components/Ui.tsx";
+import { BringToChatAction } from "../../components/BringToChatAction.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 
 function parseStructured(raw?: string): PredevAnalysisStructured | null {
@@ -258,10 +259,9 @@ export function RequirementPredevPanel({
                           : "运行前置分析"}
                   </span>
                 </button>
-                <Link
+                <BringToChatAction
                   className="rd-predev-chat-link"
-                  to="/chat"
-                  state={buildChatHandoffState({
+                  handoff={buildChatHandoffState({
                     prefillSkillId: "impact-analysis",
                     prefillMentions: [
                       {
@@ -274,7 +274,7 @@ export function RequirementPredevPanel({
                 >
                   <Sparkles size={12} />
                   <span>去对话深挖</span>
-                </Link>
+                </BringToChatAction>
               </>
             ) : null}
             {hasSavedAnalysis ? (

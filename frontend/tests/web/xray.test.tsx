@@ -982,3 +982,83 @@ test("失败运行在透视台顶部直接展示失败诊断横幅、接口状�
       .getAttribute("aria-selected"),
   ).toBe("true");
 });
+
+test("透视台展开时支持左右拖动动态调整透视台宽度、持久化记忆、边界夹紧与双击复位", async () => {
+  if (typeof window.localStorage?.removeItem === "function") {
+    window.localStorage.removeItem("cwm.chat.xray.open");
+    window.localStorage.removeItem("cwm.chat.xray.width");
+  }
+  const origInnerWidth = window.innerWidth;
+  const origLocalStorage = window.localStorage;
+  const storageMap = new Map<string, string>();
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storageMap.set(k, String(v)),
+      removeItem: (k: string) => storageMap.delete(k),
+    },
+  });
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target === "/local/settings") {
+        return json({
+          root: "/tmp/work",
+          ai: { baseUrl: "https://llm.test", model: "glm-5", apiKeySet: true },
+        });
+      }
+      if (target === "/local/team") return json({ enabled: false, member: "", displayName: "" });
+      if (target === "/local/skills") return json({ items: [] });
+      if (target === "/local/agent/active-sessions") return json({ items: [] });
+      if (target.startsWith("/local/agent/runs?")) return json({ items: [], maxRuns: 500 });
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    }),
+  );
+
+  try {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/chat"]}>
+          <Routes>
+            <Route path="/chat" element={<ChatPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "打开或关闭 Agent 全量透视台" }));
+    const drawer = (await screen.findByLabelText("Agent 全量透视台")) as HTMLElement;
+    const handle = within(drawer).getByRole("separator", { name: "左右拖动调整透视台宽度" });
+
+    // 1. 向左拖动 140px：宽度从默认 560px 增加到 700px 并写入持久化
+    fireEvent.mouseDown(handle, { clientX: 880, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 740 });
+    fireEvent.mouseUp(window, { clientX: 740 });
+    expect(drawer.style.width).toBe("700px");
+    expect(window.localStorage.getItem("cwm.chat.xray.width")).toBe("700");
+
+    // 2. 向右猛拖超出最小宽度：应夹紧到 360px
+    fireEvent.mouseDown(handle, { clientX: 740, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 1300 });
+    fireEvent.mouseUp(window, { clientX: 1300 });
+    expect(drawer.style.width).toBe("360px");
+
+    // 3. 双击手柄恢复默认宽度 560px
+    fireEvent.doubleClick(handle);
+    expect(drawer.style.width).toBe("560px");
+
+    // 4. 全屏展开时隐藏拖拽手柄且取消内联定宽
+    fireEvent.click(within(drawer).getByRole("button", { name: "全屏展开透视台" }));
+    expect(within(drawer).queryByRole("separator", { name: "左右拖动调整透视台宽度" })).toBeNull();
+    expect(drawer.style.width).toBe("");
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+    Object.defineProperty(window, "localStorage", { configurable: true, value: origLocalStorage });
+    vi.unstubAllGlobals();
+  }
+});

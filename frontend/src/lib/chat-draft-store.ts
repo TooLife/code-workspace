@@ -1,19 +1,33 @@
 import { useSyncExternalStore } from "react";
 import type { ChatAttachment, ChatMention } from "../api/chat.ts";
+import type { ManagedCliPermissionMode } from "../api/local.ts";
+import type { WorkerAgentId } from "../api/workspace-artifacts.ts";
+import type { ChatHandoffState } from "./agent-handoff.ts";
+import { ensureMentionsInText, reconcileMentionsWithText } from "./inline-mentions.ts";
 
 export const NEW_CHAT_DRAFT_KEY = "__new__";
 const STORAGE_KEY = "cwm.chat.workspace.v1";
+const VALID_WORKER_AGENTS = new Set<WorkerAgentId>(["claude", "grok", "codex", "antigravity"]);
 
 export type ChatComposerDraft = {
   input: string;
   mentions: ChatMention[];
   attachments: ChatAttachment[];
   skillId: string;
+  workerAgents?: WorkerAgentId[];
+  permissionMode?: ManagedCliPermissionMode;
+  autoDispatch?: boolean;
 };
 
 export type LastActiveChatSession = {
   id: string;
   title: string;
+};
+
+export type DockRecentSession = {
+  id: string;
+  title: string;
+  updatedAt: string;
 };
 
 export type QuickDockTarget = "active" | "new";
@@ -23,8 +37,16 @@ export type ChatWorkspaceStoreState = {
   drafts: Record<string, ChatComposerDraft>;
   runningSessions: string[];
   lastActiveSession: LastActiveChatSession | null;
+  quickDockInput: string;
+  quickDockSkillId: string;
   quickDockMentions: ChatMention[];
+  quickDockWorkerAgents: WorkerAgentId[];
+  quickDockPermissionMode: ManagedCliPermissionMode;
+  quickDockAutoDispatch: boolean;
   quickDockTarget: QuickDockTarget;
+  quickDockFocusNonce: number;
+  dockRecentSessions: DockRecentSession[];
+  unreadCompletedSessions: string[];
 };
 
 export const EMPTY_CHAT_DRAFT: ChatComposerDraft = {
@@ -32,6 +54,9 @@ export const EMPTY_CHAT_DRAFT: ChatComposerDraft = {
   mentions: [],
   attachments: [],
   skillId: "",
+  workerAgents: [],
+  permissionMode: "edit",
+  autoDispatch: false,
 };
 
 export function hasDraftContent(draft?: ChatComposerDraft | null): boolean {
@@ -42,6 +67,23 @@ export function hasDraftContent(draft?: ChatComposerDraft | null): boolean {
     (draft.attachments?.length ?? 0) > 0 ||
     draft.skillId.trim(),
   );
+}
+
+function sanitizeWorkerAgentsList(raw: unknown): WorkerAgentId[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WorkerAgentId[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && VALID_WORKER_AGENTS.has(item as WorkerAgentId)) {
+      const id = item as WorkerAgentId;
+      if (!out.includes(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
+function sanitizePermissionMode(raw: unknown): ManagedCliPermissionMode {
+  if (raw === "plan" || raw === "auto") return raw;
+  return "edit";
 }
 
 function sanitizeDraft(raw: unknown): ChatComposerDraft {
@@ -69,7 +111,10 @@ function sanitizeDraft(raw: unknown): ChatComposerDraft {
           typeof (item as ChatAttachment).filename === "string",
       )
     : [];
-  return { input, mentions, attachments, skillId };
+  const workerAgents = sanitizeWorkerAgentsList(record.workerAgents);
+  const permissionMode = sanitizePermissionMode(record.permissionMode);
+  const autoDispatch = Boolean(record.autoDispatch);
+  return { input, mentions, attachments, skillId, workerAgents, permissionMode, autoDispatch };
 }
 
 function sanitizeMentionsList(raw: unknown): ChatMention[] {
@@ -102,19 +147,51 @@ function sanitizeLastActiveSession(raw: unknown): LastActiveChatSession | null {
   return { id, title };
 }
 
+function sanitizeDockRecentSessions(raw: unknown): DockRecentSession[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: DockRecentSession[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id || id === NEW_CHAT_DRAFT_KEY || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : "对话",
+      updatedAt:
+        typeof rec.updatedAt === "string" && rec.updatedAt
+          ? rec.updatedAt
+          : new Date().toISOString(),
+    });
+  }
+  return out.slice(0, 20);
+}
+
+function createEmptyStoreState(): ChatWorkspaceStoreState {
+  return {
+    openTabs: [],
+    drafts: {},
+    runningSessions: [],
+    lastActiveSession: null,
+    quickDockInput: "",
+    quickDockSkillId: "",
+    quickDockMentions: [],
+    quickDockWorkerAgents: [],
+    quickDockPermissionMode: "edit",
+    quickDockAutoDispatch: false,
+    quickDockTarget: "active",
+    quickDockFocusNonce: 0,
+    dockRecentSessions: [],
+    unreadCompletedSessions: [],
+  };
+}
+
 function readInitialState(): ChatWorkspaceStoreState {
   try {
     const raw = window.sessionStorage?.getItem(STORAGE_KEY);
-    if (!raw) {
-      return {
-        openTabs: [],
-        drafts: {},
-        runningSessions: [],
-        lastActiveSession: null,
-        quickDockMentions: [],
-        quickDockTarget: "active",
-      };
-    }
+    if (!raw) return createEmptyStoreState();
     const parsed = JSON.parse(raw) as Partial<ChatWorkspaceStoreState>;
     const openTabs = Array.isArray(parsed.openTabs)
       ? parsed.openTabs.filter(
@@ -126,7 +203,11 @@ function readInitialState(): ChatWorkspaceStoreState {
     if (parsed.drafts && typeof parsed.drafts === "object") {
       for (const [key, value] of Object.entries(parsed.drafts)) {
         const clean = sanitizeDraft(value);
-        if (hasDraftContent(clean) || clean.input.length > 0) {
+        if (
+          hasDraftContent(clean) ||
+          clean.input.length > 0 ||
+          (clean.workerAgents?.length ?? 0) > 0
+        ) {
           drafts[key] = clean;
         }
       }
@@ -137,23 +218,34 @@ function readInitialState(): ChatWorkspaceStoreState {
     const lastActiveSession = sanitizeLastActiveSession(parsed.lastActiveSession);
     const quickDockMentions = sanitizeMentionsList(parsed.quickDockMentions);
     const quickDockTarget: QuickDockTarget = parsed.quickDockTarget === "new" ? "new" : "active";
+    const dockRecentSessions = sanitizeDockRecentSessions(parsed.dockRecentSessions);
+    const unreadCompletedSessions = Array.isArray(parsed.unreadCompletedSessions)
+      ? [
+          ...new Set(
+            parsed.unreadCompletedSessions.filter(
+              (s): s is string => typeof s === "string" && Boolean(s),
+            ),
+          ),
+        ]
+      : [];
     return {
       openTabs,
       drafts,
       runningSessions: [],
       lastActiveSession,
+      quickDockInput: typeof parsed.quickDockInput === "string" ? parsed.quickDockInput : "",
+      quickDockSkillId: typeof parsed.quickDockSkillId === "string" ? parsed.quickDockSkillId : "",
       quickDockMentions,
+      quickDockWorkerAgents: sanitizeWorkerAgentsList(parsed.quickDockWorkerAgents),
+      quickDockPermissionMode: sanitizePermissionMode(parsed.quickDockPermissionMode),
+      quickDockAutoDispatch: Boolean(parsed.quickDockAutoDispatch),
       quickDockTarget,
+      quickDockFocusNonce: 0,
+      dockRecentSessions,
+      unreadCompletedSessions,
     };
   } catch {
-    return {
-      openTabs: [],
-      drafts: {},
-      runningSessions: [],
-      lastActiveSession: null,
-      quickDockMentions: [],
-      quickDockTarget: "active",
-    };
+    return createEmptyStoreState();
   }
 }
 
@@ -169,8 +261,15 @@ function persist(next: ChatWorkspaceStoreState) {
         openTabs: next.openTabs,
         drafts: next.drafts,
         lastActiveSession: next.lastActiveSession,
+        quickDockInput: next.quickDockInput,
+        quickDockSkillId: next.quickDockSkillId,
         quickDockMentions: next.quickDockMentions,
+        quickDockWorkerAgents: next.quickDockWorkerAgents,
+        quickDockPermissionMode: next.quickDockPermissionMode,
+        quickDockAutoDispatch: next.quickDockAutoDispatch,
         quickDockTarget: next.quickDockTarget,
+        dockRecentSessions: next.dockRecentSessions,
+        unreadCompletedSessions: next.unreadCompletedSessions,
       }),
     );
   } catch {
@@ -200,7 +299,10 @@ export function setChatDraft(
 ): void {
   const prev = state.drafts[key] ?? EMPTY_CHAT_DRAFT;
   const nextDraft = typeof updater === "function" ? updater(prev) : updater;
-  const keep = hasDraftContent(nextDraft) || nextDraft.input.length > 0;
+  const keep =
+    hasDraftContent(nextDraft) ||
+    nextDraft.input.length > 0 ||
+    (nextDraft.workerAgents?.length ?? 0) > 0;
   const nextDrafts = { ...state.drafts };
   if (keep) nextDrafts[key] = nextDraft;
   else delete nextDrafts[key];
@@ -217,8 +319,20 @@ export function setChatDraft(
 }
 
 export function clearChatDraft(key: string): void {
+  const prev = state.drafts[key];
   const nextDrafts = { ...state.drafts };
-  delete nextDrafts[key];
+  // Keep selected worker routing engine preference in same session draft? Clear content/mentions/attachments/skill only if workerAgents set?
+  // Better: clear full draft cleanly as expected by existing tests; worker routing persists if user re-selects or we keep workerAgents only on non-empty.
+  if (prev?.workerAgents?.length) {
+    nextDrafts[key] = {
+      ...EMPTY_CHAT_DRAFT,
+      workerAgents: prev.workerAgents,
+      permissionMode: prev.permissionMode ?? "edit",
+      autoDispatch: Boolean(prev.autoDispatch),
+    };
+  } else {
+    delete nextDrafts[key];
+  }
   const nextTabs =
     key === NEW_CHAT_DRAFT_KEY
       ? state.openTabs.filter((id) => id !== NEW_CHAT_DRAFT_KEY)
@@ -264,42 +378,194 @@ export function removeChatTab(tabId: string): void {
 
 export function setLastActiveSession(session: LastActiveChatSession | null): void {
   const clean = sanitizeLastActiveSession(session);
+  const nextRecent = clean
+    ? [
+        { id: clean.id, title: clean.title, updatedAt: new Date().toISOString() },
+        ...state.dockRecentSessions.filter((item) => item.id !== clean.id),
+      ].slice(0, 20)
+    : state.dockRecentSessions;
   if (
     state.lastActiveSession?.id === clean?.id &&
-    state.lastActiveSession?.title === clean?.title
+    state.lastActiveSession?.title === clean?.title &&
+    nextRecent.length === state.dockRecentSessions.length &&
+    nextRecent[0]?.id === state.dockRecentSessions[0]?.id &&
+    nextRecent[0]?.title === state.dockRecentSessions[0]?.title
   ) {
     return;
   }
-  persist({ ...state, lastActiveSession: clean });
+  persist({ ...state, lastActiveSession: clean, dockRecentSessions: nextRecent });
+}
+
+export function recordDockSession(session: LastActiveChatSession): void {
+  const clean = sanitizeLastActiveSession(session);
+  if (!clean) return;
+  const nextRecent = [
+    { id: clean.id, title: clean.title, updatedAt: new Date().toISOString() },
+    ...state.dockRecentSessions.filter((item) => item.id !== clean.id),
+  ].slice(0, 20);
+  const nextLastActive =
+    state.lastActiveSession?.id === clean.id ? clean : (state.lastActiveSession ?? clean);
+  persist({
+    ...state,
+    lastActiveSession: nextLastActive,
+    dockRecentSessions: nextRecent,
+  });
 }
 
 export function updateLastActiveSessionTitle(id: string, title: string): void {
   const cleanTitle = title.trim();
-  if (!id || !cleanTitle || state.lastActiveSession?.id !== id) return;
-  if (state.lastActiveSession.title === cleanTitle) return;
-  persist({ ...state, lastActiveSession: { id, title: cleanTitle } });
+  if (!id || !cleanTitle) return;
+  const nextLastActive =
+    state.lastActiveSession?.id === id ? { id, title: cleanTitle } : state.lastActiveSession;
+  const hasInRecent = state.dockRecentSessions.some((item) => item.id === id);
+  const nextRecent = hasInRecent
+    ? state.dockRecentSessions.map((item) =>
+        item.id === id ? { ...item, title: cleanTitle, updatedAt: new Date().toISOString() } : item,
+      )
+    : state.dockRecentSessions;
+  if (nextLastActive?.title === state.lastActiveSession?.title && !hasInRecent) {
+    return;
+  }
+  persist({ ...state, lastActiveSession: nextLastActive, dockRecentSessions: nextRecent });
 }
 
 export function clearLastActiveSession(id?: string): void {
-  if (!state.lastActiveSession) return;
-  if (id && state.lastActiveSession.id !== id) return;
-  persist({ ...state, lastActiveSession: null });
+  const nextLastActive = !id || state.lastActiveSession?.id === id ? null : state.lastActiveSession;
+  const nextRecent = id
+    ? state.dockRecentSessions.filter((item) => item.id !== id)
+    : state.dockRecentSessions;
+  const nextUnread = id
+    ? state.unreadCompletedSessions.filter((item) => item !== id)
+    : state.unreadCompletedSessions;
+  if (
+    nextLastActive === state.lastActiveSession &&
+    nextRecent.length === state.dockRecentSessions.length &&
+    nextUnread.length === state.unreadCompletedSessions.length
+  ) {
+    return;
+  }
+  persist({
+    ...state,
+    lastActiveSession: nextLastActive,
+    dockRecentSessions: nextRecent,
+    unreadCompletedSessions: nextUnread,
+  });
+}
+
+export function markSessionUnreadCompleted(sessionId: string): void {
+  if (!sessionId || state.unreadCompletedSessions.includes(sessionId)) return;
+  persist({
+    ...state,
+    unreadCompletedSessions: [...state.unreadCompletedSessions, sessionId],
+  });
+}
+
+export function clearSessionUnreadCompleted(sessionId: string): void {
+  if (!sessionId || !state.unreadCompletedSessions.includes(sessionId)) return;
+  persist({
+    ...state,
+    unreadCompletedSessions: state.unreadCompletedSessions.filter((id) => id !== sessionId),
+  });
+}
+
+/** 将页面中的实体、Skill 或预填指令原地注入底部浮窗，不触发路由跳转（@引用直接进入输入框行内）。 */
+export function stageIntoQuickDock(handoff: ChatHandoffState): void {
+  const incomingMentions = sanitizeMentionsList(handoff.prefillMentions ?? []);
+  const mergedMentions = sanitizeMentionsList([...state.quickDockMentions, ...incomingMentions]);
+  const baseInput =
+    handoff.prefillInput !== undefined && handoff.prefillInput !== ""
+      ? handoff.prefillInput
+      : state.quickDockInput;
+  const nextInput = ensureMentionsInText(baseInput, incomingMentions);
+  const reconciledMentions = reconcileMentionsWithText(nextInput, mergedMentions);
+  const nextSkillId =
+    handoff.prefillSkillId !== undefined && handoff.prefillSkillId !== ""
+      ? handoff.prefillSkillId
+      : state.quickDockSkillId;
+  const nextWorkers = handoff.prefillWorkerAgents?.length
+    ? sanitizeWorkerAgentsList(handoff.prefillWorkerAgents)
+    : state.quickDockWorkerAgents;
+  const nextPerm = handoff.prefillPermissionMode ?? state.quickDockPermissionMode;
+  const nextAutoDispatch =
+    handoff.prefillAutoDispatch !== undefined
+      ? Boolean(handoff.prefillAutoDispatch)
+      : state.quickDockAutoDispatch;
+
+  persist({
+    ...state,
+    quickDockInput: nextInput,
+    quickDockSkillId: nextSkillId,
+    quickDockMentions: reconciledMentions,
+    quickDockWorkerAgents: nextWorkers,
+    quickDockPermissionMode: nextPerm,
+    quickDockAutoDispatch: nextAutoDispatch,
+    quickDockFocusNonce: state.quickDockFocusNonce + 1,
+  });
+}
+
+export function setQuickDockInput(value: string): void {
+  const nextMentions = reconcileMentionsWithText(value, state.quickDockMentions);
+  if (state.quickDockInput === value && nextMentions === state.quickDockMentions) return;
+  persist({ ...state, quickDockInput: value, quickDockMentions: nextMentions });
+}
+
+export function setQuickDockInputAndMentions(value: string, mentions: ChatMention[]): void {
+  const cleanMentions = reconcileMentionsWithText(value, sanitizeMentionsList(mentions));
+  persist({ ...state, quickDockInput: value, quickDockMentions: cleanMentions });
+}
+
+export function setQuickDockSkillId(skillId: string): void {
+  const clean = skillId.trim();
+  if (state.quickDockSkillId === clean) return;
+  persist({ ...state, quickDockSkillId: clean });
+}
+
+export function setQuickDockWorkerRouting(patch: {
+  agents?: WorkerAgentId[];
+  permissionMode?: ManagedCliPermissionMode;
+  autoDispatch?: boolean;
+}): void {
+  const nextAgents =
+    patch.agents !== undefined
+      ? sanitizeWorkerAgentsList(patch.agents)
+      : state.quickDockWorkerAgents;
+  const nextPerm =
+    patch.permissionMode !== undefined
+      ? sanitizePermissionMode(patch.permissionMode)
+      : state.quickDockPermissionMode;
+  const nextAuto =
+    patch.autoDispatch !== undefined ? Boolean(patch.autoDispatch) : state.quickDockAutoDispatch;
+  persist({
+    ...state,
+    quickDockWorkerAgents: nextAgents,
+    quickDockPermissionMode: nextPerm,
+    quickDockAutoDispatch: nextAuto,
+  });
+}
+
+export function clearQuickDockDraft(): void {
+  persist({
+    ...state,
+    quickDockInput: "",
+    quickDockSkillId: "",
+    quickDockMentions: [],
+  });
 }
 
 export function addQuickDockMention(mention: ChatMention): void {
   const cleanId = mention.id.trim();
   const cleanLabel = mention.label.trim();
   if (!cleanId || !cleanLabel) return;
+  const normalized: ChatMention = { type: mention.type, id: cleanId, label: cleanLabel };
   const key = `${mention.type}:${cleanId}`;
-  if (state.quickDockMentions.some((item) => `${item.type}:${item.id}` === key)) {
-    return;
-  }
+  const exists = state.quickDockMentions.some((item) => `${item.type}:${item.id}` === key);
+  const nextMentions = exists ? state.quickDockMentions : [...state.quickDockMentions, normalized];
+  const nextInput = ensureMentionsInText(state.quickDockInput, [normalized]);
+  if (exists && nextInput === state.quickDockInput) return;
   persist({
     ...state,
-    quickDockMentions: [
-      ...state.quickDockMentions,
-      { type: mention.type, id: cleanId, label: cleanLabel },
-    ],
+    quickDockInput: nextInput,
+    quickDockMentions: nextMentions,
   });
 }
 
@@ -339,14 +605,7 @@ export function clearSessionRunning(sessionId: string): void {
 }
 
 export function resetChatDraftStore(): void {
-  state = {
-    openTabs: [],
-    drafts: {},
-    runningSessions: [],
-    lastActiveSession: null,
-    quickDockMentions: [],
-    quickDockTarget: "active",
-  };
+  state = createEmptyStoreState();
   try {
     window.sessionStorage?.removeItem(STORAGE_KEY);
   } catch {

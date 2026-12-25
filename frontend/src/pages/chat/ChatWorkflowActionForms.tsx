@@ -8,6 +8,7 @@ import {
   Plug,
   Send,
   UserCog,
+  Users,
 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ChatActionCard } from "../../api/chat.ts";
@@ -21,6 +22,7 @@ import {
   ChatCollaborationActionCards,
   CollaborationIntentIcon,
 } from "./ChatCollaborationActionCards.tsx";
+import { ChatDispatchWorkersForm } from "./ChatOrchestrationActionCard.tsx";
 
 type DiffChange = {
   field: string;
@@ -365,6 +367,7 @@ export function ChatWorkflowActionForms({
   }
 
   if (intent === "archive_release") {
+    const deferred = Boolean(preview.deferred_preview);
     const reqs: ArchiveReqItem[] = Array.isArray(preview.requirements)
       ? (preview.requirements as ArchiveReqItem[])
       : [];
@@ -375,16 +378,18 @@ export function ChatWorkflowActionForms({
         <div className="chat-card-danger-box" role="alert">
           <Archive size={14} />
           <span>
-            <strong>归档确认：</strong>
+            <strong>{deferred ? "延迟影响预览：" : "归档确认："}</strong>
             {String(preview.plan_summary || "归档后版本将进入归档中心，版本号永久冻结。")}
           </span>
         </div>
         <p className="chat-card-meta">
           版本：<code>{String(payload.release_name || preview.release_name || "")}</code>
           {preview.release_date ? ` · 发布日期 ${String(preview.release_date)}` : ""}
-          {` · 将随同归档 ${reqCount} 条需求、${wsCount} 个 Workspace`}
+          {deferred
+            ? " · 待前置步骤完成后自动计算受影响需求与 Workspace"
+            : ` · 将随同归档 ${reqCount} 条需求、${wsCount} 个 Workspace`}
         </p>
-        {reqs.length > 0 ? (
+        {!deferred && reqs.length > 0 ? (
           <ul className="chat-card-list">
             {reqs.map((req) => (
               <li key={req.key}>
@@ -697,6 +702,18 @@ export function ChatWorkflowActionForms({
     );
   }
 
+  if (intent === "dispatch_workers") {
+    return (
+      <ChatDispatchWorkersForm
+        payload={payload}
+        preview={preview}
+        editable={editable}
+        busy={busy}
+        setPayload={setPayload}
+      />
+    );
+  }
+
   if (
     intent === "create_handoff" ||
     intent === "send_team_reminder" ||
@@ -719,6 +736,7 @@ export function ChatWorkflowActionForms({
 
 export function WorkflowIntentIcon({ intent }: { intent: ChatActionCard["intent"] }) {
   if (intent === "open_workspace_tool") return <ExternalLink size={15} />;
+  if (intent === "dispatch_workers") return <Users size={15} />;
   if (intent === "archive_release") return <Archive size={15} />;
   if (intent === "send_notification") return <Send size={15} />;
   if (intent === "manage_repository_group") return <FolderKanban size={15} />;

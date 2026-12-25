@@ -7,7 +7,15 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { tryGit } from "../git/commands.ts";
+import {
+  buildUntrackedFileDiff,
+  isIgnoredWorkbenchMetaPath,
+  normalizeGitPath,
+  parseNameStatusOutput,
+  parseNumstat,
+  parsePorcelainStatus,
+  safeReadGit,
+} from "../git/diff.ts";
 
 export type AcceptanceRepoTarget = {
   repositoryId?: string;
@@ -110,129 +118,9 @@ function computeFileFingerprint(folderPath: string, relPath: string): string {
   }
 }
 
-function normalizeGitPath(raw: string): string {
-  const trimmed = raw.trim();
-  const unquoted =
-    trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1) : trimmed;
-  return unquoted.replaceAll("\\", "/");
-}
-
-function parsePorcelainStatus(output: string): Array<{
-  path: string;
-  status: AcceptanceFileChange["status"];
-}> {
-  const results: Array<{ path: string; status: AcceptanceFileChange["status"] }> = [];
-  for (const line of output.split(/\r?\n/)) {
-    if (line.length < 4) continue;
-    const code = line.slice(0, 2);
-    let filePath = line.slice(3).trim();
-    if (filePath.includes(" -> ")) {
-      filePath = filePath.split(" -> ").pop() || filePath;
-    }
-    const normalized = normalizeGitPath(filePath);
-    if (!normalized || normalized === ".cwm-handoff.md") continue;
-    let status: AcceptanceFileChange["status"] = "M";
-    if (code === "??") status = "??";
-    else if (code.includes("U")) status = "U";
-    else if (code.includes("R")) status = "R";
-    else if (code.includes("D")) status = "D";
-    else if (code.includes("A")) status = "A";
-    results.push({ path: normalized, status });
-  }
-  return results;
-}
-
-function parseNumstat(
-  output: string,
-): Map<string, { insertions: number; deletions: number; binary: boolean }> {
-  const stats = new Map<string, { insertions: number; deletions: number; binary: boolean }>();
-  for (const line of output.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t");
-    if (parts.length < 3) continue;
-    const insRaw = parts[0];
-    const delRaw = parts[1];
-    const rawPath = parts.slice(2).join("\t");
-    const targetPath = normalizeGitPath(
-      rawPath.includes(" => ")
-        ? rawPath
-            .replace(/\{[^{}]* => ([^{}]*)\}/g, "$1")
-            .split(" => ")
-            .pop() || rawPath
-        : rawPath,
-    );
-    if (!targetPath || targetPath === ".cwm-handoff.md") continue;
-    const binary = insRaw === "-" || delRaw === "-";
-    const insertions = binary ? 0 : Math.max(0, Number.parseInt(insRaw, 10) || 0);
-    const deletions = binary ? 0 : Math.max(0, Number.parseInt(delRaw, 10) || 0);
-    const prev = stats.get(targetPath);
-    stats.set(targetPath, {
-      insertions: (prev?.insertions ?? 0) + insertions,
-      deletions: (prev?.deletions ?? 0) + deletions,
-      binary: Boolean(prev?.binary || binary),
-    });
-  }
-  return stats;
-}
-
-function isLikelyBinary(buf: Buffer): boolean {
-  const len = Math.min(buf.length, 4096);
-  for (let i = 0; i < len; i += 1) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
-}
-
-function buildUntrackedFileDiff(
-  folderPath: string,
-  relPath: string,
-): { insertions: number; binary: boolean; patch?: string; patchTruncated?: boolean } {
-  const fullPath = path.join(folderPath, relPath);
-  try {
-    const stat = fs.statSync(fullPath);
-    if (!stat.isFile()) return { insertions: 0, binary: false };
-    if (stat.size > MAX_UNTRACKED_BYTES) {
-      return {
-        insertions: 0,
-        binary: false,
-        patch: `--- /dev/null\n+++ b/${relPath}\n@@ 新增文件较大（${Math.round(stat.size / 1024)} KB），已省略完整内容 @@`,
-        patchTruncated: true,
-      };
-    }
-    const buf = fs.readFileSync(fullPath);
-    if (isLikelyBinary(buf)) {
-      return {
-        insertions: 0,
-        binary: true,
-        patch: `Binary file ${relPath} added`,
-      };
-    }
-    const text = buf.toString("utf8").replace(/\r\n/g, "\n");
-    const lines = text === "" ? [] : text.split("\n");
-    if (lines.length && lines[lines.length - 1] === "") lines.pop();
-    const rawPatch = [
-      "--- /dev/null",
-      `+++ b/${relPath}`,
-      `@@ -0,0 +1,${lines.length} @@`,
-      ...lines.map((line) => `+${line}`),
-    ].join("\n");
-    const truncated = rawPatch.length > MAX_PATCH_CHARS_PER_FILE;
-    return {
-      insertions: lines.length,
-      binary: false,
-      patch: truncated
-        ? `${rawPatch.slice(0, MAX_PATCH_CHARS_PER_FILE)}\n…[Diff 已截断]`
-        : rawPatch,
-      ...(truncated ? { patchTruncated: true } : {}),
-    };
-  } catch {
-    return { insertions: 0, binary: false };
-  }
-}
-
 async function isGitDirectory(dir: string): Promise<boolean> {
   if (!dir || !fs.existsSync(dir)) return false;
-  const inside = await tryGit(dir, ["rev-parse", "--is-inside-work-tree"]);
+  const inside = await safeReadGit(dir, ["rev-parse", "--is-inside-work-tree"]);
   return inside?.trim() === "true";
 }
 
@@ -276,9 +164,9 @@ export async function captureWorkspaceGitBaseline(
   const repos: WorkspaceGitRepoBaseline[] = [];
   for (const target of targets) {
     const [branchRaw, headRaw, porcelainRaw] = await Promise.all([
-      tryGit(target.folderPath, ["rev-parse", "--abbrev-ref", "HEAD"]),
-      tryGit(target.folderPath, ["rev-parse", "HEAD"]),
-      tryGit(target.folderPath, ["status", "--porcelain=v1", "-uall"]),
+      safeReadGit(target.folderPath, ["rev-parse", "--abbrev-ref", "HEAD"]),
+      safeReadGit(target.folderPath, ["rev-parse", "HEAD"]),
+      safeReadGit(target.folderPath, ["status", "--porcelain=v1", "-uall"]),
     ]);
     const dirtyPaths = parsePorcelainStatus(porcelainRaw || "").map((entry) => entry.path);
     const dirtyFingerprints: Record<string, string> = {};
@@ -313,9 +201,9 @@ export async function collectWorkspaceGitAcceptance(
   for (const base of baseline.repos) {
     if (!fs.existsSync(base.folderPath)) continue;
     const [branchRaw, headRaw, porcelainRaw] = await Promise.all([
-      tryGit(base.folderPath, ["rev-parse", "--abbrev-ref", "HEAD"]),
-      tryGit(base.folderPath, ["rev-parse", "HEAD"]),
-      tryGit(base.folderPath, ["status", "--porcelain=v1", "-uall"]),
+      safeReadGit(base.folderPath, ["rev-parse", "--abbrev-ref", "HEAD"]),
+      safeReadGit(base.folderPath, ["rev-parse", "HEAD"]),
+      safeReadGit(base.folderPath, ["status", "--porcelain=v1", "-uall"]),
     ]);
     const branch = (branchRaw || base.branch || "").trim();
     const headAfter = (headRaw || "").trim();
@@ -325,7 +213,7 @@ export async function collectWorkspaceGitAcceptance(
     const newCommits: AcceptanceCommitEntry[] = [];
     const hasNewCommits = Boolean(base.headSha && headAfter && base.headSha !== headAfter);
     if (hasNewCommits) {
-      const logOut = await tryGit(base.folderPath, [
+      const logOut = await safeReadGit(base.folderPath, [
         "log",
         `-${MAX_NEW_COMMITS}`,
         "--pretty=format:%h\t%s",
@@ -346,30 +234,12 @@ export async function collectWorkspaceGitAcceptance(
       : ["diff", "--name-status"];
 
     const [numstatRaw, nameStatusRaw] = await Promise.all([
-      tryGit(base.folderPath, numstatArgs),
-      tryGit(base.folderPath, nameStatusArgs),
+      safeReadGit(base.folderPath, numstatArgs),
+      safeReadGit(base.folderPath, nameStatusArgs),
     ]);
 
     const numstatMap = parseNumstat(numstatRaw || "");
-    const statusMap = new Map<string, AcceptanceFileChange["status"]>();
-
-    for (const line of (nameStatusRaw || "").split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const parts = line.split("\t");
-      const code = parts[0] || "M";
-      const filePath = normalizeGitPath(parts[parts.length - 1] || "");
-      if (!filePath || filePath === ".cwm-handoff.md") continue;
-      const normalizedStatus: AcceptanceFileChange["status"] = code.startsWith("R")
-        ? "R"
-        : code.startsWith("A")
-          ? "A"
-          : code.startsWith("D")
-            ? "D"
-            : code.startsWith("U")
-              ? "U"
-              : "M";
-      statusMap.set(filePath, normalizedStatus);
-    }
+    const statusMap = parseNameStatusOutput(nameStatusRaw || "");
 
     const porcelainItems = parsePorcelainStatus(porcelainRaw || "");
     for (const entry of porcelainItems) {
@@ -391,7 +261,7 @@ export async function collectWorkspaceGitAcceptance(
 
     let committedPaths = new Set<string>();
     if (hasNewCommits) {
-      const committedRaw = await tryGit(base.folderPath, [
+      const committedRaw = await safeReadGit(base.folderPath, [
         "diff",
         "--name-only",
         `${base.headSha}..HEAD`,
@@ -400,7 +270,7 @@ export async function collectWorkspaceGitAcceptance(
         (committedRaw || "")
           .split(/\r?\n/)
           .map((line) => normalizeGitPath(line))
-          .filter(Boolean),
+          .filter((item) => !isIgnoredWorkbenchMetaPath(item)),
       );
     }
 
@@ -424,7 +294,12 @@ export async function collectWorkspaceGitAcceptance(
       let patchTruncated = false;
 
       if (status === "??") {
-        const untracked = buildUntrackedFileDiff(base.folderPath, filePath);
+        const untracked = buildUntrackedFileDiff(
+          base.folderPath,
+          filePath,
+          MAX_PATCH_CHARS_PER_FILE,
+          MAX_UNTRACKED_BYTES,
+        );
         insertions = untracked.insertions;
         binary = untracked.binary;
         if (
@@ -445,7 +320,7 @@ export async function collectWorkspaceGitAcceptance(
         const patchArgs = diffBaseRef
           ? ["diff", "--no-color", "-U3", diffBaseRef, "--", filePath]
           : ["diff", "--no-color", "-U3", "--", filePath];
-        const rawPatch = (await tryGit(base.folderPath, patchArgs)) || "";
+        const rawPatch = (await safeReadGit(base.folderPath, patchArgs)) || "";
         if (rawPatch.trim()) {
           const remaining = Math.max(400, MAX_TOTAL_PATCH_CHARS - totalPatchChars);
           const cap = Math.min(MAX_PATCH_CHARS_PER_FILE, remaining);

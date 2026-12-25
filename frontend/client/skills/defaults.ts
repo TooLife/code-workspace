@@ -2,12 +2,34 @@
  * 默认停用的内置 Skill 列表。
  * 保留其源码、执行器与「设置 → Skills 管理」条目；仅当用户显式开启（写入 `state.enabledSkills`）时生效。
  */
-export const DEFAULT_DISABLED_SKILLS = ["impact-analysis", "requirement-draft", "think"] as const;
+export const DEFAULT_DISABLED_SKILLS = [
+  "code-search",
+  "impact-analysis",
+  "requirement-draft",
+  "think",
+] as const;
 
 const DEFAULT_DISABLED_SKILL_SET = new Set<string>(DEFAULT_DISABLED_SKILLS);
 
 export function isDefaultDisabledSkill(id: string): boolean {
   return DEFAULT_DISABLED_SKILL_SET.has(id);
+}
+
+/**
+ * 在用户显式选择外部 Worker（Claude / Codex / Grok / Antigravity）时，
+ * 为防止主模型抢占读仓调研与代码分析任务而从隐式 `run_skill` 路由中暂时隐藏的重型内置分析 Skill。
+ */
+export const WORKER_CONFLICTING_ANALYSIS_SKILLS = [
+  "code-search",
+  "think",
+  "impact-analysis",
+  "repo-summary",
+] as const;
+
+const WORKER_CONFLICTING_SKILL_SET = new Set<string>(WORKER_CONFLICTING_ANALYSIS_SKILLS);
+
+export function isWorkerConflictingAnalysisSkill(id: string): boolean {
+  return WORKER_CONFLICTING_SKILL_SET.has(id);
 }
 
 /**

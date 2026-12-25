@@ -45,6 +45,7 @@ import {
   useOwnerFilter,
 } from "../../components/OwnerFilter.tsx";
 import { Empty, ErrorState, ModalPortal, Search } from "../../components/Ui.tsx";
+import { BringToChatAction } from "../../components/BringToChatAction.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { endEntityDrag, startEntityDrag } from "../../lib/entity-dnd.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
@@ -1112,17 +1113,16 @@ function WorkspaceCard({
           ) : null}
           <span>{formattedTime}</span>
         </span>
-        <Link
+        <BringToChatAction
           className="wb-chat-quick"
-          to="/chat"
-          state={buildChatHandoffState({
+          handoff={buildChatHandoffState({
             prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
           })}
           title={"在对话中引用 " + item.slug}
         >
           <Sparkles size={11} />
           <span>对话</span>
-        </Link>
+        </BringToChatAction>
       </footer>
     </article>
   );
@@ -1235,17 +1235,16 @@ function WorkspaceListRow({
       </div>
       <span className="wb-table-time">{formatTime(item.updated_at || item.created_at)}</span>
       <div className="wb-table-actions">
-        <Link
+        <BringToChatAction
           className="wb-chat-quick"
-          to="/chat"
-          state={buildChatHandoffState({
+          handoff={buildChatHandoffState({
             prefillMentions: [{ type: "workspace", id: item.id, label: item.slug }],
           })}
           title={"在对话中引用 " + item.slug}
         >
           <Sparkles size={11} />
           <span>对话</span>
-        </Link>
+        </BringToChatAction>
         <Link
           className="wb-table-enter"
           to={"/workspaces/" + item.id}

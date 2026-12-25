@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  isWorkerAgentId,
   normalizeUpdaterPreferences,
   sanitizeMcpServerForPublic,
   type AiModelProfile,
@@ -10,6 +11,8 @@ import {
   type McpServerConfig,
   type PublicMcpServerConfig,
   type UpdaterPreferences,
+  type WorkerAgentOverrides,
+  type WorkerTransportKind,
 } from "./runtime/index.ts";
 import { DEFAULT_DISABLED_SKILLS } from "./skills/defaults.ts";
 
@@ -103,6 +106,7 @@ export type ClientState = {
   disabledTools?: string[];
   disabledSkills?: string[];
   enabledSkills?: string[];
+  workerAgents?: WorkerAgentOverrides;
   updater?: UpdaterPreferences;
 };
 
@@ -251,6 +255,66 @@ export function ensureDeviceId(directory = stateDirectory()): string {
   return nextId;
 }
 
+export function sanitizeWorkerAgentOverrides(raw?: unknown): WorkerAgentOverrides | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: WorkerAgentOverrides = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isWorkerAgentId(key) || !value || typeof value !== "object" || Array.isArray(value)) {
+      continue;
+    }
+    const entry = value as Record<string, unknown>;
+    const acpCommand = typeof entry.acpCommand === "string" ? entry.acpCommand.trim() : "";
+    const cliCommand = typeof entry.cliCommand === "string" ? entry.cliCommand.trim() : "";
+    const appCommand = typeof entry.appCommand === "string" ? entry.appCommand.trim() : "";
+    const preferredTransport: WorkerTransportKind | undefined =
+      entry.preferredTransport === "acp" ||
+      entry.preferredTransport === "stream_json" ||
+      entry.preferredTransport === "desktop_handoff"
+        ? entry.preferredTransport
+        : undefined;
+    if (!acpCommand && !cliCommand && !appCommand && !preferredTransport) continue;
+    out[key] = {
+      ...(acpCommand ? { acpCommand } : {}),
+      ...(cliCommand ? { cliCommand } : {}),
+      ...(appCommand ? { appCommand } : {}),
+      ...(preferredTransport ? { preferredTransport } : {}),
+    };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function buildEffectiveWorkerAgentOverrides(state: ClientState): WorkerAgentOverrides {
+  const base = state.workerAgents ?? {};
+  const tools = state.tools ?? {};
+  const merge = (
+    id: keyof WorkerAgentOverrides,
+    legacyCli?: string,
+    legacyApp?: string,
+  ): WorkerAgentOverrides[keyof WorkerAgentOverrides] | undefined => {
+    const cur = base[id];
+    const cliCommand = cur?.cliCommand || legacyCli?.trim() || undefined;
+    const appCommand = cur?.appCommand || legacyApp?.trim() || undefined;
+    if (!cur?.acpCommand && !cliCommand && !appCommand && !cur?.preferredTransport)
+      return undefined;
+    return {
+      ...(cur?.acpCommand ? { acpCommand: cur.acpCommand } : {}),
+      ...(cliCommand ? { cliCommand } : {}),
+      ...(appCommand ? { appCommand } : {}),
+      ...(cur?.preferredTransport ? { preferredTransport: cur.preferredTransport } : {}),
+    };
+  };
+  const claude = merge("claude", tools["claudecode-cli"] || tools.claude);
+  const grok = merge("grok", tools["grok-cli"] || tools.grokCli, tools.grokBuild);
+  const codex = merge("codex", tools["codex-cli"] || tools.codex);
+  const antigravity = merge("antigravity", tools.antigravityCli, tools.antigravity);
+  return {
+    ...(claude ? { claude } : {}),
+    ...(grok ? { grok } : {}),
+    ...(codex ? { codex } : {}),
+    ...(antigravity ? { antigravity } : {}),
+  };
+}
+
 export function readState(directory = stateDirectory()): ClientState {
   const file = path.join(directory, "state.json");
   if (!fs.existsSync(file)) return emptyState();
@@ -260,6 +324,7 @@ export function readState(directory = stateDirectory()): ClientState {
   const enabledSkills = sanitizeStringList(parsed.enabledSkills);
   const team = sanitizeTeamConfig(parsed.team);
   const pipelineWatch = sanitizePipelineWatchConfig(parsed.pipelineWatch);
+  const workerAgents = sanitizeWorkerAgentOverrides(parsed.workerAgents);
   const deviceId = typeof parsed.deviceId === "string" ? parsed.deviceId.trim() : "";
   return {
     ...emptyState(),
@@ -268,6 +333,7 @@ export function readState(directory = stateDirectory()): ClientState {
     ...(deviceId ? { deviceId } : {}),
     ...(team ? { team } : {}),
     ...(pipelineWatch ? { pipelineWatch } : {}),
+    ...(workerAgents ? { workerAgents } : {}),
     ai: parsed.ai,
     ...(Array.isArray(parsed.aiProfiles) ? { aiProfiles: parsed.aiProfiles } : {}),
     ...(parsed.aiRouting && typeof parsed.aiRouting === "object"
@@ -290,6 +356,7 @@ export function writeState(state: ClientState, directory = stateDirectory()): vo
   const enabledSkills = sanitizeStringList(state.enabledSkills);
   const team = sanitizeTeamConfig(state.team);
   const pipelineWatch = sanitizePipelineWatchConfig(state.pipelineWatch);
+  const workerAgents = sanitizeWorkerAgentOverrides(state.workerAgents);
   const deviceId = typeof state.deviceId === "string" ? state.deviceId.trim() : "";
   const normalized: ClientState = {
     ...state,
@@ -301,6 +368,8 @@ export function writeState(state: ClientState, directory = stateDirectory()): vo
   else delete normalized.team;
   if (pipelineWatch) normalized.pipelineWatch = pipelineWatch;
   else delete normalized.pipelineWatch;
+  if (workerAgents) normalized.workerAgents = workerAgents;
+  else delete normalized.workerAgents;
   if (disabledTools) normalized.disabledTools = disabledTools;
   else delete normalized.disabledTools;
   if (disabledSkills) normalized.disabledSkills = disabledSkills;
@@ -371,6 +440,7 @@ export function publicState(state: ClientState, directory = stateDirectory()) {
       deviceId: state.deviceId || "",
     },
     pipelineWatch: state.pipelineWatch ?? {},
+    workerAgents: state.workerAgents ?? {},
     disabledTools: state.disabledTools ?? [],
     disabledSkills: resolveDisabledSkills(state),
   };

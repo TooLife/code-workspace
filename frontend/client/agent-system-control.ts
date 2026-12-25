@@ -2416,6 +2416,12 @@ export function createSystemControlTools(options: SystemControlToolsOptions): Ch
       name: "propose_system_control",
       label: "编排系统控制确认卡片",
       category: "System",
+      actionMeta: {
+        intent: "system_control",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["operation", "id", "summary"],
+      },
       description:
         "为写库、改磁盘、删除或对外发送的系统管理与生命周期操作生成统一确认卡片（确认后自动真实落盘并实时刷新页面）。支持：claim_unowned_resources（认领无主数据）、handoff_action（签收/打回/完成/立即交付/取消交付单）、deploy_watch_action（立即探测/停止部署追踪）、update_local_settings（工作目录/Git/本地工具/AI 路由）、manage_mcp_server（启停/删除 MCP）、delete_long_term_memory（删除长期记忆）、configure_version_numbering（版本号顺延配置）、configure_notification_channel（配置/清空群通知机器人）、update_pipeline_watch_config（CI/CD 与 ArgoCD 绑定）、update_upgrade_settings（自动检查更新策略）、restore_archived（恢复归档需求/Workspace/版本）、workspace_local_ops（materialize 挂载本机 / apply 同步副本 / recognize 登记目录 / merge 合入 test 或 staging）、clone_repository（克隆仓库）、create_release（新建版本）、manage_requirement_acceptance（新增/更新需求验收项）、trigger_predev_analysis（启动前置影响面分析）。",
       parameters: {

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatStep } from "../../api/chat.ts";
+import { ChatSubAgentCardList, type SubAgentInspectTarget } from "./ChatSubAgentCard.tsx";
 
 type ResolvedStepKind = "thinking" | "tool" | "mcp";
 
@@ -164,11 +165,25 @@ function CopySnippetButton({ text }: { text: string }) {
 export function ChatStepTimeline({
   steps,
   streaming = false,
+  onInspectSubAgent,
 }: {
   steps: ChatStep[];
   streaming?: boolean;
+  onInspectSubAgent?: (target: SubAgentInspectTarget) => void;
 }) {
-  const anyRunning = streaming || steps.some((step) => step.status === "running");
+  const { mainSteps, subAgentSteps } = useMemo(() => {
+    const main: ChatStep[] = [];
+    const sub: ChatStep[] = [];
+    for (const step of steps) {
+      if (step.kind === "sub_agent") sub.push(step);
+      else main.push(step);
+    }
+    return { mainSteps: main, subAgentSteps: sub };
+  }, [steps]);
+
+  const anySubRunning = subAgentSteps.some((step) => step.status === "running");
+  const anyRunning =
+    mainSteps.some((step) => step.status === "running") || (streaming && !anySubRunning);
   const [traceOpen, setTraceOpen] = useState(() => anyRunning);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const wasRunningRef = useRef(anyRunning);
@@ -189,7 +204,7 @@ export function ChatStepTimeline({
     let toolCount = 0;
     let mcpCount = 0;
     let activeKind: ResolvedStepKind = "thinking";
-    for (const step of steps) {
+    for (const step of mainSteps) {
       const kind = resolveStepKind(step);
       totalMs += step.duration_ms || 0;
       if (kind === "thinking") {
@@ -214,7 +229,7 @@ export function ChatStepTimeline({
           ? `调用了 ${mcpCount} 次 MCP`
           : toolCount > 0 && mcpCount === 0
             ? `调用了 ${toolCount} 次工具`
-            : `执行了 ${steps.length} 个步骤`;
+            : `执行了 ${mainSteps.length} 个步骤`;
 
     const metaParts: string[] = [];
     if (!anyRunning) {
@@ -226,200 +241,211 @@ export function ChatStepTimeline({
       if (thinkingCount === 0 && totalMs > 0) metaParts.push(formatDuration(totalMs));
     }
     return { leadText, metaText: metaParts.join(" · ") };
-  }, [steps, anyRunning]);
+  }, [mainSteps, anyRunning]);
 
-  if (!steps.length) return null;
+  if (!mainSteps.length && !subAgentSteps.length) return null;
 
   return (
-    <div
-      className={"chat-trace" + (traceOpen ? " is-open" : "") + (anyRunning ? " is-running" : "")}
-      aria-label="推理与工具执行步骤"
-    >
-      <button
-        type="button"
-        className="chat-trace-trigger"
-        aria-expanded={traceOpen}
-        onClick={() => setTraceOpen((current) => !current)}
-      >
-        <SparkleGlyph running={anyRunning} />
-        <span className={"chat-trace-lead" + (anyRunning ? " is-shimmer" : "")}>
-          {summary.leadText}
-        </span>
-        {summary.metaText ? <span className="chat-trace-meta">{summary.metaText}</span> : null}
-        <span className="chat-trace-chevron" aria-hidden="true">
-          {traceOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-        </span>
-      </button>
+    <>
+      {mainSteps.length > 0 ? (
+        <div
+          className={
+            "chat-trace" + (traceOpen ? " is-open" : "") + (anyRunning ? " is-running" : "")
+          }
+          aria-label="推理与工具执行步骤"
+        >
+          <button
+            type="button"
+            className="chat-trace-trigger"
+            aria-expanded={traceOpen}
+            onClick={() => setTraceOpen((current) => !current)}
+          >
+            <SparkleGlyph running={anyRunning} />
+            <span className={"chat-trace-lead" + (anyRunning ? " is-shimmer" : "")}>
+              {summary.leadText}
+            </span>
+            {summary.metaText ? <span className="chat-trace-meta">{summary.metaText}</span> : null}
+            <span className="chat-trace-chevron" aria-hidden="true">
+              {traceOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </span>
+          </button>
 
-      {traceOpen ? (
-        <div className="chat-trace-rail">
-          {steps.map((step) => {
-            const kind = resolveStepKind(step);
-            const isOpen = Boolean(expanded[step.id]);
-            const hasDetail = Boolean(step.detail?.trim());
-            const toggle = () => {
-              if (!hasDetail) return;
-              setExpanded((current) => ({ ...current, [step.id]: !current[step.id] }));
-            };
+          {traceOpen ? (
+            <div className="chat-trace-rail">
+              {mainSteps.map((step) => {
+                const kind = resolveStepKind(step);
+                const isOpen = Boolean(expanded[step.id]);
+                const hasDetail = Boolean(step.detail?.trim());
+                const toggle = () => {
+                  if (!hasDetail) return;
+                  setExpanded((current) => ({ ...current, [step.id]: !current[step.id] }));
+                };
 
-            if (kind === "thinking") {
-              return (
-                <div
-                  key={step.id}
-                  className={
-                    "chat-trace-item is-thinking" +
-                    (step.status === "error" ? " is-error" : "") +
-                    (isOpen ? " is-expanded" : "")
-                  }
-                >
-                  <button
-                    type="button"
-                    className="chat-trace-row"
-                    disabled={!hasDetail}
-                    aria-expanded={hasDetail ? isOpen : undefined}
-                    onClick={toggle}
-                  >
-                    <span className="chat-trace-glyph">
-                      <StepStatusIcon kind="thinking" status={step.status} />
-                    </span>
-                    <span className="chat-trace-badge is-thinking">思考</span>
-                    <span className="chat-trace-title">{step.title}</span>
-                    {step.subtitle ? <span className="chat-trace-sub">{step.subtitle}</span> : null}
-                    <span className="chat-trace-duration">
-                      {step.status === "running"
-                        ? "思考中…"
-                        : `for ${formatDuration(step.duration_ms)}`}
-                    </span>
-                    {hasDetail ? (
-                      <span className="chat-trace-row-chevron" aria-hidden="true">
-                        {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                      </span>
-                    ) : null}
-                  </button>
-                  {!isOpen && step.summary ? (
-                    <p className="chat-trace-thought-excerpt">{step.summary}</p>
-                  ) : null}
-                  {isOpen && hasDetail ? (
-                    <div className="chat-trace-thought-body">
-                      <p>{step.detail}</p>
+                if (kind === "thinking") {
+                  return (
+                    <div
+                      key={step.id}
+                      className={
+                        "chat-trace-item is-thinking" +
+                        (step.status === "error" ? " is-error" : "") +
+                        (isOpen ? " is-expanded" : "")
+                      }
+                    >
+                      <button
+                        type="button"
+                        className="chat-trace-row"
+                        disabled={!hasDetail}
+                        aria-expanded={hasDetail ? isOpen : undefined}
+                        onClick={toggle}
+                      >
+                        <span className="chat-trace-glyph">
+                          <StepStatusIcon kind="thinking" status={step.status} />
+                        </span>
+                        <span className="chat-trace-badge is-thinking">思考</span>
+                        <span className="chat-trace-title">{step.title}</span>
+                        {step.subtitle ? (
+                          <span className="chat-trace-sub">{step.subtitle}</span>
+                        ) : null}
+                        <span className="chat-trace-duration">
+                          {step.status === "running"
+                            ? "思考中…"
+                            : `for ${formatDuration(step.duration_ms)}`}
+                        </span>
+                        {hasDetail ? (
+                          <span className="chat-trace-row-chevron" aria-hidden="true">
+                            {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                          </span>
+                        ) : null}
+                      </button>
+                      {!isOpen && step.summary ? (
+                        <p className="chat-trace-thought-excerpt">{step.summary}</p>
+                      ) : null}
+                      {isOpen && hasDetail ? (
+                        <div className="chat-trace-thought-body">
+                          <p>{step.detail}</p>
+                        </div>
+                      ) : null}
                     </div>
-                  ) : null}
-                </div>
-              );
-            }
-
-            const parsed = parseToolDetail(step.detail || "");
-            const argsPreview = formatInlineArgs(parsed.args);
-            const mcpTarget = kind === "mcp" ? extractMcpTarget(step) : null;
-            const toolChipText =
-              kind === "mcp" && mcpTarget
-                ? `${mcpTarget.server} / ${mcpTarget.tool}`
-                : step.tool_name
-                  ? argsPreview
-                    ? `${step.tool_name}(${argsPreview})`
-                    : step.tool_name
-                  : argsPreview || step.subtitle;
-
-            return (
-              <div
-                key={step.id}
-                className={
-                  `chat-trace-item is-${kind}` +
-                  (step.status === "error" ? " is-error" : "") +
-                  (isOpen ? " is-expanded" : "")
+                  );
                 }
-              >
-                <button
-                  type="button"
-                  className="chat-trace-row"
-                  disabled={!hasDetail}
-                  aria-expanded={hasDetail ? isOpen : undefined}
-                  onClick={toggle}
-                >
-                  <span className="chat-trace-glyph">
-                    <StepStatusIcon kind={kind} status={step.status} />
-                  </span>
-                  <span className={`chat-trace-badge is-${kind}`}>
-                    {kind === "mcp" ? "MCP" : "Tool"}
-                  </span>
-                  <span className="chat-trace-title">{step.title}</span>
-                  {toolChipText ? (
-                    <code className={`chat-trace-chip is-${kind}`} title={toolChipText}>
-                      {toolChipText}
-                    </code>
-                  ) : null}
-                  <span className="chat-trace-duration">
-                    {step.status === "running"
-                      ? "执行中…"
-                      : `for ${formatDuration(step.duration_ms)}`}
-                  </span>
-                  {hasDetail ? (
-                    <span className="chat-trace-row-chevron" aria-hidden="true">
-                      {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    </span>
-                  ) : null}
-                </button>
-                {step.summary ? <p className="chat-trace-result-line">{step.summary}</p> : null}
-                {isOpen && hasDetail ? (
-                  <div className={`chat-trace-io is-${kind}`}>
-                    {kind === "mcp" && mcpTarget ? (
-                      <div className="chat-trace-io-meta">
-                        <span>Server</span>
-                        <code>{mcpTarget.server}</code>
-                        <span>Method</span>
-                        <code>{mcpTarget.tool}</code>
-                      </div>
-                    ) : null}
-                    {parsed.args && Object.keys(parsed.args).length > 0 ? (
-                      <div className="chat-trace-io-block">
-                        <div className="chat-trace-io-head">
-                          <span>{kind === "mcp" ? "MCP 请求参数" : "调用参数"}</span>
-                          <CopySnippetButton text={JSON.stringify(parsed.args, null, 2)} />
-                        </div>
-                        <pre>{JSON.stringify(parsed.args, null, 2)}</pre>
-                      </div>
-                    ) : null}
-                    {parsed.error ? (
-                      <div className="chat-trace-io-block is-error">
-                        <div className="chat-trace-io-head">
-                          <span>错误信息</span>
-                        </div>
-                        <pre>{parsed.error}</pre>
-                      </div>
-                    ) : parsed.result !== undefined ? (
-                      <div className="chat-trace-io-block">
-                        <div className="chat-trace-io-head">
-                          <span>{kind === "mcp" ? "MCP 返回结果" : "返回结果"}</span>
-                          <CopySnippetButton
-                            text={
-                              typeof parsed.result === "string"
+
+                const parsed = parseToolDetail(step.detail || "");
+                const argsPreview = formatInlineArgs(parsed.args);
+                const mcpTarget = kind === "mcp" ? extractMcpTarget(step) : null;
+                const toolChipText =
+                  kind === "mcp" && mcpTarget
+                    ? `${mcpTarget.server} / ${mcpTarget.tool}`
+                    : step.tool_name
+                      ? argsPreview
+                        ? `${step.tool_name}(${argsPreview})`
+                        : step.tool_name
+                      : argsPreview || step.subtitle;
+
+                return (
+                  <div
+                    key={step.id}
+                    className={
+                      `chat-trace-item is-${kind}` +
+                      (step.status === "error" ? " is-error" : "") +
+                      (isOpen ? " is-expanded" : "")
+                    }
+                  >
+                    <button
+                      type="button"
+                      className="chat-trace-row"
+                      disabled={!hasDetail}
+                      aria-expanded={hasDetail ? isOpen : undefined}
+                      onClick={toggle}
+                    >
+                      <span className="chat-trace-glyph">
+                        <StepStatusIcon kind={kind} status={step.status} />
+                      </span>
+                      <span className={`chat-trace-badge is-${kind}`}>
+                        {kind === "mcp" ? "MCP" : "Tool"}
+                      </span>
+                      <span className="chat-trace-title">{step.title}</span>
+                      {toolChipText ? (
+                        <code className={`chat-trace-chip is-${kind}`} title={toolChipText}>
+                          {toolChipText}
+                        </code>
+                      ) : null}
+                      <span className="chat-trace-duration">
+                        {step.status === "running"
+                          ? "执行中…"
+                          : `for ${formatDuration(step.duration_ms)}`}
+                      </span>
+                      {hasDetail ? (
+                        <span className="chat-trace-row-chevron" aria-hidden="true">
+                          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        </span>
+                      ) : null}
+                    </button>
+                    {step.summary ? <p className="chat-trace-result-line">{step.summary}</p> : null}
+                    {isOpen && hasDetail ? (
+                      <div className={`chat-trace-io is-${kind}`}>
+                        {kind === "mcp" && mcpTarget ? (
+                          <div className="chat-trace-io-meta">
+                            <span>Server</span>
+                            <code>{mcpTarget.server}</code>
+                            <span>Method</span>
+                            <code>{mcpTarget.tool}</code>
+                          </div>
+                        ) : null}
+                        {parsed.args && Object.keys(parsed.args).length > 0 ? (
+                          <div className="chat-trace-io-block">
+                            <div className="chat-trace-io-head">
+                              <span>{kind === "mcp" ? "MCP 请求参数" : "调用参数"}</span>
+                              <CopySnippetButton text={JSON.stringify(parsed.args, null, 2)} />
+                            </div>
+                            <pre>{JSON.stringify(parsed.args, null, 2)}</pre>
+                          </div>
+                        ) : null}
+                        {parsed.error ? (
+                          <div className="chat-trace-io-block is-error">
+                            <div className="chat-trace-io-head">
+                              <span>错误信息</span>
+                            </div>
+                            <pre>{parsed.error}</pre>
+                          </div>
+                        ) : parsed.result !== undefined ? (
+                          <div className="chat-trace-io-block">
+                            <div className="chat-trace-io-head">
+                              <span>{kind === "mcp" ? "MCP 返回结果" : "返回结果"}</span>
+                              <CopySnippetButton
+                                text={
+                                  typeof parsed.result === "string"
+                                    ? parsed.result
+                                    : JSON.stringify(parsed.result, null, 2)
+                                }
+                              />
+                            </div>
+                            <pre>
+                              {typeof parsed.result === "string"
                                 ? parsed.result
-                                : JSON.stringify(parsed.result, null, 2)
-                            }
-                          />
-                        </div>
-                        <pre>
-                          {typeof parsed.result === "string"
-                            ? parsed.result
-                            : JSON.stringify(parsed.result, null, 2)}
-                        </pre>
-                      </div>
-                    ) : parsed.raw ? (
-                      <div className="chat-trace-io-block">
-                        <div className="chat-trace-io-head">
-                          <span>执行详情</span>
-                          <CopySnippetButton text={parsed.raw} />
-                        </div>
-                        <pre>{parsed.raw}</pre>
+                                : JSON.stringify(parsed.result, null, 2)}
+                            </pre>
+                          </div>
+                        ) : parsed.raw ? (
+                          <div className="chat-trace-io-block">
+                            <div className="chat-trace-io-head">
+                              <span>执行详情</span>
+                              <CopySnippetButton text={parsed.raw} />
+                            </div>
+                            <pre>{parsed.raw}</pre>
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
-                ) : null}
-              </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          ) : null}
         </div>
       ) : null}
-    </div>
+      {subAgentSteps.length > 0 ? (
+        <ChatSubAgentCardList steps={subAgentSteps} onInspect={onInspectSubAgent} />
+      ) : null}
+    </>
   );
 }

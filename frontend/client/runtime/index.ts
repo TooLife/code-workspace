@@ -36,6 +36,18 @@ export {
 } from "./ai/attachments.ts";
 export { analyzeImageAttachment } from "./ai/vision-analyzer.ts";
 export {
+  extractTaskDependencies,
+  hasTaskExpression,
+  resolveTaskExpressions,
+  validateTaskDependencyGraph,
+  type TaskOutputBindingSource,
+} from "./ai/task-plan-expressions.ts";
+export {
+  refineSessionTitleFromProposals,
+  summarizeSessionTitle,
+  type SessionTitleMention,
+} from "./ai/session-title.ts";
+export {
   formatSchemaValidationError,
   validateToolArgsAgainstSchema,
   type SchemaValidationError,
@@ -165,6 +177,7 @@ export {
 } from "./ai/context-usage.ts";
 export {
   CHAT_AGENT_GRAPH_ID,
+  isAutonomousActionAllowed,
   runChatAgentTurn,
   type ChatActionIntent,
   type ChatActionProposal,
@@ -175,9 +188,11 @@ export {
   type ChatAgentTurnResult,
   type ChatAgentTurnUsage,
   type ChatStreamEvent,
+  type ChatSubAgentMeta,
   type ChatToolApprovalRequest,
   type ClientUiEffect,
   type PendingToolApproval,
+  type ToolActionMeta,
   type ToolApprovalResolution,
 } from "./ai/chat-agent.ts";
 export {
@@ -225,6 +240,30 @@ export {
 export { openTrace, type TraceDraft, type TraceStep } from "./ai/trace.ts";
 export { runGit, tryGit } from "./git/commands.ts";
 export { gitExecution } from "./git/context.ts";
+export {
+  buildUntrackedFileDiff,
+  classifyFileRiskTags,
+  collectWorkspaceGitSummary,
+  isIgnoredWorkbenchMetaPath,
+  isLikelyBinary,
+  normalizeGitPath,
+  parseNameStatusOutput,
+  parseNumstat,
+  parsePorcelainStatus,
+  readWorkspaceFileDiff,
+  resolveRepoBaseRef,
+  safeReadGit,
+  type FileDiffContentResult,
+  type FileRiskTag,
+  type GitDiffScope,
+  type GitFileStatusCode,
+  type GitSummaryCommit,
+  type GitSummaryFile,
+  type GitSummaryRepo,
+  type GitSummaryRepoTarget,
+  type PorcelainEntry,
+  type WorkspaceGitSummaryReport,
+} from "./git/diff.ts";
 export { auditLocalVersion, reviewCloneDirectory, type ReviewInput } from "./reviews/audit.ts";
 export {
   loadCommitDetails,
@@ -251,6 +290,11 @@ export {
 } from "./reviews/staging-coverage.ts";
 export { clipboardInvocation, writeSystemClipboard } from "./platform/clipboard.ts";
 export { openPlatformUri, uriInvocation } from "./platform/uri.ts";
+export {
+  openFileInEditor,
+  revealInFileManager,
+  revealInFileManagerInvocation,
+} from "./platform/reveal.ts";
 export {
   directoryPickerCommand,
   openDirectoryPicker,
@@ -331,7 +375,170 @@ export {
   openAgentSession,
   type AgentSessionRecord,
 } from "./agent-sessions/service.ts";
-export { listAgentSessionDigests, type AgentSessionDigest } from "./agent-sessions/digest.ts";
+export {
+  listAgentSessionDigests,
+  type AgentSessionDigest,
+  type AgentSessionMediaRef,
+  type AgentSessionPlanRef,
+  type AgentSessionVerification,
+} from "./agent-sessions/digest.ts";
+export {
+  collectAllowedExternalArtifactFiles,
+  collectWorkspaceArtifacts,
+  readWorkspaceArtifactContent,
+  type CollectWorkspaceArtifactsInput,
+  type ReadArtifactContentInput,
+} from "./workspace-artifacts/service.ts";
+export {
+  CWM_SLOT_DIRNAME,
+  cwmSlotDir,
+  isSameOrInsideDir,
+  isStrictlyInsideDir,
+  pinPlanToWorkspaceCwm,
+  readWorkspaceCwmManifest,
+  resolveWhitelistedArtifactPath,
+  safeSlugFilename,
+  writeWorkspaceCwmFile,
+  writeWorkspaceCwmManifest,
+} from "./workspace-artifacts/storage.ts";
+export {
+  extractPlannedFilesFromMarkdown,
+  reconcilePlanAgainstDiffs,
+} from "./workspace-artifacts/reconcile.ts";
+export type {
+  ArtifactAttribution,
+  ArtifactContentResponse,
+  ArtifactTimelineItem,
+  ArtifactTimelineKind,
+  ContainerFileArtifact,
+  ContainerFileCategory,
+  ContainerFileKind,
+  DiffFileArtifact,
+  PlanArtifact,
+  PlanArtifactSource,
+  PlanArtifactStatus,
+  PlanReconciliation,
+  PlanTodoSummary,
+  VerificationArtifact,
+  VerificationStatus,
+  WorkspaceArtifactKpiSummary,
+  WorkspaceArtifactRepoSummary,
+  WorkspaceArtifactsSnapshot,
+  WorkspaceCwmManifest,
+  WorkspaceCwmPinnedEntry,
+} from "./workspace-artifacts/types.ts";
+export {
+  CALLBACK_MCP_PROTOCOL_VERSION,
+  handleOrchestrationMcpRequest,
+  isLoopbackAddress,
+  ORCHESTRATION_MCP_TOOLS,
+  verifyCallbackToken,
+  writeTempMcpConfigFile,
+  type OrchestrationCallbackHandlers,
+} from "./orchestration/callback-mcp.ts";
+export {
+  healStaleBatchOnLoad,
+  loadAllDiskBatches,
+  loadBatchIndex,
+  loadBatchRecord,
+  orchestrationRootDir,
+  saveBatchRecord,
+  summarizeBatch,
+} from "./orchestration/store.ts";
+export {
+  OrchestrationManager,
+  type CreateOrchestrationBatchInput,
+  type CreateOrchestrationWorkerInput,
+  type OrchestrationManagerOptions,
+  type WorkerReviewEvaluatorInput,
+  type WorkerReviewEvaluatorResult,
+} from "./orchestration/scheduler.ts";
+export {
+  sanitizeBatchForPublic,
+  type AutoReviewPolicy,
+  type OrchestrationBatchRecord,
+  type OrchestrationBatchStatus,
+  type OrchestrationBatchSummary,
+  type OrchestrationStreamEvent,
+  type PublicOrchestrationBatch,
+  type PublicWorkerDispatch,
+  type WorkerCompletionSummary,
+  type WorkerDecisionRequest,
+  type WorkerDecisionStatus,
+  type WorkerDispatchRecord,
+  type WorkerDispatchStatus,
+  type WorkerIsolationMode,
+  type WorkerReportedPlan,
+  type WorkerReviewRecord,
+  type WorkerTargetScope,
+} from "./orchestration/types.ts";
+export {
+  isWorkerAgentId,
+  normalizeWorkerPermissionMode,
+  resolveWorkerAgentId,
+  WORKER_AGENT_IDS,
+  workerAgentIdToLegacyCliTool,
+  type CanonicalAgentEvent,
+  type ManagedWorkerSessionRecord,
+  type ManagedWorkerSessionStatus,
+  type StartWorkerTurnInput,
+  type WorkerAgentAvailability,
+  type WorkerAgentCapabilities,
+  type WorkerAgentDriver,
+  type WorkerAgentId,
+  type WorkerAgentOverrides,
+  type WorkerCallbackEndpoint,
+  type WorkerPermissionDecision,
+  type WorkerPermissionMode,
+  type WorkerPermissionOption,
+  type WorkerPermissionOptionKind,
+  type WorkerPermissionPrompt,
+  type WorkerPlanEntry,
+  type WorkerPlanEntryPriority,
+  type WorkerPlanEntryStatus,
+  type WorkerSession,
+  type WorkerSessionInitOptions,
+  type WorkerTransportKind,
+  type WorkerTransportProbe,
+  type WorkerTurnResult,
+  type WorkerUsageTelemetry,
+} from "./worker-agents/types.ts";
+export {
+  capabilitiesForTransport,
+  pickPreferredTransport,
+  resolveExecutable,
+} from "./worker-agents/probe.ts";
+export {
+  JsonRpcStdioTransport,
+  terminateProcessTree,
+  type JsonRpcId,
+  type JsonRpcNotificationHandler,
+  type JsonRpcRequestHandler,
+  type JsonRpcStdioOptions,
+} from "./worker-agents/transports/jsonrpc-stdio.ts";
+export { ACP_PROTOCOL_VERSION, AcpSession } from "./worker-agents/transports/acp-session.ts";
+export {
+  StreamJsonSession,
+  type StreamJsonCommandBuilder,
+} from "./worker-agents/transports/stream-json-session.ts";
+export { DesktopHandoffSession } from "./worker-agents/transports/desktop-handoff-session.ts";
+export {
+  antigravityWorkerDriver,
+  resolveAntigravityCliExecutable,
+} from "./worker-agents/drivers/antigravity.ts";
+export { claudeWorkerDriver } from "./worker-agents/drivers/claude.ts";
+export { codexWorkerDriver } from "./worker-agents/drivers/codex.ts";
+export { grokWorkerDriver } from "./worker-agents/drivers/grok.ts";
+export {
+  createDefaultWorkerDriverRegistry,
+  defaultWorkerDriverRegistry,
+  WorkerDriverRegistry,
+} from "./worker-agents/driver.ts";
+export {
+  defaultWorkerSessionManager,
+  WorkerSessionManager,
+  type WorkerSessionStreamMessage,
+} from "./worker-agents/runtime.ts";
 export type { SessionScope } from "./agent-sessions/types.ts";
 export { createWorkspace, type WorkspaceInput, type WorkspaceResult } from "./workspaces/create.ts";
 export { editLocalWorkspace } from "./workspaces/edit.ts";

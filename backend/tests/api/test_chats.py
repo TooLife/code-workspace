@@ -890,3 +890,123 @@ def test_is_memory_sqlite_url_distinguishes_memory_and_file_urls():
     assert is_memory_sqlite_url("sqlite+aiosqlite:///C:/Users/demo/cwm.db") is False
     assert is_memory_sqlite_url("postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/cwm") is False
 
+
+@pytest.mark.anyio
+async def test_chat_action_cards_accept_dispatch_workers_intent(client):
+    created = await client.post("/api/chats", json={"title": "多子 Agent 编排测试"})
+    assert created.status_code == 201
+    session_id = created.json()["id"]
+
+    msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已为你规划多仓子 Agent 编排批次，请确认后启动。",
+            "action_cards": [
+                {
+                    "intent": "dispatch_workers",
+                    "title": "启动多子 Agent 编排：订单导出改造",
+                    "payload": {
+                        "workspace_id": "ws-1",
+                        "workspace_slug": "requirement-41001",
+                        "title": "订单导出改造",
+                        "goal": "分别完成后端接口与前端页面联调",
+                        "auto_review_enabled": False,
+                        "max_retries": 1,
+                        "workers": [
+                            {
+                                "task_key": "backend",
+                                "role": "后端开发",
+                                "title": "补齐导出接口",
+                                "repository_id": "repo-api",
+                                "repository_alias": "trade-api",
+                                "tool": "claudecode-cli",
+                                "permission_mode": "edit",
+                                "prompt": "实现导出接口并补单测",
+                                "depends_on": [],
+                            },
+                            {
+                                "task_key": "frontend",
+                                "role": "前端开发",
+                                "title": "接入导出按钮",
+                                "repository_id": "repo-web",
+                                "repository_alias": "trade-web",
+                                "tool": "cursor-cli",
+                                "permission_mode": "edit",
+                                "prompt": "对接导出接口并补单测",
+                                "depends_on": ["backend"],
+                            },
+                        ],
+                    },
+                    "preview": {"workspace_slug": "requirement-41001", "worker_count": 2},
+                }
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    cards = msg.json()["action_cards"]
+    assert len(cards) == 1
+    assert cards[0]["intent"] == "dispatch_workers"
+    assert cards[0]["status"] == "pending"
+    assert len(cards[0]["payload"]["workers"]) == 2
+
+    patched = await client.patch(
+        f"/api/chats/actions/{cards[0]['id']}",
+        json={
+            "status": "succeeded",
+            "result": {
+                "batch_id": "batch-demo-1",
+                "workspace_id": "ws-1",
+                "href": "/workspaces/ws-1?tab=agents",
+                "label": "查看编排进度",
+            },
+        },
+    )
+    assert patched.status_code == 200
+    assert patched.json()["status"] == "succeeded"
+    assert patched.json()["result"]["batch_id"] == "batch-demo-1"
+
+
+@pytest.mark.anyio
+async def test_chat_steps_accept_sub_agent_kind_and_metadata(client):
+    created = await client.post("/api/chats", json={"title": "Sub-Agent 独立层级测试"})
+    session_id = created.json()["id"]
+    msg = await client.post(
+        f"/api/chats/{session_id}/messages",
+        json={
+            "role": "assistant",
+            "content_md": "已汇总 Sub-Agent 输出。",
+            "steps": [
+                {
+                    "id": "sub-1",
+                    "kind": "sub_agent",
+                    "title": "Sub-Agent · 仓库画像",
+                    "subtitle": "repo-summary",
+                    "tool_name": "repo-summary",
+                    "duration_ms": 1420,
+                    "status": "completed",
+                    "summary": "已完成 3 次工具调用",
+                    "detail": "",
+                    "sub_agent": {
+                        "source": "skill",
+                        "sub_agent_id": "job-1",
+                        "run_id": "run-xyz",
+                        "engine": "repo-summary",
+                        "target": "supply-goods-ms",
+                        "stats": {"tool_calls": 3, "rounds": 2},
+                        "artifact_preview": "核心技术栈 Java 17 + Spring Boot",
+                    },
+                }
+            ],
+        },
+    )
+    assert msg.status_code == 201
+    steps = msg.json()["steps"]
+    assert len(steps) == 1
+    assert steps[0]["kind"] == "sub_agent"
+    assert steps[0]["sub_agent"]["source"] == "skill"
+    assert steps[0]["sub_agent"]["run_id"] == "run-xyz"
+    assert steps[0]["sub_agent"]["stats"]["tool_calls"] == 3
+
+
+

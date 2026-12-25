@@ -43,6 +43,8 @@ frontend/
     proxy.ts                       /api 反向代理到后端 FastAPI（自动附加成员/设备头）
     team-routes.ts                 /local/team 团队连接身份配置与 /mcp 连通探测接口
     local-routes.ts                目录选择、Git、工具启动、Agent 会话、本机审查接口
+    workspace-artifact-routes.ts   /local/workspaces/:id/artifacts* 5 类产出聚合、白名单读文/媒体、Pin 与按 Plan 派发接口
+    orchestration-routes.ts        /local/workspaces/:id/orchestrations*、SSE 进度流、Decision Gate 与本机回环 MCP 对讲机接口
     update-routes.ts               /local/update/* 系统自更新检测、变更透视、安装与配置接口
     agent-routes.ts                AI 对话 SSE、/stream 重连、/cancel 取消、/skill 直调与确认动作执行接口
     agent-turn-runner.ts           本机进程内对话回合管理器（执行与 SSE 解耦、快照重连、显式取消与并发占位）
@@ -60,13 +62,16 @@ frontend/
       agent-sessions/              本机会话发现、解析和 SQLite 适配
       ai/                          薄 AI 内核（llm-client、agent-loop、chat-agent、context-usage、trace）
       code-search/                 跨平台本机仓库检索（git grep、契约提取、行切片、证据账本）
-      git/                         Git 子进程调用、提交查询与分支合并
-      platform/                    跨系统路径、目录选择与 URI 打开
+      git/                         Git 子进程调用、提交查询、分支合并与多仓只读 Diff（diff.ts）
+      orchestration/               主/子 Agent 血缘编排调度器、同仓写锁、Decision Gate 与回环 MCP 对讲机
+      worker-agents/               ACP-First 统一 Worker Agent 驱动基座（JSON-RPC stdio、ACP/Stream-JSON/App 交接与四引擎 Driver）
+      platform/                    跨系统路径、目录选择、URI 打开与文件管理器定位（reveal.ts）
       repositories/                仓库克隆与目录格式读写
       reviews/                     本机版本快照、提交详情与脚本变更识别
       settings/                    工作台启动设置格式
       tools/                       工具发现、进程启动和平台适配
       updater/                     GitHub Releases 检查、Alembic 表结构变更透视、Git 原地更新与回滚、离线无锁 Worker 与同机后端协同
+      workspace-artifacts/         5 类统一产出物聚合引擎、Plan-vs-Diff 对照与 cw-<slug>/.cwm/ 安全读写
       workspaces/                  Workspace 创建、编辑、删除、索引和路径识别
       index.ts                     Runtime 统一导出入口
   tests/

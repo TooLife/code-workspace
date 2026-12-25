@@ -63,6 +63,7 @@ import { McpSettingsPanel } from "./McpSettingsPanel.tsx";
 import { PipelineWatchSettingsPanel } from "./PipelineWatchSettingsPanel.tsx";
 import { SystemUpdatePanel } from "./SystemUpdatePanel.tsx";
 import { TeamSettingsPanel } from "./TeamSettingsPanel.tsx";
+import { WorkerAgentsPanel } from "./WorkerAgentsPanel.tsx";
 
 type SettingsSectionId =
   | "ai"
@@ -1275,6 +1276,7 @@ export function SettingsPage() {
                     </header>
                     <div className="settings-panel-body">
                       {detectToolsError ? <p role="alert">{detectToolsError}</p> : null}
+                      <WorkerAgentsPanel />
                       <div className="settings-fields settings-tools-grid">
                         {TOOLS.map(([key, label, accessible, placeholder]) => (
                           <label key={key} className="settings-tool-input-card">

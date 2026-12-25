@@ -49,13 +49,16 @@ import {
   useBootstrapUserOnboarding,
   useLocalSettings,
   useTeamMode,
+  type ManagedCliPermissionMode,
 } from "../../api/local.ts";
+import type { WorkerAgentId } from "../../api/workspace-artifacts.ts";
 import { useAgentCheckpoints } from "../../api/xray.ts";
 import { notify } from "../../components/Ui.tsx";
 import { buildChatHandoffState, type ChatHandoffState } from "../../lib/agent-handoff.ts";
 import {
   clearChatDraft,
   clearSessionRunning,
+  clearSessionUnreadCompleted,
   EMPTY_CHAT_DRAFT,
   ensureChatTab,
   hasDraftContent,
@@ -70,6 +73,7 @@ import {
   useChatWorkspaceState,
 } from "../../lib/chat-draft-store.ts";
 import { dispatchClientUiEffects } from "../../lib/client-effects.ts";
+import { ensureMentionsInText, tokenizeTextWithMentions } from "../../lib/inline-mentions.ts";
 import {
   claimPasteEvent,
   extractImagesFromClipboard,
@@ -83,7 +87,9 @@ import {
   useRunningChatSessions,
 } from "../../components/SessionRunningIndicator.tsx";
 import { buildContextUsageSnapshot } from "../../lib/context-usage.ts";
+import { extractSessionArtifactEntities } from "../../lib/session-artifacts.ts";
 import { ChatActionCardView, type CheckpointResumeRequest } from "./ChatActionCard.tsx";
+import { ChatSessionArtifactsBar } from "./ChatSessionArtifactsBar.tsx";
 import { MessageAttachmentGallery, type ComposerAttachmentItem } from "./ChatAttachmentStrip.tsx";
 import { ChatComposer } from "./ChatComposer.tsx";
 import {
@@ -94,6 +100,8 @@ import {
 import { ChatImageLightbox } from "./ChatImageLightbox.tsx";
 import { ChatMarkdown, CopyMessageButton } from "./ChatMarkdown.tsx";
 import { ChatStepTimeline } from "./ChatStepTimeline.tsx";
+import type { SubAgentInspectTarget } from "./ChatSubAgentCard.tsx";
+import { SubAgentInspectorDrawer } from "./SubAgentInspectorDrawer.tsx";
 import { AgentXRayDrawer } from "./xray/AgentXRayDrawer.tsx";
 
 const XRAY_OPEN_STORAGE_KEY = "cwm.chat.xray.open";
@@ -236,6 +244,9 @@ export function ChatPage() {
   const input = activeDraft.input;
   const mentions = activeDraft.mentions;
   const draftAttachments = activeDraft.attachments ?? [];
+  const workerAgents = activeDraft.workerAgents ?? [];
+  const workerPermissionMode: ManagedCliPermissionMode = activeDraft.permissionMode ?? "edit";
+  const workerAutoDispatch = Boolean(activeDraft.autoDispatch);
   const selectedSkill: AgentSkillSummary | null = useMemo(() => {
     if (!activeDraft.skillId) return null;
     return (skillsQuery.data?.items ?? []).find((item) => item.id === activeDraft.skillId) ?? null;
@@ -296,6 +307,7 @@ export function ChatPage() {
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [xrayOpen, setXrayOpen] = useState<boolean>(readInitialXRayOpen);
+  const [inspectedSubAgent, setInspectedSubAgent] = useState<SubAgentInspectTarget | null>(null);
   const [selectedXRayRunId, setSelectedXRayRunId] = useState("");
   const [liveXRayRun, setLiveXRayRun] = useState<{ sessionId: string; runId: string } | null>(null);
   const [focusXRayMessageId, setFocusXRayMessageId] = useState("");
@@ -358,6 +370,19 @@ export function ChatPage() {
 
   function setSelectedSkill(skill: AgentSkillSummary | null) {
     setChatDraft(draftKey, (prev) => ({ ...prev, skillId: skill?.id || "" }));
+  }
+
+  function setWorkerRouting(next: {
+    agents: WorkerAgentId[];
+    permissionMode: ManagedCliPermissionMode;
+    autoDispatch: boolean;
+  }) {
+    setChatDraft(draftKey, (prev) => ({
+      ...prev,
+      workerAgents: next.agents,
+      permissionMode: next.permissionMode,
+      autoDispatch: next.autoDispatch,
+    }));
   }
 
   const revokePreviewUrl = useCallback((url: string) => {
@@ -533,6 +558,7 @@ export function ChatPage() {
   useEffect(() => {
     if (paramId) {
       ensureChatTab(paramId);
+      clearSessionUnreadCompleted(paramId);
     }
   }, [paramId]);
 
@@ -553,6 +579,7 @@ export function ChatPage() {
     setHistoryOpen(false);
     setMenuOpen(false);
     setRenaming(false);
+    setInspectedSubAgent(null);
     const sameActiveStream = streamSessionRef.current === (paramId || NEW_CHAT_DRAFT_KEY);
     if (!sameActiveStream) {
       setLiveUsage(null);
@@ -659,6 +686,7 @@ export function ChatPage() {
   }, [historyOpen, menuOpen]);
 
   function updateXRayOpen(next: boolean) {
+    if (next) setInspectedSubAgent(null);
     setXrayOpen(next);
     try {
       window.localStorage?.setItem(XRAY_OPEN_STORAGE_KEY, next ? "1" : "0");
@@ -666,6 +694,16 @@ export function ChatPage() {
       // ignore storage errors
     }
   }
+
+  const handleInspectSubAgent = useCallback((target: SubAgentInspectTarget) => {
+    setXrayOpen(false);
+    try {
+      window.localStorage?.setItem(XRAY_OPEN_STORAGE_KEY, "0");
+    } catch {
+      // ignore storage errors
+    }
+    setInspectedSubAgent(target);
+  }, []);
 
   const startLocalConfigUserTurn = useCallback(
     async (userMessage = "/config-user") => {
@@ -833,7 +871,10 @@ export function ChatPage() {
     const handoff = location.state as ChatHandoffState | null;
     if (
       !handoff ||
-      (!handoff.prefillSkillId && !handoff.prefillMentions?.length && !handoff.prefillInput)
+      (!handoff.prefillSkillId &&
+        !handoff.prefillMentions?.length &&
+        !handoff.prefillInput &&
+        !handoff.prefillWorkerAgents?.length)
     ) {
       return;
     }
@@ -867,14 +908,23 @@ export function ChatPage() {
             return arr.findIndex((other) => `${other.type}:${other.id}` === key) === idx;
           })
         : prev.mentions;
+      const baseInput =
+        handoff.prefillInput !== undefined && handoff.prefillInput !== ""
+          ? handoff.prefillInput
+          : prev.input;
       return {
-        input:
-          handoff.prefillInput !== undefined && handoff.prefillInput !== ""
-            ? handoff.prefillInput
-            : prev.input,
+        input: nextMentions ? ensureMentionsInText(baseInput, nextMentions) : baseInput,
         mentions: mergedMentions,
         attachments: prev.attachments ?? [],
         skillId: handoff.prefillSkillId || prev.skillId,
+        workerAgents: handoff.prefillWorkerAgents?.length
+          ? handoff.prefillWorkerAgents
+          : (prev.workerAgents ?? []),
+        permissionMode: handoff.prefillPermissionMode ?? prev.permissionMode ?? "edit",
+        autoDispatch:
+          handoff.prefillAutoDispatch !== undefined
+            ? handoff.prefillAutoDispatch
+            : Boolean(prev.autoDispatch),
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1418,6 +1468,15 @@ export function ChatPage() {
         ? { attachment_ids: currentAttachments.map((item) => item.id) }
         : {}),
       ...(activeSkillId ? { skill: { id: activeSkillId } } : {}),
+      ...(workerAgents.length > 0
+        ? {
+            worker_routing: {
+              agents: workerAgents,
+              permission_mode: workerPermissionMode,
+              auto_dispatch: workerAutoDispatch,
+            },
+          }
+        : {}),
     };
     try {
       if (!sessionId) {
@@ -1607,10 +1666,35 @@ export function ChatPage() {
     </div>
   );
 
+  const sessionArtifacts = useMemo(
+    () => (paramId ? extractSessionArtifactEntities(messages) : []),
+    [paramId, messages],
+  );
+
+  const handleMentionSessionArtifact = (mention: ChatMention) => {
+    setChatDraft(draftKey, (prev) => {
+      const mergedMentions = prev.mentions.some(
+        (item) => item.type === mention.type && item.id === mention.id,
+      )
+        ? prev.mentions
+        : [...prev.mentions, mention];
+      const nextInput = ensureMentionsInText(prev.input, mergedMentions);
+      return { ...prev, input: nextInput, mentions: mergedMentions };
+    });
+  };
+
   const renderChatComposerDock = (placement: "centered" | "floating", belowSlot?: ReactNode) => (
     <FloatingCommandDock
       placement={placement}
       editing={composerEditing}
+      aboveSlot={
+        paramId && sessionArtifacts.length > 0 ? (
+          <ChatSessionArtifactsBar
+            items={sessionArtifacts}
+            onMentionEntity={handleMentionSessionArtifact}
+          />
+        ) : undefined
+      }
       belowSlot={belowSlot}
       renderComposer={({ embeddedOrbSlot, onComposerFocus }) => (
         <ChatComposer
@@ -1623,6 +1707,9 @@ export function ChatPage() {
               : ""
           }
           selectedSkill={selectedSkill}
+          workerAgents={workerAgents}
+          workerPermissionMode={workerPermissionMode}
+          workerAutoDispatch={workerAutoDispatch}
           streaming={isSessionBusy}
           disabled={createSession.isPending}
           leadingToolSlot={embeddedOrbSlot}
@@ -1654,6 +1741,7 @@ export function ChatPage() {
           onRetryAttachment={handleRetryAttachment}
           onPreviewAttachment={handlePreviewAttachment}
           onSkillChange={setSelectedSkill}
+          onWorkerRoutingChange={setWorkerRouting}
           onQuickAction={({ text, skillId, skill }) =>
             void handleSend(text, { preserveMentions: true, skillId, skill })
           }
@@ -1669,7 +1757,10 @@ export function ChatPage() {
       <section className={"chat-page" + (isEmptyHero ? " is-empty-hero" : "")}>
         <header
           className={
-            "chat-topbar" + (isEmptyHero && tabItems.length === 0 && !xrayOpen ? " is-minimal" : "")
+            "chat-topbar" +
+            (isEmptyHero && tabItems.length === 0 && !xrayOpen && !inspectedSubAgent
+              ? " is-minimal"
+              : "")
           }
         >
           <div className="chat-tabs-shell">
@@ -2002,111 +2093,149 @@ export function ChatPage() {
                   </>
                 ) : null}
 
-                {messages.map((msg) => (
-                  <div key={msg.id} className={`chat-turn is-${msg.role}`}>
-                    {msg.role === "user" ? (
-                      <div className="chat-user-bubble">
-                        {msg.mentions?.length ? (
-                          <div className="chat-user-mentions">
-                            {msg.mentions.map((item) => (
-                              <span
-                                className="chat-mention-tag-inline"
-                                key={`${item.type}-${item.id}`}
-                              >
-                                @{item.label}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-                        <MessageAttachmentGallery
-                          attachments={msg.attachments}
-                          onPreview={handlePreviewAttachment}
-                        />
-                        {msg.content_md ? <p>{msg.content_md}</p> : null}
-                      </div>
-                    ) : (
-                      <div className="chat-assistant-block">
-                        <ChatStepTimeline steps={msg.steps || []} />
-                        {msg.content_md ? <ChatMarkdown content={msg.content_md} /> : null}
-                        {msg.error_message ? (
-                          <p className="chat-turn-error" role="alert">
-                            {msg.error_message}
-                          </p>
-                        ) : null}
-                        {(msg.action_cards ?? []).map((card) => {
-                          const cpThreadId =
-                            typeof card.preview?.checkpoint_thread_id === "string"
-                              ? card.preview.checkpoint_thread_id.trim()
-                              : "";
-                          const siblingPendingSameThread = Boolean(
-                            cpThreadId &&
-                            (msg.action_cards ?? []).some(
-                              (other) =>
-                                other.id !== card.id &&
-                                other.preview?.checkpoint_thread_id === cpThreadId &&
-                                (other.status === "pending" || other.status === "executing"),
-                            ),
-                          );
-                          return (
-                            <ChatActionCardView
-                              key={card.id}
-                              card={card}
-                              onResumeCheckpoint={(req) => void handleResumeCheckpoint(req)}
-                              hasInterruptedCheckpoint={Boolean(
-                                cpThreadId &&
-                                msg.id === latestAssistantMessageId &&
-                                interruptedThreadIds.has(cpThreadId),
+                {messages.map((msg) => {
+                  const userSegments =
+                    msg.role === "user" && msg.content_md
+                      ? tokenizeTextWithMentions(msg.content_md, msg.mentions ?? [])
+                      : [];
+                  const inlineMentionKeys = new Set(
+                    userSegments
+                      .filter((seg) => seg.kind === "mention")
+                      .map((seg) => `${seg.mention.type}:${seg.mention.id}`),
+                  );
+                  const headerMentions =
+                    msg.role === "user"
+                      ? (msg.mentions ?? []).filter(
+                          (item) => !inlineMentionKeys.has(`${item.type}:${item.id}`),
+                        )
+                      : [];
+                  return (
+                    <div key={msg.id} className={`chat-turn is-${msg.role}`}>
+                      {msg.role === "user" ? (
+                        <div className="chat-user-bubble">
+                          {headerMentions.length ? (
+                            <div className="chat-user-mentions">
+                              {headerMentions.map((item) => (
+                                <span
+                                  className="chat-mention-tag-inline"
+                                  key={`${item.type}-${item.id}`}
+                                >
+                                  @{item.label}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                          <MessageAttachmentGallery
+                            attachments={msg.attachments}
+                            onPreview={handlePreviewAttachment}
+                          />
+                          {msg.content_md ? (
+                            <p>
+                              {userSegments.map((seg, idx) =>
+                                seg.kind === "mention" ? (
+                                  <span
+                                    className="chat-mention-tag-inline"
+                                    key={`${seg.mention.type}-${seg.mention.id}-${idx}`}
+                                  >
+                                    @{seg.mention.label}
+                                  </span>
+                                ) : (
+                                  <span key={idx}>{seg.text}</span>
+                                ),
                               )}
-                              resumeBusy={isSessionBusy}
-                              siblingPendingSameThread={siblingPendingSameThread}
-                              onQuickFollowUp={(action) => {
-                                if (
-                                  card.intent === "configure_user" &&
-                                  Boolean(
-                                    card.result?.member_changed || card.result?.origin_changed,
-                                  )
-                                ) {
-                                  navigate("/chat", {
-                                    state: buildChatHandoffState({
-                                      prefillInput: action.prompt,
-                                      prefillSkillId: action.skillId,
-                                      autoRunSkill: true,
-                                    }),
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="chat-assistant-block">
+                          <ChatStepTimeline
+                            steps={msg.steps || []}
+                            onInspectSubAgent={handleInspectSubAgent}
+                          />
+                          {msg.content_md ? <ChatMarkdown content={msg.content_md} /> : null}
+                          {msg.error_message ? (
+                            <p className="chat-turn-error" role="alert">
+                              {msg.error_message}
+                            </p>
+                          ) : null}
+                          {(msg.action_cards ?? []).map((card) => {
+                            const cpThreadId =
+                              typeof card.preview?.checkpoint_thread_id === "string"
+                                ? card.preview.checkpoint_thread_id.trim()
+                                : "";
+                            const siblingPendingSameThread = Boolean(
+                              cpThreadId &&
+                              (msg.action_cards ?? []).some(
+                                (other) =>
+                                  other.id !== card.id &&
+                                  other.preview?.checkpoint_thread_id === cpThreadId &&
+                                  (other.status === "pending" || other.status === "executing"),
+                              ),
+                            );
+                            return (
+                              <ChatActionCardView
+                                key={card.id}
+                                card={card}
+                                onInspectSubAgent={handleInspectSubAgent}
+                                onResumeCheckpoint={(req) => void handleResumeCheckpoint(req)}
+                                hasInterruptedCheckpoint={Boolean(
+                                  cpThreadId &&
+                                  msg.id === latestAssistantMessageId &&
+                                  interruptedThreadIds.has(cpThreadId),
+                                )}
+                                resumeBusy={isSessionBusy}
+                                siblingPendingSameThread={siblingPendingSameThread}
+                                onQuickFollowUp={(action) => {
+                                  if (
+                                    card.intent === "configure_user" &&
+                                    Boolean(
+                                      card.result?.member_changed || card.result?.origin_changed,
+                                    )
+                                  ) {
+                                    navigate("/chat", {
+                                      state: buildChatHandoffState({
+                                        prefillInput: action.prompt,
+                                        prefillSkillId: action.skillId,
+                                        autoRunSkill: true,
+                                      }),
+                                    });
+                                    return;
+                                  }
+                                  void handleSend(action.prompt ?? "", {
+                                    skillId: action.skillId ?? null,
                                   });
-                                  return;
-                                }
-                                void handleSend(action.prompt ?? "", {
-                                  skillId: action.skillId ?? null,
-                                });
-                              }}
-                            />
-                          );
-                        })}
-                        {msg.content_md ||
-                        msg.error_message ||
-                        (msg.action_cards?.length ?? 0) > 0 ||
-                        (msg.steps?.length ?? 0) > 0 ? (
-                          <div className="chat-msg-actions">
-                            {msg.content_md ? <CopyMessageButton content={msg.content_md} /> : null}
-                            <button
-                              type="button"
-                              className="chat-msg-xray-btn"
-                              aria-label="透视该条回复的完整运行档案"
-                              onClick={() => {
-                                setSelectedXRayRunId("");
-                                setFocusXRayMessageId(msg.id);
-                                updateXRayOpen(true);
-                              }}
-                            >
-                              <Activity size={12} />
-                              <span>透视</span>
-                            </button>
-                          </div>
-                        ) : null}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                                }}
+                              />
+                            );
+                          })}
+                          {msg.content_md ||
+                          msg.error_message ||
+                          (msg.action_cards?.length ?? 0) > 0 ||
+                          (msg.steps?.length ?? 0) > 0 ? (
+                            <div className="chat-msg-actions">
+                              {msg.content_md ? (
+                                <CopyMessageButton content={msg.content_md} />
+                              ) : null}
+                              <button
+                                type="button"
+                                className="chat-msg-xray-btn"
+                                aria-label="透视该条回复的完整运行档案"
+                                onClick={() => {
+                                  setSelectedXRayRunId("");
+                                  setFocusXRayMessageId(msg.id);
+                                  updateXRayOpen(true);
+                                }}
+                              >
+                                <Activity size={12} />
+                                <span>透视</span>
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
 
                 {!activeLive && activeRemoteRun ? (
                   <div className="chat-turn is-assistant">
@@ -2135,32 +2264,69 @@ export function ChatPage() {
                     !(
                       activeLive.userMessageId &&
                       messages.some((msg) => msg.id === activeLive.userMessageId)
-                    ) ? (
-                      <div className="chat-turn is-user">
-                        <div className="chat-user-bubble">
-                          {activeLive.userMentions.length ? (
-                            <div className="chat-user-mentions">
-                              {activeLive.userMentions.map((item) => (
-                                <span
-                                  className="chat-mention-tag-inline"
-                                  key={`${item.type}-${item.id}`}
-                                >
-                                  @{item.label}
-                                </span>
-                              ))}
+                    )
+                      ? (() => {
+                          const liveSegments = activeLive.userContent
+                            ? tokenizeTextWithMentions(
+                                activeLive.userContent,
+                                activeLive.userMentions,
+                              )
+                            : [];
+                          const liveInlineKeys = new Set(
+                            liveSegments
+                              .filter((seg) => seg.kind === "mention")
+                              .map((seg) => `${seg.mention.type}:${seg.mention.id}`),
+                          );
+                          const liveHeaderMentions = activeLive.userMentions.filter(
+                            (item) => !liveInlineKeys.has(`${item.type}:${item.id}`),
+                          );
+                          return (
+                            <div className="chat-turn is-user">
+                              <div className="chat-user-bubble">
+                                {liveHeaderMentions.length ? (
+                                  <div className="chat-user-mentions">
+                                    {liveHeaderMentions.map((item) => (
+                                      <span
+                                        className="chat-mention-tag-inline"
+                                        key={`${item.type}-${item.id}`}
+                                      >
+                                        @{item.label}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : null}
+                                <MessageAttachmentGallery
+                                  attachments={activeLive.userAttachments}
+                                  onPreview={handlePreviewAttachment}
+                                />
+                                {activeLive.userContent ? (
+                                  <p>
+                                    {liveSegments.map((seg, idx) =>
+                                      seg.kind === "mention" ? (
+                                        <span
+                                          className="chat-mention-tag-inline"
+                                          key={`${seg.mention.type}-${seg.mention.id}-${idx}`}
+                                        >
+                                          @{seg.mention.label}
+                                        </span>
+                                      ) : (
+                                        <span key={idx}>{seg.text}</span>
+                                      ),
+                                    )}
+                                  </p>
+                                ) : null}
+                              </div>
                             </div>
-                          ) : null}
-                          <MessageAttachmentGallery
-                            attachments={activeLive.userAttachments}
-                            onPreview={handlePreviewAttachment}
-                          />
-                          {activeLive.userContent ? <p>{activeLive.userContent}</p> : null}
-                        </div>
-                      </div>
-                    ) : null}
+                          );
+                        })()
+                      : null}
                     <div className="chat-turn is-assistant">
                       <div className="chat-assistant-block">
-                        <ChatStepTimeline steps={activeLive.steps} streaming={activeStreaming} />
+                        <ChatStepTimeline
+                          steps={activeLive.steps}
+                          streaming={activeStreaming}
+                          onInspectSubAgent={handleInspectSubAgent}
+                        />
                         {activeLiveSkillJob?.longRunning ? (
                           <p className="chat-skill-job-note" role="status">
                             正在后台执行 <code>/{activeLiveSkillJob.skillId}</code>
@@ -2212,6 +2378,16 @@ export function ChatPage() {
             }}
             onClearLiveRun={() => setLiveXRayRun(null)}
             onClose={() => updateXRayOpen(false)}
+          />
+          <SubAgentInspectorDrawer
+            target={inspectedSubAgent}
+            onClose={() => setInspectedSubAgent(null)}
+            onOpenXRay={(runId) => {
+              setInspectedSubAgent(null);
+              setFocusXRayMessageId("");
+              setSelectedXRayRunId(runId);
+              updateXRayOpen(true);
+            }}
           />
         </div>
         <ContextUsageReportModal

@@ -80,17 +80,20 @@ export type AgentSession = {
   target?: string;
   latestSummary?: string;
   touchedFiles?: string[];
+  writtenFilesCount?: number;
+  planCount?: number;
   pendingOrBlocked?: string;
   turnCount?: number;
 };
 
-export function useLocalMounts() {
+export function useLocalMounts(enabled = true) {
   return useQuery({
     queryKey: ["local-mounts"],
     queryFn: () =>
       apiFetch<{ items: Array<{ workspaceId: string; directory: string; workspaceFile: string }> }>(
         "/local/mounts",
       ),
+    enabled,
     staleTime: 15_000,
   });
 }
@@ -280,6 +283,7 @@ export type SkillCatalogItem = {
   mode: "isolated" | "inline";
   runner?: "builtin" | "declarative";
   modelRole?: AiModelRole;
+  explicitOnly?: boolean;
   longRunning: boolean;
   targetEntity: "release" | "repository" | "workspace" | "requirement" | "none";
   tools: string[];

@@ -67,6 +67,12 @@ export function createChatUpdateTools(
       name: "propose_update_requirement",
       label: "整理更新需求提案",
       category: "Intent · Requirement",
+      actionMeta: {
+        intent: "update_requirement",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "key", "title"],
+      },
       description:
         "生成「更新需求」确认卡片（不会立即写入，等待用户确认）。支持修改标题、正文、补录正式数字编号（仅临时号 D-xxx/DRAFT-xxx 允许）以及追加验收项；代码仓库挂载请使用 propose_update_workspace。",
       parameters: {
@@ -227,6 +233,12 @@ export function createChatUpdateTools(
       name: "propose_update_workspace",
       label: "整理更新 Workspace 提案",
       category: "Intent · Workspace",
+      actionMeta: {
+        intent: "update_workspace",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "slug", "path"],
+      },
       description:
         "生成「更新 Workspace」确认卡片（不会立即写入或操作本机目录）。支持修改名称、说明、绑定/改绑需求，以及增量或全量调整挂载仓库与分支；当前电脑已挂载时默认同步应用到本机副本。",
       parameters: {
@@ -591,6 +603,12 @@ export function createChatUpdateTools(
       name: "propose_update_release",
       label: "整理更新版本提案",
       category: "Intent · Release",
+      actionMeta: {
+        intent: "update_release",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "name", "release_date", "merged"],
+      },
       description:
         "先调用后端 plan-preview 预览版本号重算与批次合并影响，再生成「更新版本」确认卡片。支持修改计划发布日期（版本号自动重算不可手填）、版本说明与关联需求列表。",
       parameters: {
@@ -821,6 +839,12 @@ export function createChatUpdateTools(
       name: "propose_update_repository",
       label: "整理更新仓库提案",
       category: "Intent · Repository",
+      actionMeta: {
+        intent: "update_repository",
+        risk: "normal",
+        defaultOutputKey: "id",
+        outputFields: ["id", "alias"],
+      },
       description:
         "校验别名、远程地址与子目录并生成「更新仓库」确认卡片（不会立即写入）。支持修改仓库别名（不影响已有 Workspace 的本机挂载目录）、远程地址、基线分支、默认子目录、版本审查开关与自动 AI 摘要开关。",
       parameters: {

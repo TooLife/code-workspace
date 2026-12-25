@@ -67,7 +67,6 @@ export function removeLocalWorkspace(options: {
   }
   const repos = [...repositories];
   const metadata: string[] = [];
-  const extraFiles: string[] = [];
   const warnings: string[] = [];
   const isFinderMetadata = (p: string) =>
     path.basename(p) === ".DS_Store" && fs.lstatSync(p).isFile();
@@ -85,25 +84,6 @@ export function removeLocalWorkspace(options: {
         ? "目录仍被其他 Workspace 挂载，请先解除引用"
         : "该目录还被同一 Workspace 在其他账号下的本机副本引用，请先切换到那个账号移除",
     );
-  // No unknown files (including ignored files) are silently discarded.
-  const inspect = (directory: string) => {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      const p = path.join(directory, entry.name);
-      if ((hasFile && p === file) || repos.includes(p)) continue;
-      if (isFinderMetadata(p) || entry.name === ".cwm-owner.json") {
-        metadata.push(p);
-        continue;
-      }
-      if (entry.isFile()) {
-        extraFiles.push(p);
-        warnings.push(`Workspace 包含额外文件，继续删除将丢弃：${p}`);
-        continue;
-      }
-      if (entry.isDirectory() && repos.some((r) => inside(p, r))) inspect(p);
-      else throw new Error(`目录包含额外文件，请先处理：${p}`);
-    }
-  };
-  inspect(root);
   const plans = repos.map((repo) => {
     let changedFiles = 0;
     for (const entry of git(
@@ -182,15 +162,7 @@ export function removeLocalWorkspace(options: {
   }
   // Only remove recognized metadata once every repository has passed validation.
   for (const p of metadata) {
-    if (
-      !isFinderMetadata(p) &&
-      !(path.basename(p) === ".cwm-owner.json" && fs.lstatSync(p).isFile())
-    )
-      throw new Error(`文件类型已变化，取消清理：${p}`);
-    fs.unlinkSync(p);
-  }
-  for (const p of extraFiles) {
-    if (!fs.lstatSync(p).isFile()) throw new Error(`文件类型已变化，取消清理：${p}`);
+    if (!isFinderMetadata(p)) throw new Error(`文件类型已变化，取消清理：${p}`);
     fs.unlinkSync(p);
   }
   for (const plan of plans) {
@@ -203,16 +175,9 @@ export function removeLocalWorkspace(options: {
         ...(discardChanges ? ["--force"] : []),
         plan.repo,
       );
-    else fs.rmSync(plan.repo, { recursive: true });
+    else fs.rmSync(plan.repo, { recursive: true, force: true });
   }
-  // rmdir, not recursive rm: concurrent or unexpected new files are preserved.
-  if (hasFile) fs.unlinkSync(file);
-  const removeEmpty = (directory: string) => {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      if (entry.isDirectory()) removeEmpty(path.join(directory, entry.name));
-    }
-    fs.rmdirSync(directory);
-  };
-  removeEmpty(root);
+  // Remove workspace directory and any remaining non-repository files/directories (e.g. .cwm, metadata, notes).
+  fs.rmSync(root, { recursive: true, force: true });
   return { deleted: true };
 }

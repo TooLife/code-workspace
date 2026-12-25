@@ -185,6 +185,7 @@ export function parseSkillMarkdown(
       ...(runner ? { runner } : {}),
       ...(modelRole ? { modelRole } : {}),
       longRunning: Boolean(data.longRunning),
+      ...(data.explicitOnly === true ? { explicitOnly: true } : {}),
       targetEntity: targetRaw as SkillTargetEntity,
       tools,
       triggers,
@@ -216,6 +217,7 @@ export function serializeSkillMarkdown(manifest: SkillManifest, prompt: string):
   if (manifest.runner) lines.push(`runner: ${manifest.runner}`);
   if (manifest.modelRole) lines.push(`modelRole: ${manifest.modelRole}`);
   lines.push(`longRunning: ${manifest.longRunning ? "true" : "false"}`);
+  if (manifest.explicitOnly) lines.push("explicitOnly: true");
   lines.push(`targetEntity: ${manifest.targetEntity}`);
   if (manifest.tools.length > 0) {
     lines.push("tools:");

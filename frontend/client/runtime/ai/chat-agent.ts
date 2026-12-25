@@ -96,6 +96,7 @@ export type ChatActionIntent =
   | "save_repo_summary"
   | "save_push_plan"
   | "open_workspace_tool"
+  | "dispatch_workers"
   | "archive_release"
   | "send_notification"
   | "manage_repository_group"
@@ -139,16 +140,46 @@ export type ClientUiEffect =
     };
 
 /**
+ * Sub-Agent 子层级隔离步骤的结构化元信息（主对话仅渲染紧凑产物卡片，点击后按 `run_id` 或 `batch_id` 在右侧抽屉按需查看完整执行过程）。
+ */
+export type ChatSubAgentMeta = {
+  /** 子 Agent 来源：内置隔离 Skill、仓级分析 Sub-Agent 或外部 CLI/ACP Worker。 */
+  source: "skill" | "repo_worker" | "cli_worker";
+  /** 唯一子任务标识（Skill Job ID / Agent ID / Orchestration Dispatch ID）。 */
+  sub_agent_id: string;
+  /** 关联本机 FlightRecorder 的 runId，供右侧独立抽屉按需加载完整子执行时间线。 */
+  run_id?: string;
+  /** 外部 Worker 专属：关联的编排批次 ID 与单任务 dispatchId。 */
+  batch_id?: string;
+  dispatch_id?: string;
+  /** 引擎或 Skill 标识（如 `"claude"` / `"codex"` / `"repo-summary"` / `"staging-review"`）。 */
+  engine: string;
+  /** 可选，作用目标（仓库别名或 Workspace slug）。 */
+  target?: string;
+  /** 聚合统计摘要（主对话卡片只显示计数与进度，不平铺内部明细）。 */
+  stats: {
+    tool_calls: number;
+    rounds?: number;
+    sub_workers?: number;
+    files_changed?: number;
+    plan_completed?: number;
+    plan_total?: number;
+  };
+  /** 1~2 行提炼后的最终产物摘要（完整报告与 Diff 在独立抽屉查看）。 */
+  artifact_preview?: string;
+};
+
+/**
  * 面向聊天界面步骤时间线（`ChatStepTimeline`）渲染的单步执行状态对象。
  */
 export type ChatAgentStep = {
-  /** 回合内唯一递增步骤 ID（形如 `step-1`、`step-2`）。 */
+  /** 回合内唯一递增步骤 ID（形如 `step-1`、`step-2`、`sub-agent-1`）。 */
   id: string;
-  /** 步骤类别：`"thinking"`（模型思考）、`"tool"`（内置研发工具）、`"mcp"`（外部 MCP 服务工具）。 */
-  kind: "thinking" | "tool" | "mcp";
-  /** 面向用户展示的主标题（如 `"意图分析与规划"`、工具中文标签或 `"断点回填 · ..."`）。 */
+  /** 步骤类别：`"thinking"`（模型思考）、`"tool"`（内置研发工具）、`"mcp"`（外部 MCP 服务工具）、`"sub_agent"`（隔离执行的子 Agent 聚合产物）。 */
+  kind: "thinking" | "tool" | "mcp" | "sub_agent";
+  /** 面向用户展示的主标题（如 `"意图分析与规划"`、工具中文标签或 `"Sub-Agent · 仓库画像"`）。 */
   title: string;
-  /** 副标题（思考步骤为模型名，内置工具为业务分类，MCP 工具为 Server 名称）。 */
+  /** 副标题（思考步骤为模型名，内置工具为业务分类，MCP 工具为 Server 名称，Sub-Agent 为引擎/目标）。 */
   subtitle: string;
   /** 可选，底层工具名称（MCP 工具已剥离 `mcp__<server>__` 前缀）。 */
   tool_name?: string;
@@ -162,6 +193,8 @@ export type ChatAgentStep = {
   summary: string;
   /** 展开态详细内容（思考链文本截断至 8000 字符，工具入参/出参 JSON 截断至 4000 字符）。 */
   detail: string;
+  /** 可选，仅 `kind === "sub_agent"` 时携带，驱动独立子层级卡片与右侧详情抽屉。 */
+  sub_agent?: ChatSubAgentMeta;
 };
 
 /**
@@ -176,7 +209,46 @@ export type ChatActionProposal = {
   payload: Record<string, unknown>;
   /** 面向用户审阅的只读预览信息（风险警告、受影响对象、以及 HITL 检查点绑定字段 `checkpoint_thread_id` 等）。 */
   preview: Record<string, unknown>;
+  /** 可选，仅在低风险自主执行直通时附带，由上层落库后立即同步回执终态。 */
+  initialStatus?: "succeeded" | "partial_failed" | "failed";
+  /** 可选，低风险自主执行直通产生的真实执行结果。 */
+  initialResult?: Record<string, unknown>;
+  /** 可选，低风险自主执行失败或部分失败时的错误说明。 */
+  initialErrorMessage?: string;
 };
+
+/**
+ * 代码级安全护栏：判定某动作提案是否允许在主对话 ReAct 循环内免人工确认直接自主执行（方案 A）。
+ *
+ * 仅允许低风险、可逆的前置准备或只读调研类操作自主直通：
+ * - `create_requirement`（建需求，可取消恢复）
+ * - `create_workspace`（要求已配置本机根目录 `!preview.missing_root`）
+ * - `dispatch_workers`（严格仅限全部子任务均为 `permission_mode === "plan"` 只读调研档位）
+ * - `open_workspace_tool`（打开本机工具）
+ * - `start_deploy_watch`（只读启动构建部署追踪）
+ *
+ * 所有高危、破坏性、不可逆、改码或外发动作（`delete_*`、`archive_release`、`send_*`、`create_handoff`、
+ * 含 `edit`/`auto` 的 `dispatch_workers`、`call_mcp_tool`、`upsert_mcp_server`、`system_control` 等）
+ * 一律返回 `false`，任何模型参数都无法绕过人工确认卡片。
+ */
+export function isAutonomousActionAllowed(proposal: ChatActionProposal): boolean {
+  if (proposal.intent === "create_requirement") return true;
+  if (proposal.intent === "create_workspace") {
+    return !Boolean(proposal.preview?.missing_root);
+  }
+  if (proposal.intent === "dispatch_workers") {
+    const workers = Array.isArray(proposal.payload?.workers)
+      ? (proposal.payload.workers as Array<Record<string, unknown>>)
+      : [];
+    return (
+      workers.length > 0 &&
+      workers.every((w) => w && typeof w === "object" && w.permission_mode === "plan")
+    );
+  }
+  if (proposal.intent === "open_workspace_tool") return true;
+  if (proposal.intent === "start_deploy_watch") return true;
+  return false;
+}
 
 /**
  * `ChatAgentTool.prepareApproval()` 返回的 HITL 工具级审批请求。
@@ -203,6 +275,23 @@ export type ChatAgentToolResult = {
 };
 
 /**
+ * 写操作 / 外部工具参与通用任务计划编排（`propose_task_plan`）的自描述元信息。
+ * 彻底消除手工维护的白名单与硬编码绑定分支：工具自身声明意图、风险级别与标准输出字段。
+ */
+export type ToolActionMeta = {
+  /** 该工具生成的确认卡片动作意图。 */
+  intent: Exclude<ChatActionIntent, "task_plan">;
+  /** 风险级别：normal 可随计划连续执行；destructive / external 执行前暂停确认。 */
+  risk: "normal" | "destructive" | "external";
+  /** 简写引用 `"$task:t1"` 时默认提取的输出字段（默认 `"id"`）。 */
+  defaultOutputKey?: string;
+  /** 该动作执行成功后会写入 `result` 的主要输出字段（供 Planner 编写 `"$task:t1.<field>"`）。 */
+  outputFields: string[];
+  /** 是否在暂停确认前重新调用本工具刷新实时预览（如归档影响、群通知正文与过期状态）。 */
+  refreshPreviewBeforeConfirm?: boolean;
+};
+
+/**
  * 主对话 Agent 可挂载的工具统一抽象（同时涵盖内置只读查询、写提案工具、Skill 元工具与外部 MCP 桥接工具）。
  */
 export type ChatAgentTool = {
@@ -216,6 +305,8 @@ export type ChatAgentTool = {
   kind?: "tool" | "mcp";
   /** 可选，仅 `kind === "mcp"` 时标识所属 MCP Server 名称。 */
   serverName?: string;
+  /** 可选，声明该写工具参与 `propose_task_plan` 通用动态编排的元信息。 */
+  actionMeta?: ToolActionMeta;
   /** 面向 LLM 的详细功能说明与使用约束。 */
   description: string;
   /** 工具入参的 JSON Schema 定义（发送给网关并驱动 `[P-19]` 前置校验）。 */
@@ -274,6 +365,10 @@ export type PendingToolApproval = {
   proposal: ChatActionProposal;
   /** 可选，后端创建动作卡片落库后由 `checkpointer.updateLatestState()` 回填的数据库 `cardId`。 */
   cardId?: string;
+  /** 可选，异步子 Agent 编排批次 ID（当检查点挂起等待后台批次完成时由批次 done 事件自动唤醒）。 */
+  waitingBatchId?: string;
+  /** 可选，等待中的异步批次所属 Workspace ID。 */
+  waitingWorkspaceId?: string;
 };
 
 /**
@@ -284,8 +379,8 @@ export type ToolApprovalResolution = {
   toolCallId?: string;
   /** 按后端动作卡片 `cardId` 匹配对应待审批项。 */
   cardId?: string;
-  /** 卡片实际终态：执行成功、执行失败或被用户主动取消。 */
-  status: "succeeded" | "failed" | "cancelled";
+  /** 卡片实际终态：执行成功、部分失败、执行失败或被用户主动取消。 */
+  status: "succeeded" | "partial_failed" | "failed" | "cancelled";
   /** 可选，用户在卡片表单中可能修改过的实际执行参数（与原 `pending.args` 不同时会显式告知模型）。 */
   executedArgs?: Record<string, unknown>;
   /** 可选，审批执行成功后的真实返回数据（如 MySQL MCP 查询结果集）。 */
@@ -415,6 +510,7 @@ const MAX_TOOL_CALLS_PER_ROUND = 8;
 /** 归属于 `agent-workflow-tools.ts` 的工作流工具名称集合（用于 X-Ray 精准源码归因）。 */
 const WORKFLOW_TOOL_NAMES = new Set([
   "propose_open_workspace_tool",
+  "propose_dispatch_workers",
   "propose_archive_release",
   "propose_send_notification",
   "propose_manage_repository_group",
@@ -424,6 +520,9 @@ const WORKFLOW_TOOL_NAMES = new Set([
   "get_workspace_git_status",
   "list_workspace_sessions",
   "get_workspace_progress_feedback",
+  "get_workspace_artifacts",
+  "inspect_worker_batch",
+  "answer_worker_decision",
 ]);
 
 /** 按工具名称与元信息反查其定义所在的源码坐标，供 X-Ray 飞行记录仪标注准确出处。 */
@@ -515,9 +614,61 @@ function summarizeThinking(text: string): string {
  * 针对 SQL 类 MCP 工具自动提取 `query` / `sql` 参数并用 SQL 代码块高亮展示（截断至 1200 字符），
  * 方便用户一眼核对待执行语句后再点击下方确认卡片；多张并行审批卡则以编号清单列出全部标题。
  */
-function buildInterruptGuidanceText(pending: PendingToolApproval[]): string {
+function buildInterruptGuidanceText(
+  pending: PendingToolApproval[],
+  context?: { completedAutonomousProposals?: ChatActionProposal[]; isResume?: boolean },
+): string {
   if (pending.length === 0) {
     return "执行已暂停于检查点，请核对下方确认卡片后执行，完成后将自动从断点继续后续推理。";
+  }
+  const waitingBatches = pending.filter((item) => Boolean(item.waitingBatchId));
+  if (waitingBatches.length > 0 && waitingBatches.length === pending.length) {
+    const doneSteps = (context?.completedAutonomousProposals ?? [])
+      .filter((p) => !p.preview?.waiting_batch_id && p.initialStatus === "succeeded")
+      .map((p) => `「${p.title}」`);
+    const lines: string[] = [];
+    if (doneSteps.length > 0) {
+      lines.push(`已自主完成前置步骤：${doneSteps.join("、")}。`);
+    }
+    const modeLabel = (raw: unknown) =>
+      raw === "plan" ? "只读 plan" : raw === "auto" ? "全自动 auto" : "编辑 edit";
+    for (const item of waitingBatches) {
+      const heading = context?.isResume
+        ? `已根据上一阶段结果追加启动子 Agent 编排「**${item.proposal.title}**」：`
+        : `已启动子 Agent 编排「**${item.proposal.title}**」：`;
+      lines.push(heading);
+      const workers = Array.isArray(item.proposal.payload?.workers)
+        ? (item.proposal.payload.workers as Array<Record<string, unknown>>)
+        : [];
+      for (const w of workers.slice(0, 6)) {
+        const role = String(w.role || w.task_key || "子 Agent").trim();
+        const title = String(w.title || "").trim();
+        const repo = String(w.repository_alias || "").trim();
+        const agent = String(w.agent_id || w.tool || "").trim();
+        const tags = [
+          repo ? `\`${repo}\`` : "",
+          agent ? `\`${agent}\`` : "",
+          modeLabel(w.permission_mode),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        lines.push(`- **${role}**${tags ? `（${tags}）` : ""}${title ? `：${title}` : ""}`);
+      }
+      const goal =
+        typeof item.proposal.preview?.continuation_goal === "string"
+          ? item.proposal.preview.continuation_goal.trim()
+          : typeof item.args.continuation_goal === "string"
+            ? item.args.continuation_goal.trim()
+            : "";
+      if (goal) {
+        lines.push(`- **完工后待推进**：${goal}`);
+      }
+    }
+    lines.push(
+      "",
+      "当前已挂起等待后台执行，全部子 Agent 完成后系统将自动唤醒我汇总并继续后续步骤（无需手动轮询；如有待拍板问题可直接在上方卡片回复）。",
+    );
+    return lines.join("\n");
   }
   if (pending.length === 1) {
     const item = pending[0]!;
@@ -559,6 +710,9 @@ function summarizeResolutionResult(
   if (resolution.status === "cancelled") {
     return `用户已取消 ${pending.label}`;
   }
+  if (resolution.status === "partial_failed") {
+    return resolution.error?.trim() || `${pending.label} 部分完成、部分失败`;
+  }
   if (resolution.status === "failed") {
     return resolution.error?.trim() || `${pending.label} 执行失败`;
   }
@@ -571,6 +725,52 @@ function summarizeResolutionResult(
     if (text) return `已回填 ${pending.label}：${text.slice(0, 120)}`;
   }
   return `已回填 ${pending.label} 执行结果`;
+}
+
+/**
+ * 为支持确认卡片的写工具与 `propose_task_plan` 统一追加动态续跑控制参数（`after_execute` / `continuation_goal`），
+ * 避免在 20+ 工具 Schema 中重复拷贝声明，同时保障 `[P-19]` 校验与 LLM 看到的 Schema 100% 一致。
+ */
+function effectiveToolParameters(tool: ChatAgentTool): Record<string, unknown> {
+  if (!tool.actionMeta && tool.name !== "propose_task_plan") {
+    return tool.parameters;
+  }
+  const baseProps =
+    tool.parameters.properties && typeof tool.parameters.properties === "object"
+      ? (tool.parameters.properties as Record<string, unknown>)
+      : {};
+  const extraProps: Record<string, unknown> = {};
+  if (!("after_execute" in baseProps)) {
+    extraProps.after_execute = {
+      type: "string",
+      enum: ["finish", "continue_agent"],
+      description:
+        "可选，默认 finish（卡片确认执行后即结束本轮）；若存在条件分支、异步子 Agent 完工后需汇总推进或需观测本次落库结果再动态决定下一步工具调用，传 continue_agent 并在完成/完工后自动唤醒继续推理。",
+    };
+    extraProps.continuation_goal = {
+      type: "string",
+      description:
+        "可选，仅 after_execute=continue_agent 时填写，简述完成或子 Agent 完工后待决策的下一阶段目标。",
+    };
+  }
+  if (tool.actionMeta && !("execute_mode" in baseProps)) {
+    extraProps.execute_mode = {
+      type: "string",
+      enum: ["confirm", "autonomous"],
+      description:
+        "可选，默认 confirm（弹出人工确认卡片）；在多步自主推进任务中，对低风险可逆前置步骤（新建需求、新建 Workspace、全员只读 plan 档派发子 Agent、打开本地工具、启动部署追踪）传 autonomous 可在当前 Agent Loop 内直接落库并立即回填真实 ID/结果推进下一步；高危/删除/归档/外发/改码类操作即使传入也会被代码级硬护栏拦截并强制保留确认卡片。",
+    };
+  }
+  if (Object.keys(extraProps).length === 0) {
+    return tool.parameters;
+  }
+  return {
+    ...tool.parameters,
+    properties: {
+      ...baseProps,
+      ...extraProps,
+    },
+  };
 }
 
 /**
@@ -622,6 +822,15 @@ export async function runChatAgentTurn(options: {
   approvalResolutions?: ToolApprovalResolution[];
   /** 可选，统计由隔离 Skill（如 `run_skill` 触发的 `requirement-draft`）在外部已生成的确认卡片数量，避免 `[P-07]` 误判为空回复。 */
   externalProposalCount?: () => number;
+  /** 可选，供低风险可逆动作在 `execute_mode: "autonomous"` 且通过代码级硬护栏白名单校验时在 ReAct 循环内直接执行。 */
+  autoExecuteAction?: (proposal: ChatActionProposal) => Promise<{
+    status: "pending" | "executing" | "succeeded" | "partial_failed" | "failed";
+    title?: string;
+    payload?: Record<string, unknown>;
+    preview?: Record<string, unknown>;
+    result?: Record<string, unknown>;
+    error_message?: string;
+  }>;
   /** 实时事件发射回调（由上层路由转发为 HTTP SSE 帧）。 */
   emit: (event: ChatStreamEvent) => void;
 }): Promise<ChatAgentTurnResult> {
@@ -633,7 +842,13 @@ export async function runChatAgentTurn(options: {
     `chat-turn-${(options.sessionId || "session").slice(0, 8)}-${randomUUID().slice(0, 8)}`;
 
   const toolMap = new Map(options.tools.map((tool) => [tool.name, tool]));
-  const toolSchemas = toToolSchemas(options.tools);
+  const toolSchemas = toToolSchemas(
+    options.tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: effectiveToolParameters(tool),
+    })),
+  );
   // 启动时在 agent_start 一次性录制完整 tools Schema，后续各轮 llm_request 通过 toolsRef 引用
   recorder?.emit({
     agentId,
@@ -1137,7 +1352,7 @@ export async function runChatAgentTurn(options: {
             args = parseToolArguments(call.arguments);
             if (!tool) throw new Error(`未知工具：${call.name}`);
             // [P-19] 执行前按工具 JSON Schema 统一校验入参，阻止脏参数进入业务处理或审批卡片
-            const validation = validateToolArgsAgainstSchema(args, tool.parameters);
+            const validation = validateToolArgsAgainstSchema(args, effectiveToolParameters(tool));
             if (!validation.ok) {
               const message = formatSchemaValidationError(call.name, validation.errors);
               toolError = message;
@@ -1233,27 +1448,282 @@ export async function runChatAgentTurn(options: {
                   },
                 });
               } else {
-                // 常规直通路径：只读工具直接查数，终态 `propose_*` 写工具生成确认卡片并立即返回 pending 观测
+                // 常规直通路径：只读工具直接查数；低风险可逆写操作支持 `execute_mode === "autonomous"` 在同循环内自主直通，
+                // 异步子 Agent 批次配合 `after_execute === "continue_agent"` 挂起等待完工事件自动唤醒，高危动作强拦截为确认卡。
                 const result = await tool.execute(args);
                 toolOutput = result.data;
                 toolSummary = result.summary;
                 toolProposal = result.proposal;
-                if (result.proposal) {
-                  proposals.push(result.proposal);
-                  options.emit({ type: "action_card", proposal: result.proposal });
-                }
-                if (Array.isArray(result.uiEffects)) {
-                  for (const effect of result.uiEffects) {
-                    options.emit({ type: "ui_effect", effect });
+
+                let handledAutonomously = false;
+                let autonomousBlockedByGuardrail = false;
+                if (
+                  result.proposal &&
+                  args.execute_mode === "autonomous" &&
+                  options.autoExecuteAction
+                ) {
+                  if (!isAutonomousActionAllowed(result.proposal)) {
+                    autonomousBlockedByGuardrail = true;
+                    recorder?.emit({
+                      agentId,
+                      round: roundNumber,
+                      durationMs: Math.max(1, Date.now() - started),
+                      source: resolveChatToolSource(call.name, tool),
+                      kind: "guardrail_event",
+                      title: `高危动作 ${result.proposal.intent} 禁止自主直通，已强制降级为人工确认卡片`,
+                      data: {
+                        rule: "P-20_autonomous_high_risk_blocked",
+                        toolName: call.name,
+                        intent: result.proposal.intent,
+                        args,
+                      },
+                    });
+                  } else {
+                    handledAutonomously = true;
+                    const outcome = await options.autoExecuteAction(result.proposal);
+                    const isTerminalOutcome =
+                      outcome.status === "succeeded" ||
+                      outcome.status === "partial_failed" ||
+                      outcome.status === "failed";
+                    const continuationGoal =
+                      typeof args.continuation_goal === "string"
+                        ? args.continuation_goal.trim()
+                        : "";
+                    const batchId =
+                      result.proposal.intent === "dispatch_workers" &&
+                      outcome.status === "succeeded" &&
+                      typeof outcome.result?.batch_id === "string"
+                        ? outcome.result.batch_id
+                        : "";
+                    const batchStatus =
+                      typeof outcome.result?.batch_status === "string"
+                        ? outcome.result.batch_status
+                        : "";
+                    const isAsyncBatchActive =
+                      Boolean(batchId) &&
+                      (batchStatus === "running" ||
+                        batchStatus === "queued" ||
+                        batchStatus === "waiting_decision" ||
+                        batchStatus === "reviewing");
+                    const wantsWaitForBatch =
+                      isAsyncBatchActive && args.after_execute === "continue_agent";
+
+                    const receiptProposal: ChatActionProposal = {
+                      ...result.proposal,
+                      ...(outcome.title ? { title: outcome.title } : {}),
+                      ...(outcome.payload ? { payload: outcome.payload } : {}),
+                      preview: {
+                        ...(result.proposal.preview || {}),
+                        ...(outcome.preview || {}),
+                        autonomous_receipt: true,
+                        ...(wantsWaitForBatch
+                          ? {
+                              checkpoint_thread_id: threadId,
+                              checkpoint_tool_call_id: call.id,
+                              auto_resume_on_approve: false,
+                              waiting_batch_id: batchId,
+                              ...(continuationGoal ? { continuation_goal: continuationGoal } : {}),
+                            }
+                          : {}),
+                      },
+                      ...(isTerminalOutcome
+                        ? {
+                            initialStatus: outcome.status as
+                              "succeeded" | "partial_failed" | "failed",
+                            initialResult: outcome.result || {},
+                            ...(outcome.error_message
+                              ? { initialErrorMessage: outcome.error_message }
+                              : {}),
+                          }
+                        : {}),
+                    };
+
+                    toolProposal = receiptProposal;
+                    proposals.push(receiptProposal);
+                    options.emit({ type: "action_card", proposal: receiptProposal });
+
+                    const clientEffects = Array.isArray(outcome.result?.client_effects)
+                      ? (outcome.result.client_effects as ClientUiEffect[])
+                      : [];
+                    for (const effect of clientEffects) {
+                      options.emit({ type: "ui_effect", effect });
+                    }
+                    if (Array.isArray(result.uiEffects)) {
+                      for (const effect of result.uiEffects) {
+                        options.emit({ type: "ui_effect", effect });
+                      }
+                    }
+
+                    if (wantsWaitForBatch) {
+                      interruptedByApproval = true;
+                      nextPendingApprovals.push({
+                        toolCallId: call.id,
+                        toolName: call.name,
+                        label: tool.label || classified.toolName,
+                        category: tool.category || "Tool",
+                        kind: classified.kind,
+                        ...(classified.serverName ? { serverName: classified.serverName } : {}),
+                        rawArguments: call.arguments,
+                        args,
+                        stepId: step.id,
+                        proposal: receiptProposal,
+                        waitingBatchId: batchId,
+                        ...(typeof outcome.result?.workspace_id === "string"
+                          ? { waitingWorkspaceId: outcome.result.workspace_id }
+                          : {}),
+                      });
+                      step = {
+                        ...step,
+                        duration_ms: Math.max(1, Date.now() - started),
+                        status: "completed",
+                        summary: `已自主启动子 Agent 编排（批次 ${batchId}），挂起等待完工后自动唤醒`,
+                        detail: safeJsonStringify({
+                          args,
+                          autonomous: true,
+                          waiting_batch_id: batchId,
+                          result: outcome.result,
+                        }).slice(0, 4000),
+                      };
+                      recorder?.emit({
+                        agentId,
+                        round: roundNumber,
+                        durationMs: step.duration_ms,
+                        source: resolveChatToolSource(call.name, tool),
+                        kind: "guardrail_event",
+                        title: `异步子 Agent 批次 ${batchId} 已启动，挂起主对话检查点等待完工事件自动唤醒`,
+                        data: {
+                          rule: "P-22_async_batch_wait_interrupt",
+                          threadId,
+                          toolCallId: call.id,
+                          toolName: call.name,
+                          batchId,
+                          ...(continuationGoal ? { continuationGoal } : {}),
+                          result: outcome.result,
+                        },
+                      });
+                    } else {
+                      toolOutput = {
+                        executed_autonomously: true,
+                        intent: receiptProposal.intent,
+                        status: outcome.status,
+                        result: outcome.result || {},
+                        ...(outcome.error_message ? { error: outcome.error_message } : {}),
+                      };
+                      toolSummary =
+                        outcome.status === "succeeded"
+                          ? `已自主执行：${receiptProposal.title}`
+                          : `自主执行结束（${outcome.status}）：${outcome.error_message || receiptProposal.title}`;
+                      if (outcome.status === "failed") {
+                        toolError = outcome.error_message || "自主执行失败";
+                      }
+                      step = {
+                        ...step,
+                        duration_ms: Math.max(1, Date.now() - started),
+                        status: outcome.status === "failed" ? "error" : "completed",
+                        summary: toolSummary,
+                        detail: safeJsonStringify({
+                          args,
+                          autonomous: true,
+                          outcome,
+                        }).slice(0, 4000),
+                      };
+                    }
                   }
                 }
-                step = {
-                  ...step,
-                  duration_ms: Math.max(1, Date.now() - started),
-                  status: "completed",
-                  summary: result.summary,
-                  detail: safeJsonStringify({ args, result: result.data }).slice(0, 4000),
-                };
+
+                if (!handledAutonomously) {
+                  if (autonomousBlockedByGuardrail) {
+                    const baseOut =
+                      toolOutput && typeof toolOutput === "object" && !Array.isArray(toolOutput)
+                        ? (toolOutput as Record<string, unknown>)
+                        : { data: toolOutput };
+                    toolOutput = {
+                      ...baseOut,
+                      autonomous_blocked: true,
+                      note: "该操作属于高危/破坏性/外发或需人工确认动作，已由安全护栏拦截为待确认卡片，请向用户说明并等待其点击卡片确认。",
+                    };
+                  }
+                  const wantsDynamicContinue =
+                    Boolean(result.proposal) && args.after_execute === "continue_agent";
+                  if (wantsDynamicContinue && result.proposal) {
+                    interruptedByApproval = true;
+                    const continuationGoal =
+                      typeof args.continuation_goal === "string"
+                        ? args.continuation_goal.trim()
+                        : "";
+                    const enrichedProposal: ChatActionProposal = {
+                      ...result.proposal,
+                      preview: {
+                        ...(result.proposal.preview || {}),
+                        checkpoint_thread_id: threadId,
+                        checkpoint_tool_call_id: call.id,
+                        auto_resume_on_approve: true,
+                        ...(continuationGoal ? { continuation_goal: continuationGoal } : {}),
+                      },
+                    };
+                    toolProposal = enrichedProposal;
+                    proposals.push(enrichedProposal);
+                    options.emit({ type: "action_card", proposal: enrichedProposal });
+                    nextPendingApprovals.push({
+                      toolCallId: call.id,
+                      toolName: call.name,
+                      label: tool.label || classified.toolName,
+                      category: tool.category || "Tool",
+                      kind: classified.kind,
+                      ...(classified.serverName ? { serverName: classified.serverName } : {}),
+                      rawArguments: call.arguments,
+                      args,
+                      stepId: step.id,
+                      proposal: enrichedProposal,
+                    });
+                    step = {
+                      ...step,
+                      duration_ms: Math.max(1, Date.now() - started),
+                      status: "completed",
+                      summary: result.summary,
+                      detail: safeJsonStringify({
+                        args,
+                        checkpoint_thread_id: threadId,
+                        tool_call_id: call.id,
+                        status: "awaiting_dynamic_continuation",
+                      }).slice(0, 4000),
+                    };
+                    recorder?.emit({
+                      agentId,
+                      round: roundNumber,
+                      durationMs: step.duration_ms,
+                      source: resolveChatToolSource(call.name, tool),
+                      kind: "guardrail_event",
+                      title: `动态编排挂起 · ${call.name} 卡片执行完毕后将自动唤醒继续推理`,
+                      data: {
+                        rule: "P-22_dynamic_orchestration_interrupt",
+                        threadId,
+                        toolCallId: call.id,
+                        toolName: call.name,
+                        ...(continuationGoal ? { continuationGoal } : {}),
+                        args,
+                        proposal: enrichedProposal,
+                      },
+                    });
+                  } else {
+                    if (result.proposal) {
+                      proposals.push(result.proposal);
+                      options.emit({ type: "action_card", proposal: result.proposal });
+                    }
+                    if (Array.isArray(result.uiEffects)) {
+                      for (const effect of result.uiEffects) {
+                        options.emit({ type: "ui_effect", effect });
+                      }
+                    }
+                    step = {
+                      ...step,
+                      duration_ms: Math.max(1, Date.now() - started),
+                      status: "completed",
+                      summary: result.summary,
+                      detail: safeJsonStringify({ args, result: result.data }).slice(0, 4000),
+                    };
+                  }
+                }
               }
             }
           } catch (failure) {
@@ -1425,9 +1895,25 @@ export async function runChatAgentTurn(options: {
               tool: pending.toolName,
               note: "用户已取消该工具调用。请尊重用户决定，不要重复发起相同调用，结合已有信息调整方案或直接向用户说明。",
             };
+          } else if (matched.status === "partial_failed") {
+            toolError = matched.error || "部分步骤执行失败";
+            const rawOut =
+              matched.output && typeof matched.output === "object" && !Array.isArray(matched.output)
+                ? (matched.output as Record<string, unknown>)
+                : {};
+            toolOutput = {
+              ...rawOut,
+              partial_failed: true,
+              error: toolError,
+              note: "部分步骤或子项已真实落库成功（严禁重复执行已完成项），剩余部分失败。请结合真实执行结果调整后续方案、针对剩余项重新编排或向用户清晰汇报。",
+            };
           } else if (matched.status === "failed") {
             toolError = matched.error || "工具执行失败";
-            toolOutput = { error: toolError };
+            const rawOut =
+              matched.output && typeof matched.output === "object" && !Array.isArray(matched.output)
+                ? (matched.output as Record<string, unknown>)
+                : {};
+            toolOutput = { ...rawOut, error: toolError };
           } else {
             // 用户确认执行成功：检查用户是否在卡片上修改过原始参数（例如改写了 SQL 条件），
             // 若发生改参则显式注入 `user_modified_arguments` 与 `executed_arguments` 避免模型按旧参数误读结果
@@ -1659,7 +2145,12 @@ export async function runChatAgentTurn(options: {
   // 中断出口：若模型未输出暂停说明则补发默认引导文案（含 SQL 代码块），并向前端发射 checkpoint(interrupted) 事件
   if (graphResult.status === "interrupted") {
     if (!segmentContent.trim() && proposals.length > 0) {
-      const guidance = buildInterruptGuidanceText(graphResult.state.pendingApprovals);
+      const guidance = buildInterruptGuidanceText(graphResult.state.pendingApprovals, {
+        completedAutonomousProposals: proposals.filter((p) =>
+          Boolean(p.preview?.autonomous_receipt),
+        ),
+        isResume: Boolean(options.resume),
+      });
       segmentContent = guidance;
       options.emit({ type: "text_delta", delta: guidance });
     }

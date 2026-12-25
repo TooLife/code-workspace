@@ -20,6 +20,7 @@ import {
   type DeployWatch,
 } from "../../api/collaboration.ts";
 import { Empty, ErrorState, formatStamp, notify } from "../../components/Ui.tsx";
+import { BringToChatAction } from "../../components/BringToChatAction.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 
 const OVERALL_META: Record<string, { label: string; cls: string }> = {
@@ -137,14 +138,13 @@ export function DeployWatchPanel({ compact = false }: { compact?: boolean }) {
             title="暂无构建与部署追踪记录"
             detail="合入 test 分支或在对话中执行 /watch-deploy 即可开启 CI/CD 与 ArgoCD 联动追踪；到达终态后自动在公共群 @提醒 并解锁下游交付。"
           />
-          <Link
+          <BringToChatAction
             className="agent-handoff-btn"
-            to="/chat"
-            state={buildChatHandoffState({ prefillSkillId: "watch-deploy" })}
+            handoff={buildChatHandoffState({ prefillSkillId: "watch-deploy" })}
           >
             <Activity size={13} />
             <span>在对话中运行 /watch-deploy</span>
-          </Link>
+          </BringToChatAction>
         </div>
       ) : (
         <div className="collab-card-list">

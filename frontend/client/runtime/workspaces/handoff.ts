@@ -53,6 +53,12 @@ export type UpstreamAgentHandoff = {
   createdAt?: string;
 };
 
+export type AdoptedPlanBrief = {
+  title: string;
+  relPath: string;
+  excerpt?: string;
+};
+
 export type WorkspaceHandoffInput = {
   workspaceSlug: string;
   workspaceDescription?: string;
@@ -61,6 +67,7 @@ export type WorkspaceHandoffInput = {
   repositories: HandoffRepoContext[];
   sessionDigests?: AgentSessionDigest[];
   upstreamHandoffs?: UpstreamAgentHandoff[];
+  adoptedPlan?: AdoptedPlanBrief | null;
   customNote?: string;
   generatedAt?: string;
 };
@@ -221,6 +228,18 @@ export function buildWorkspaceHandoffBrief(input: WorkspaceHandoffInput): {
             .join("、")}${relTag}${overlapTag}）`,
         );
       }
+    }
+    lines.push("");
+  }
+
+  if (input.adoptedPlan?.title) {
+    lines.push("## 已采纳实施计划", "");
+    lines.push(`- **方案标题**：${input.adoptedPlan.title}`);
+    if (input.adoptedPlan.relPath) {
+      lines.push(`- **方案文件**：\`${input.adoptedPlan.relPath}\`（优先先读此方案再动手）`);
+    }
+    if (input.adoptedPlan.excerpt?.trim()) {
+      lines.push("", input.adoptedPlan.excerpt.trim().slice(0, 1800));
     }
     lines.push("");
   }

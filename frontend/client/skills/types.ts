@@ -29,6 +29,8 @@ export type SkillManifest = {
   runner?: SkillRunnerKind;
   modelRole?: AiModelRole;
   longRunning: boolean;
+  /** 为 true 时仅允许用户显式通过 `/skill-id` 或 Skills 菜单触发，禁止主 Agent 隐式调用 `run_skill`。 */
+  explicitOnly?: boolean;
   targetEntity: SkillTargetEntity;
   tools: string[];
   triggers: string[];

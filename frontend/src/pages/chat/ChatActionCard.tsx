@@ -21,6 +21,8 @@ import {
   fetchReleasePlanPreviewData,
   fetchSchedulePreviewData,
 } from "./ChatCoreActionForms.tsx";
+import { ChatOrchestrationLiveView } from "./ChatOrchestrationActionCard.tsx";
+import type { SubAgentInspectTarget } from "./ChatSubAgentCard.tsx";
 import { ChatSystemControlBody, ChatSystemControlReceiptCard } from "./ChatSystemControlCard.tsx";
 import { ChatTaskPlanCard } from "./ChatTaskPlanCard.tsx";
 import { ChatUpdateActionForms, type EditableRepoEntry } from "./ChatUpdateActionForms.tsx";
@@ -45,6 +47,7 @@ const UPDATE_INTENTS = new Set<ChatActionCard["intent"]>([
 
 const WORKFLOW_INTENTS = new Set<ChatActionCard["intent"]>([
   "open_workspace_tool",
+  "dispatch_workers",
   "archive_release",
   "send_notification",
   "manage_repository_group",
@@ -79,6 +82,7 @@ export function ChatActionCardView({
   siblingPendingSameThread,
   localExecution,
   onQuickFollowUp,
+  onInspectSubAgent,
 }: {
   card: ChatActionCard;
   onResumeCheckpoint?: (req: CheckpointResumeRequest) => void;
@@ -87,9 +91,19 @@ export function ChatActionCardView({
   siblingPendingSameThread?: boolean;
   localExecution?: LocalActionCardExecution;
   onQuickFollowUp?: (action: { prompt?: string; skillId?: string }) => void;
+  onInspectSubAgent?: (target: SubAgentInspectTarget) => void;
 }) {
   if (card.intent === "task_plan") {
-    return <ChatTaskPlanCard card={card} />;
+    return (
+      <ChatTaskPlanCard
+        card={card}
+        onResumeCheckpoint={onResumeCheckpoint}
+        hasInterruptedCheckpoint={hasInterruptedCheckpoint}
+        resumeBusy={resumeBusy}
+        siblingPendingSameThread={siblingPendingSameThread}
+        onInspectSubAgent={onInspectSubAgent}
+      />
+    );
   }
   if (card.intent === "system_control" && Boolean(card.preview?.quick_receipt)) {
     return <ChatSystemControlReceiptCard card={card} />;
@@ -103,6 +117,7 @@ export function ChatActionCardView({
       siblingPendingSameThread={siblingPendingSameThread}
       localExecution={localExecution}
       onQuickFollowUp={onQuickFollowUp}
+      onInspectSubAgent={onInspectSubAgent}
     />
   );
 }
@@ -115,6 +130,7 @@ function SingleActionCardView({
   siblingPendingSameThread,
   localExecution,
   onQuickFollowUp,
+  onInspectSubAgent,
 }: {
   card: ChatActionCard;
   onResumeCheckpoint?: (req: CheckpointResumeRequest) => void;
@@ -123,6 +139,7 @@ function SingleActionCardView({
   siblingPendingSameThread?: boolean;
   localExecution?: LocalActionCardExecution;
   onQuickFollowUp?: (action: { prompt?: string; skillId?: string }) => void;
+  onInspectSubAgent?: (target: SubAgentInspectTarget) => void;
 }) {
   const execute = useExecuteActionCard();
   const cancel = useCancelActionCard();
@@ -149,6 +166,9 @@ function SingleActionCardView({
     typeof card.preview?.checkpoint_thread_id === "string"
       ? card.preview.checkpoint_thread_id.trim()
       : "";
+  const waitingBatchId =
+    typeof card.preview?.waiting_batch_id === "string" ? card.preview.waiting_batch_id.trim() : "";
+  const isAutonomousReceipt = Boolean(card.preview?.autonomous_receipt);
   const autoResumeOnApprove = Boolean(
     checkpointThreadId && card.preview?.auto_resume_on_approve !== false,
   );
@@ -271,6 +291,13 @@ function SingleActionCardView({
   const wsMountedHere = Boolean(preview.mounted_here);
   const wsRequiresConfirmation =
     Boolean(preview.requires_confirmation) && deleteWarnings.length > 0;
+  const isDispatchWorkers = card.intent === "dispatch_workers";
+  const dispatchWorkersList = Array.isArray(payload.workers)
+    ? (payload.workers as Array<{ permission_mode?: string }>)
+    : [];
+  const dispatchWorkersMissing = isDispatchWorkers && dispatchWorkersList.length === 0;
+  const dispatchWorkersHasAuto =
+    isDispatchWorkers && dispatchWorkersList.some((w) => w.permission_mode === "auto");
   const isDangerousAction =
     (isDeleteRequirement && reqDeleteMode === "permanent") ||
     isDeleteWorkspace ||
@@ -280,13 +307,15 @@ function SingleActionCardView({
     (card.intent === "system_control" && preview.risk_level === "high") ||
     (card.intent === "open_workspace_tool" &&
       payload.run_mode === "managed" &&
-      payload.permission_mode === "auto");
+      payload.permission_mode === "auto") ||
+    dispatchWorkersHasAuto;
   const confirmDisabled =
     busy ||
     previewLoading ||
     Boolean(previewError) ||
     configureUserMissingMember ||
     collabMissingFields ||
+    dispatchWorkersMissing ||
     (isDeleteWorkspace && wsRequiresConfirmation && !Boolean(payload.discard_changes)) ||
     (notifyNeedsStaleConfirm && !Boolean(payload.confirm_stale)) ||
     (notifyNeedsRepeatConfirm && !Boolean(payload.confirm_repeat)) ||
@@ -317,6 +346,7 @@ function SingleActionCardView({
     if (card.intent === "save_repo_summary") return retry ? "重试保存摘要" : "确认保存摘要";
     if (card.intent === "save_push_plan") return retry ? "重试保存推送计划" : "确认保存推送计划";
     if (card.intent === "open_workspace_tool") return retry ? "重试打开工具" : "确认打开工具";
+    if (card.intent === "dispatch_workers") return retry ? "重试启动编排" : "确认启动编排";
     if (card.intent === "archive_release") return retry ? "重试归档版本" : "确认归档版本";
     if (isSendNotification) return retry ? "重试发送通知" : "确认发送通知";
     if (card.intent === "manage_repository_group") {
@@ -377,7 +407,9 @@ function SingleActionCardView({
             <AlertCircle size={12} />
           ) : null}
           {card.status === "cancelled" ? <XCircle size={12} /> : null}
-          {STATUS_LABEL[card.status]}
+          {isAutonomousReceipt && card.status === "succeeded"
+            ? "已自主完成"
+            : STATUS_LABEL[card.status]}
         </span>
       </header>
 
@@ -390,6 +422,23 @@ function SingleActionCardView({
             <summary>
               查看派发参数（{String(payload.workspace_slug || preview.workspace_slug || "")} ·{" "}
               {String(payload.ide || "")} · {String(payload.permission_mode || "edit")}）
+            </summary>
+            <ChatWorkflowActionForms
+              intent={card.intent}
+              payload={payload}
+              preview={preview}
+              editable={editable}
+              busy={busy}
+              setPayload={setPayload}
+            />
+          </details>
+        ) : card.intent === "dispatch_workers" &&
+          card.status === "succeeded" &&
+          typeof card.result?.batch_id === "string" ? (
+          <details className="cli-dispatch-params-fold">
+            <summary>
+              查看编排参数（{String(payload.workspace_slug || preview.workspace_slug || "")} · 共{" "}
+              {dispatchWorkersList.length} 个子 Agent）
             </summary>
             <ChatWorkflowActionForms
               intent={card.intent}
@@ -516,6 +565,16 @@ function SingleActionCardView({
           />
         ) : null}
         {card.status === "succeeded" &&
+        card.intent === "dispatch_workers" &&
+        typeof card.result?.batch_id === "string" &&
+        card.result.batch_id ? (
+          <ChatOrchestrationLiveView
+            batchId={card.result.batch_id}
+            workspaceId={String(card.result.workspace_id || payload.workspace_id || "")}
+            onInspectSubAgent={onInspectSubAgent}
+          />
+        ) : null}
+        {card.status === "succeeded" &&
         card.intent === "call_mcp_tool" &&
         typeof card.result?.text === "string" &&
         card.result.text ? (
@@ -591,6 +650,11 @@ function SingleActionCardView({
             确认执行后将自动把结果回填至 Checkpointer 检查点并继续后续推理。
           </p>
         ) : null}
+        {card.status === "succeeded" && waitingBatchId && hasInterruptedCheckpoint ? (
+          <p className="chat-card-meta">
+            主 Agent 已挂起等待此子 Agent 批次，全部完成后将自动唤醒汇总并继续后续步骤。
+          </p>
+        ) : null}
       </div>
 
       <footer className="chat-action-card-footer">
@@ -652,7 +716,7 @@ function SingleActionCardView({
         {canManualResumeCheckpoint ? (
           <button
             type="button"
-            className={card.status === "succeeded" ? "primary" : undefined}
+            className={card.status === "succeeded" && !waitingBatchId ? "primary" : undefined}
             disabled={busy || Boolean(resumeBusy)}
             onClick={() =>
               onResumeCheckpoint?.({
@@ -665,11 +729,13 @@ function SingleActionCardView({
             <Play size={13} />
             {resumeBusy
               ? "断点恢复中…"
-              : card.status === "failed"
-                ? "反馈报错并从断点继续"
-                : card.status === "cancelled"
-                  ? "告知 Agent 已取消并继续"
-                  : "从断点继续推理"}
+              : waitingBatchId
+                ? "检查完工并继续"
+                : card.status === "failed"
+                  ? "反馈报错并从断点继续"
+                  : card.status === "cancelled"
+                    ? "告知 Agent 已取消并继续"
+                    : "从断点继续推理"}
           </button>
         ) : null}
 

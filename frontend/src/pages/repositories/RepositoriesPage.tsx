@@ -50,6 +50,7 @@ import {
   SoftPath,
   ToastMessage,
 } from "../../components/Ui.tsx";
+import { BringToChatAction } from "../../components/BringToChatAction.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { RepositoryFormDialog } from "./RegisterRepositoryDialog.tsx";
 import { RepositoryGroupDialog } from "./RepositoryGroupDialog.tsx";
@@ -840,10 +841,9 @@ function RepositorySummary({ repository }: { repository: Repository }) {
             </>
           ) : (
             <>
-              <Link
+              <BringToChatAction
                 className="agent-handoff-btn"
-                to="/chat"
-                state={buildChatHandoffState({
+                handoff={buildChatHandoffState({
                   prefillSkillId: "repo-summary",
                   prefillMentions: [
                     { type: "repository", id: repository.id, label: repository.alias },
@@ -852,7 +852,7 @@ function RepositorySummary({ repository }: { repository: Repository }) {
               >
                 <Sparkles size={13} />
                 <code>/repo-summary</code>
-              </Link>
+              </BringToChatAction>
               <button type="button" onClick={() => beginEdit(summary)}>
                 编辑
               </button>

@@ -2940,3 +2940,478 @@ test("已完成的 Task Plan 卡片收口为紧凑回执：去重进度条/依�
 
   vi.unstubAllGlobals();
 });
+
+test("两步任务计划卡片：支持批量需求关联版本断点进度展示，以及版本归档延迟影响预览提示", async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/local/settings")
+      return json({ root: "/tmp/work", ai: { model: "glm-5", apiKeySet: true } });
+    if (url === "/local/team") return json({ enabled: false, member: "", displayName: "" });
+    if (url === "/local/skills") return json({ items: [] });
+    if (url === "/local/agent/active-sessions") return json({ items: [] });
+    if (url.startsWith("/api/chats?"))
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    if (url.startsWith("/api/repositories"))
+      return json({ items: [], total: 0, page: 1, page_size: 100 });
+    if (url === "/api/chats/chat-batch-archive") {
+      return json({
+        id: "chat-batch-archive",
+        title: "2026-12-24版本排期",
+        messages: [
+          {
+            id: "msg-ba-1",
+            role: "assistant",
+            content_md: "已编排两步任务计划。",
+            steps: [],
+            status: "completed",
+            action_cards: [
+              {
+                id: "card-ba-1",
+                session_id: "chat-batch-archive",
+                message_id: "msg-ba-1",
+                intent: "task_plan",
+                title: "D-040、D-041 关联 2026-12-24 并归档",
+                status: "partial_failed",
+                payload: {
+                  summary: "先关联需求再归档版本",
+                  tasks: [
+                    {
+                      id: "t1",
+                      intent: "schedule_requirement",
+                      title: "关联 D-040、D-041 → 2026-12-24",
+                      depends_on: [],
+                      enabled: true,
+                      requires_confirm: false,
+                      status: "partial_failed",
+                      payload: {
+                        requirement_id: "req-40",
+                        requirement_key: "D-040",
+                        requirement_title: "特殊商品策略恢复",
+                        requirements: [
+                          {
+                            requirement_id: "req-40",
+                            requirement_key: "D-040",
+                            requirement_title: "特殊商品策略恢复",
+                          },
+                          {
+                            requirement_id: "req-41",
+                            requirement_key: "D-041",
+                            requirement_title: "渠道商品固定税率改造",
+                          },
+                        ],
+                        release_date: "2026-12-24",
+                        token: "tok-1",
+                      },
+                      preview: {
+                        summary: "共 2 条需求（D-040、D-041），将排到 2026-12-24，并新建版本",
+                      },
+                      result: {
+                        id: "rel-24",
+                        name: "2026-12-24",
+                        completed_requirement_ids: ["req-40"],
+                        completed_requirement_keys: ["D-040"],
+                        remaining_requirement_ids: ["req-41"],
+                        remaining_requirement_keys: ["D-041"],
+                      },
+                      error_message:
+                        "已关联 D-040；关联 D-041 失败：网络超时（可发送 resume 继续）",
+                    },
+                    {
+                      id: "t2",
+                      intent: "archive_release",
+                      title: "归档版本 2026-12-24",
+                      depends_on: ["t1"],
+                      enabled: true,
+                      requires_confirm: true,
+                      status: "pending",
+                      payload: {
+                        release_id: "",
+                        release_ref: "$task:t1",
+                        release_name: "2026-12-24",
+                        release_date: "2026-12-24",
+                      },
+                      preview: {
+                        deferred_preview: true,
+                        release_name: "2026-12-24",
+                        release_date: "2026-12-24",
+                        plan_summary:
+                          "待前置「需求关联版本」完成后，系统将自动拉取最新归档影响预览并暂停确认。",
+                        requirement_count: 0,
+                        workspace_count: 0,
+                        requirements: [],
+                      },
+                      result: {},
+                      error_message: "",
+                    },
+                  ],
+                },
+                preview: { task_count: 2, has_confirm_gate: true },
+                result: { completed_count: 0, total_count: 2, failed_task_id: "t1" },
+                error_message: "已关联 D-040；关联 D-041 失败：网络超时（可发送 resume 继续）",
+                created_at: "2026-12-25T08:00:00Z",
+                updated_at: "2026-12-25T08:00:00Z",
+              },
+            ],
+            created_at: "2026-12-25T08:00:00Z",
+          },
+        ],
+      });
+    }
+    return json({ items: [], total: 0, page: 1, page_size: 100 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/chat-batch-archive"]}>
+        <Routes>
+          <Route path="/chat/:id" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  const card = await screen.findByLabelText("任务执行计划：D-040、D-041 关联 2026-12-24 并归档");
+  expect(within(card).getByText(/已关联 D-040，待续 D-041/)).toBeTruthy();
+  expect(within(card).getByText(/特殊商品策略恢复（已关联）/)).toBeTruthy();
+  expect(within(card).getByRole("button", { name: /继续关联剩余需求/ })).toBeTruthy();
+
+  // 展开 t2 归档步骤：延迟影响预览不显示误导性的「0 条需求、0 个 Workspace」
+  fireEvent.click(within(card).getByText("归档版本 2026-12-24"));
+  expect(await within(card).findByText(/延迟影响预览：/)).toBeTruthy();
+  expect(within(card).queryByText(/将随同归档 0 条需求/)).toBeNull();
+
+  vi.unstubAllGlobals();
+});
+
+test("动态编排任务卡：绑定 StateGraph 检查点时，部分失败展示「交给 Agent 重规划」并在完成后自动唤醒 /resume", async () => {
+  const resumeCalls: Array<{ threadId?: string; cardId?: string }> = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/local/settings") {
+      return json({ root: "/tmp/work", ai: { model: "glm-5", apiKeySet: true } });
+    }
+    if (url === "/local/team") return json({ enabled: false, member: "", displayName: "" });
+    if (url === "/local/skills") return json({ items: [] });
+    if (url === "/local/agent/active-sessions") return json({ items: [] });
+    if (url.startsWith("/local/agent/checkpoints")) {
+      return json({
+        items: [{ threadId: "thread-dyn-1", status: "interrupted", sessionId: "chat-dyn-ui" }],
+      });
+    }
+    if (url === "/local/agent/sessions/chat-dyn-ui/resume" && init?.method === "POST") {
+      resumeCalls.push(
+        JSON.parse(String(init.body || "{}")) as { threadId?: string; cardId?: string },
+      );
+      return new Response("event: done\ndata: {}\n\n", {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+    if (url === "/api/chats/chat-dyn-ui") {
+      return json({
+        id: "chat-dyn-ui",
+        title: "动态编排测试",
+        messages: [
+          {
+            id: "msg-dyn-1",
+            role: "assistant",
+            content_md: "已生成动态任务计划。",
+            steps: [],
+            status: "completed",
+            action_cards: [
+              {
+                id: "card-dyn-1",
+                session_id: "chat-dyn-ui",
+                message_id: "msg-dyn-1",
+                intent: "task_plan",
+                title: "动态多步编排",
+                status: "partial_failed",
+                payload: {
+                  summary: "两步动态编排",
+                  tasks: [
+                    {
+                      id: "t1",
+                      intent: "schedule_requirement",
+                      title: "关联 D-040 → 2026-12-24",
+                      depends_on: [],
+                      enabled: true,
+                      status: "succeeded",
+                      payload: { requirement_id: "req-40", release_date: "2026-12-24" },
+                      preview: {},
+                      result: { id: "rel-24", name: "2026-12-24" },
+                      error_message: "",
+                    },
+                    {
+                      id: "t2",
+                      intent: "send_notification",
+                      title: "发送群通知",
+                      depends_on: ["t1"],
+                      enabled: true,
+                      status: "failed",
+                      payload: {},
+                      preview: { deferred_preview: true, summary: "待前置完成后编译通知正文" },
+                      result: {},
+                      error_message: "未配置群机器人",
+                    },
+                  ],
+                },
+                preview: {
+                  task_count: 2,
+                  checkpoint_thread_id: "thread-dyn-1",
+                  auto_resume_on_approve: true,
+                },
+                result: { completed_count: 1, total_count: 2, failed_task_id: "t2" },
+                error_message: "未配置群机器人",
+                created_at: "2026-12-25T08:00:00Z",
+                updated_at: "2026-12-25T08:00:00Z",
+              },
+            ],
+            created_at: "2026-12-25T08:00:00Z",
+          },
+        ],
+      });
+    }
+    return json({ items: [], total: 0, page: 1, page_size: 100 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/chat-dyn-ui"]}>
+        <Routes>
+          <Route path="/chat/:id" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  const card = await screen.findByLabelText("任务执行计划：动态多步编排");
+  const replanBtn = await within(card).findByRole("button", { name: /交给 Agent 重规划/ });
+  fireEvent.click(replanBtn);
+  await waitFor(() => {
+    expect(resumeCalls).toEqual([{ threadId: "thread-dyn-1", cardId: "card-dyn-1" }]);
+  });
+
+  vi.unstubAllGlobals();
+});
+
+test("Sub-Agent 子层级卡片独立于主对话轨迹，点击 Skill 产物卡或 CLI Worker 行均可打开右侧 SubAgentInspectorDrawer", async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/local/settings") {
+      return json({
+        root: "/tmp/work",
+        ai: { baseUrl: "https://llm.test", model: "demo", apiKeySet: true },
+      });
+    }
+    if (url === "/local/skills") return json({ items: [] });
+    if (url.startsWith("/local/agent/runs/run-sub-1")) {
+      return json({
+        run: { runId: "run-sub-1", sessionId: "chat-sub-ui", status: "completed" },
+        events: [
+          {
+            seq: 1,
+            ts: "2026-12-25T09:00:00Z",
+            kind: "tool_execution",
+            agentId: "worker:application-platform-h5",
+            title: "检索路由配置",
+            durationMs: 180,
+            data: {
+              name: "search_code",
+              args: { query: "deliveryStockSalesRatio" },
+              summary: "命中 src/router/index.ts",
+            },
+          },
+          {
+            seq: 2,
+            ts: "2026-12-25T09:00:01Z",
+            kind: "tool_execution",
+            agentId: "main",
+            title: "调用 Skill：/repo-summary",
+            durationMs: 620,
+            data: {
+              name: "run_skill",
+              rawResult: {
+                markdown:
+                  "## 仓库技术栈分析\n\n- Vue 3 + Vite + Pinia\n- 路由文件位于 `src/router/index.ts`",
+              },
+            },
+          },
+        ],
+      });
+    }
+    if (url === "/local/orchestrations/batch-sub-1") {
+      return json({
+        batch: {
+          batchId: "batch-sub-1",
+          workspaceId: "ws-h5",
+          title: "分析 H5 与 Serverless 结构",
+          status: "succeeded",
+          createdAt: "2026-12-25T09:05:00Z",
+          decisions: [],
+          workers: [
+            {
+              dispatchId: "disp-claude-1",
+              taskKey: "w1",
+              role: "H5 前端调研",
+              title: "梳理路由与页面结构",
+              repositoryAlias: "application-platform-h5",
+              agentId: "claude",
+              tool: "claudecode-cli",
+              transport: "acp",
+              permissionMode: "plan",
+              status: "succeeded",
+              prompt: "梳理 application-platform-h5 的路由、状态管理与新增 H5 页面示例",
+              livePlanEntries: [
+                { content: "读取 src/router/index.ts", status: "completed" },
+                { content: "整理新增页面开发文档", status: "completed" },
+              ],
+              reportedPlans: [
+                {
+                  id: "plan-h5-1",
+                  title: "配送库销比 H5 页面开发方案",
+                  relPath: "plans/delivery-stock-sales-ratio.md",
+                  absPath: "/tmp/ws/plans/delivery-stock-sales-ratio.md",
+                  targetFiles: [
+                    "src/router/index.ts",
+                    "src/views/deliveryStockSalesRatio/index.vue",
+                  ],
+                  reportedAt: "2026-12-25T09:06:00Z",
+                },
+              ],
+              workerSummary: {
+                summary: "已梳理完 H5 路由与页面骨架规范。",
+                verificationCommand: "npm run typecheck",
+                verificationPassed: true,
+                reportedAt: "2026-12-25T09:06:30Z",
+              },
+            },
+          ],
+        },
+      });
+    }
+    if (url === "/api/chats/chat-sub-ui") {
+      return json({
+        id: "chat-sub-ui",
+        title: "Sub-Agent 抽屉测试",
+        messages: [
+          {
+            id: "msg-sub-1",
+            role: "assistant",
+            content_md: "已完成仓库调研与 Worker 派发。",
+            mentions: [],
+            steps: [
+              {
+                id: "step-main-1",
+                kind: "tool",
+                title: "查询仓库列表",
+                subtitle: "list_repositories",
+                tool_name: "list_repositories",
+                duration_ms: 40,
+                status: "completed",
+                summary: "找到 2 个仓库",
+                detail: "",
+              },
+              {
+                id: "step-sub-1",
+                kind: "sub_agent",
+                title: "仓库画像分析：application-platform-h5",
+                subtitle: "repo-summary",
+                tool_name: "repo-summary",
+                duration_ms: 820,
+                status: "completed",
+                summary: "完成 6 次内部工具调用",
+                detail: "",
+                sub_agent: {
+                  sub_agent_id: "sub-skill-1",
+                  source: "skill",
+                  engine: "repo-summary",
+                  target: "application-platform-h5",
+                  run_id: "run-sub-1",
+                  stats: { tool_calls: 6 },
+                  artifact_preview: "Vue 3 + Vite + Pinia 技术栈摘要",
+                },
+              },
+            ],
+            status: "completed",
+            error_message: "",
+            action_cards: [
+              {
+                id: "card-disp-1",
+                session_id: "chat-sub-ui",
+                message_id: "msg-sub-1",
+                intent: "dispatch_workers",
+                title: "派发 Claude 调研 H5 路由",
+                status: "succeeded",
+                payload: { workspace_id: "ws-h5", workspace_slug: "h5-research", workers: [] },
+                preview: { workspace_slug: "h5-research" },
+                result: { batch_id: "batch-sub-1", workspace_id: "ws-h5" },
+                error_message: "",
+                created_at: "2026-12-25T09:05:00Z",
+                updated_at: "2026-12-25T09:06:00Z",
+              },
+            ],
+            created_at: "2026-12-25T09:00:00Z",
+            updated_at: "2026-12-25T09:06:00Z",
+          },
+        ],
+      });
+    }
+    return json({ items: [], total: 0, page: 1, page_size: 100 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/chat-sub-ui"]}>
+        <Routes>
+          <Route path="/chat/:id" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  // 1. 主轨迹只统计主 Agent 的 1 次工具调用，Sub-Agent 渲染在独立子层级区域
+  expect(await screen.findByText(/调用了 1 次工具/)).toBeTruthy();
+  const subGroup = screen.getByRole("region", { name: "Sub-Agent 子任务执行产物" });
+  expect(within(subGroup).getByText("Sub-Agent 子层级执行（1）")).toBeTruthy();
+
+  // 2. 点击 Skill Sub-Agent 卡片，滑出右侧 SubAgentInspectorDrawer 查看执行过程与产物报告
+  fireEvent.click(
+    within(subGroup).getByRole("button", {
+      name: "查看 Sub-Agent 执行详情：仓库画像分析：application-platform-h5",
+    }),
+  );
+  const drawer = await screen.findByRole("complementary", {
+    name: "Sub-Agent 执行详情：仓库画像分析：application-platform-h5",
+  });
+  expect(await within(drawer).findByText("检索路由配置")).toBeTruthy();
+  expect(within(drawer).getByText(/命中 src\/router\/index\.ts/)).toBeTruthy();
+
+  fireEvent.click(within(drawer).getByRole("tab", { name: "产物与报告" }));
+  expect(await within(drawer).findByText(/Vue 3 \+ Vite \+ Pinia/)).toBeTruthy();
+
+  // 3. 点击 dispatch_workers 内的外部 CLI Worker 行，抽屉切换为该 Worker 的实时执行过程与 Plan 产物
+  const workerRowBtn = await screen.findByRole("button", {
+    name: "查看子 Agent 执行详情：H5 前端调研 梳理路由与页面结构",
+  });
+  fireEvent.click(workerRowBtn);
+  const workerDrawer = await screen.findByRole("complementary", {
+    name: "Sub-Agent 执行详情：梳理路由与页面结构",
+  });
+  expect(await within(workerDrawer).findByText(/梳理 application-platform-h5 的路由/)).toBeTruthy();
+  expect(within(workerDrawer).getByText("读取 src/router/index.ts")).toBeTruthy();
+
+  fireEvent.click(within(workerDrawer).getByRole("tab", { name: "产物与报告" }));
+  expect(await within(workerDrawer).findByText("配送库销比 H5 页面开发方案")).toBeTruthy();
+  expect(within(workerDrawer).getByText(/npm run typecheck/)).toBeTruthy();
+
+  fireEvent.click(within(workerDrawer).getByRole("button", { name: "关闭 Sub-Agent 详情" }));
+  expect(screen.queryByRole("complementary", { name: /Sub-Agent 执行详情/ })).toBeNull();
+
+  vi.unstubAllGlobals();
+});

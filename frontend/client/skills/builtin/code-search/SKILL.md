@@ -4,6 +4,7 @@ name: 仓库代码检索与链路分析
 description: 基于当前电脑已克隆仓库检索源码与跨模块契约（HTTP/RPC/MQ/共享表），按波次调度仓级 Sub-Agent 追踪全链路业务流程并输出带证据坐标的报告。
 mode: isolated
 longRunning: true
+explicitOnly: true
 targetEntity: none
 tools:
   - list_repos

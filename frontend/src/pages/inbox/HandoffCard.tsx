@@ -13,7 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { ApiClientError } from "../../api/client.ts";
 import {
   useAcceptAndPrepareHandoff,
@@ -25,6 +25,7 @@ import {
 import type { WorkspaceDefinition } from "../../api/types.ts";
 import { formatStamp, notify } from "../../components/Ui.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
+import { stageIntoQuickDock } from "../../lib/chat-draft-store.ts";
 
 const STATUS_META: Record<HandoffStatus, { label: string; cls: string }> = {
   waiting_deploy: { label: "等待部署解锁", cls: "is-waiting" },
@@ -46,7 +47,6 @@ export function HandoffCard({
   workspaces: WorkspaceDefinition[];
   mountedWorkspaceIds: Set<string>;
 }) {
-  const navigate = useNavigate();
   const acceptAndPrepare = useAcceptAndPrepareHandoff();
   const runAction = useHandoffAction();
 
@@ -172,12 +172,12 @@ export function HandoffCard({
       prefillText ||
       handoff.payload?.downstream_prompt ||
       `我已签收来自 ${handoff.from_display_name || handoff.from_member} 的交付单「${handoff.title}」，请结合上游交付摘要与本机代码帮我推进联调与下游开发。`;
-    navigate("/chat", {
-      state: buildChatHandoffState({
+    stageIntoQuickDock(
+      buildChatHandoffState({
         prefillInput: prompt,
         prefillMentions,
       }),
-    });
+    );
   }
 
   return (

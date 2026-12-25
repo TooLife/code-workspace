@@ -144,8 +144,9 @@ test("离开活跃对话 A-Session 后，底浮命令坞微胶囊与 #05 叠牌�
     </QueryClientProvider>,
   );
 
-  // 1. 底部命令坞上方出现返回对话微胶囊
-  const returnBtn = await screen.findByRole("button", { name: /返回对话.*重构订单导出接口/ });
+  // 1. 底部命令坞上方出现图 2 风格会话胶囊标签
+  const pillsNav = await screen.findByRole("navigation", { name: "后台与最近对话标签" });
+  const returnBtn = within(pillsNav).getByRole("button", { name: /重构订单导出接口/ });
   expect(returnBtn).toBeTruthy();
 
   // 2. #05 透视叠牌首卡同步升级为「继续对话」+ 紧凑「新建对话」
@@ -154,20 +155,25 @@ test("离开活跃对话 A-Session 后，底浮命令坞微胶囊与 #05 叠牌�
   expect(within(dialog).getByRole("button", { name: /继续对话.*重构订单导出接口/ })).toBeTruthy();
   expect(within(dialog).getByRole("button", { name: "新建对话" })).toBeTruthy();
 
-  // 3. 点击底部返回微胶囊一键回到 A-Session
+  // 3. 点击底部会话胶囊一键回到 A-Session
   fireEvent.click(returnBtn);
   await waitFor(() => {
     expect(screen.getByTestId("probe-path").textContent).toBe("/chat/session-alpha");
   });
 });
 
-test("支持从工作台与需求页拖拽实体到底部悬浮命令坞，生成去重 @mention 芯片并直发 A-Session 或新对话", async () => {
+test("支持从工作台拖拽实体到底部悬浮命令坞，原地后台发送不离开当前页并保留会话标签", async () => {
   setLastActiveSession({ id: "session-alpha", title: "需求联调会话" });
+  const sentTurns: Array<{ url: string; body: Record<string, unknown> }> = [];
 
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
       const target = String(url);
+      if (target === "/local/agent/sessions/session-alpha/turns" && init?.method === "POST") {
+        sentTurns.push({ url: target, body: JSON.parse(String(init.body || "{}")) });
+        return json({ ok: true });
+      }
       if (target === "/local/team") {
         return json({ enabled: false, member: "", displayName: "" });
       }
@@ -265,23 +271,29 @@ test("支持从工作台与需求页拖拽实体到底部悬浮命令坞，生�
   fireEvent.dragOver(quickComposer, { dataTransfer: dt });
   fireEvent.drop(quickComposer, { dataTransfer: dt });
 
-  // 出现已拖入实体芯片与实体专属快捷操作
-  const mentionList = await screen.findByRole("list", { name: "已拖入引用的实体" });
-  expect(within(mentionList).getByText("订单批量导出优化")).toBeTruthy();
+  // 出现行内 @引用 与实体专属快捷操作（不再在上方固定额外芯片栏）
+  const quickTextarea = screen.getByLabelText("快捷对话输入框") as HTMLTextAreaElement;
+  await waitFor(() => {
+    expect(quickTextarea.value).toContain("@订单批量导出优化");
+  });
   expect(screen.getByRole("button", { name: "检查代码改动与风险" })).toBeTruthy();
   expect(screen.getByTestId("dock-mention-count").textContent).toBe("1");
 
-  // 3. 输入指令回车，默认直发上次活跃对话 A-Session 并携带拖入的 workspace 引用
-  const quickTextarea = screen.getByLabelText("快捷对话输入框");
-  fireEvent.change(quickTextarea, { target: { value: "帮我检查这个工作台的代码风险" } });
+  // 3. 在行内引用后补充指令并回车，原地后台发送至 A-Session，不跳转离开工作台页面
+  fireEvent.change(quickTextarea, {
+    target: { value: "@订单批量导出优化 帮我检查这个工作台的代码风险" },
+  });
   fireEvent.keyDown(quickTextarea, { key: "Enter" });
 
   await waitFor(() => {
-    expect(screen.getByTestId("probe-path").textContent).toBe("/chat/session-alpha");
-    expect(screen.getByTestId("probe-input").textContent).toBe("帮我检查这个工作台的代码风险");
-    expect(screen.getByTestId("probe-auto").textContent).toBe("true");
-    expect(screen.getByTestId("probe-mentions").textContent).toBe(
-      "workspace:ws-101:订单批量导出优化",
-    );
+    expect(sentTurns.length).toBe(1);
+    expect(sentTurns[0]?.body.content).toBe("@订单批量导出优化 帮我检查这个工作台的代码风险");
+    expect(sentTurns[0]?.body.mentions).toEqual([
+      { type: "workspace", id: "ws-101", label: "订单批量导出优化" },
+    ]);
   });
+  // 停留在工作台页，且上方胶囊标签栏保留该会话
+  expect(screen.queryByTestId("chat-target-probe")).toBeNull();
+  const pillsNav = await screen.findByRole("navigation", { name: "后台与最近对话标签" });
+  expect(within(pillsNav).getByRole("button", { name: /需求联调会话/ })).toBeTruthy();
 });

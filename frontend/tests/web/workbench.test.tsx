@@ -546,7 +546,6 @@ test("打开工具和读取会话走客户端", async () => {
   expect(screen.queryByRole("button", { name: /合入 test|合入 staging/ })).toBeNull();
   fireEvent.click(openTrigger);
   fireEvent.click(screen.getByRole("button", { name: /VS Code/ }));
-  expect(await screen.findByRole("button", { name: /结算会话/ })).toBeTruthy();
   await waitFor(() => {
     expect(calls.some((call) => call.includes('"ide":"vscode"'))).toBe(true);
     expect(openTrigger).toHaveProperty("disabled", false);
@@ -568,7 +567,9 @@ test("打开工具和读取会话走客户端", async () => {
   await waitFor(() => {
     expect(calls.some((call) => call.includes('"ide":"grok-cli"'))).toBe(true);
   });
-  fireEvent.click(screen.getByRole("button", { name: /结算会话/ }));
+  // 本机外部 Agent 会话唯一收敛在「Agent 与产出」标签页
+  fireEvent.click(screen.getByRole("tab", { name: /Agent 与产出/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /结算会话/ }));
   expect(calls.some((call) => call.startsWith("POST /local/tools/launch"))).toBe(true);
   expect(calls.some((call) => call.includes('"ide":"vscode"'))).toBe(true);
   expect(calls.some((call) => call.includes('"ide":"cursor-agent"'))).toBe(true);
@@ -589,7 +590,8 @@ test("打开工具和读取会话走客户端", async () => {
     ).toBe(true);
   });
   expect(calls.some((call) => call.includes("/api/launches"))).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "移除本机副本" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多工作区操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移除本机副本" }));
   fireEvent.change(screen.getByLabelText("输入 billing 确认"), { target: { value: "billing" } });
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() => {
@@ -602,7 +604,8 @@ test("打开工具和读取会话走客户端", async () => {
     ).toBe(true);
   });
   expect(calls.some((call) => call.includes("/api/workspaces/ws-1/remove"))).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "编辑 Workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多工作区操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑 Workspace" }));
   expect(screen.getByRole("region", { name: "已选择的仓库" }).textContent).toContain(
     "尚未选择仓库",
   );
@@ -617,7 +620,8 @@ test("打开工具和读取会话走客户端", async () => {
     ).toBe(true);
     expect(calls.some((call) => call.startsWith("POST /local/workspaces/ws-1/apply"))).toBe(true);
   });
-  fireEvent.click(screen.getByRole("button", { name: "归档 Workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多工作区操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "归档 Workspace" }));
   fireEvent.click(screen.getByRole("button", { name: "确认归档" }));
   await waitFor(() => {
     expect(calls.some((call) => call.startsWith("POST /api/workspaces/ws-1/archive"))).toBe(true);
@@ -951,7 +955,7 @@ test("服务端记录为 virtual 但当前电脑已挂载本机目录时，列�
   });
   listView.unmount();
 
-  // 2. 详情页：显示「本地 Workspace」并加载真实 Agent 会话
+  // 2. 详情页：显示「本地」并在「Agent 与产出」标签加载真实 Agent 会话
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
@@ -962,7 +966,8 @@ test("服务端记录为 virtual 但当前电脑已挂载本机目录时，列�
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  expect(await screen.findByText("本地 Workspace")).toBeTruthy();
+  expect(await screen.findByText("本地")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /Agent 与产出/ }));
   expect(await screen.findByText("排查库存同步")).toBeTruthy();
   expect(screen.queryByText(/虚拟 Workspace 没有本地目录/)).toBeNull();
   vi.unstubAllGlobals();
@@ -1295,7 +1300,8 @@ test("Workspace 详情页支持展示 Antigravity/Grok 会话、分离长摘要�
     </QueryClientProvider>,
   );
 
-  // 1. Antigravity & Grok sessions render with structured .session-main / .session-headline separation
+  // 1. 切换到「Agent 与产出」标签：Antigravity & Grok sessions render with structured .session-main / .session-headline separation
+  fireEvent.click(await screen.findByRole("tab", { name: /Agent 与产出/ }));
   expect(await screen.findByText("Antigravity")).toBeTruthy();
   expect(screen.getByText("Grok")).toBeTruthy();
   const agyTitle = screen.getByText("厘清机构商品的几个库房以及含义");

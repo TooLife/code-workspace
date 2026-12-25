@@ -838,9 +838,9 @@ test("团队协作模式开关支持单进程热切换：关闭时回退本机�
     const skillsAfterDisable = (
       await app.inject({ method: "GET", url: "/local/skills" })
     ).json() as { items: Array<{ id: string }> };
-    assert.equal(skillsAfterDisable.items.length, 4);
+    assert.equal(skillsAfterDisable.items.length, 3);
 
-    // 4. 再次热开启（不重复填写任何字段）：立即恢复团队后端与 8 个 Skill
+    // 4. 再次热开启（不重复填写任何字段）：立即恢复团队后端与 7 个 Skill
     const reEnablePatch = await app.inject({
       method: "PATCH",
       url: "/local/team",
@@ -867,7 +867,7 @@ test("团队协作模式开关支持单进程热切换：关闭时回退本机�
     const skillsAfterReEnable = (
       await app.inject({ method: "GET", url: "/local/skills" })
     ).json() as { items: Array<{ id: string }> };
-    assert.equal(skillsAfterReEnable.items.length, 8);
+    assert.equal(skillsAfterReEnable.items.length, 7);
   } finally {
     await app.close();
     await fallbackBackend.close();

@@ -62,6 +62,8 @@ export type ManagedCliInvocationOptions = {
   permissionMode?: ManagedCliPermissionMode;
   resumeSessionId?: string;
   addDirs?: string[];
+  /** 可选，仅对支持原生单次注入的 CLI（如 Claude Code `--mcp-config`）注入本机回环 MCP 配置。 */
+  mcpConfigPath?: string;
 };
 
 export function isManagedCliTool(value: unknown): value is ManagedCliTool {
@@ -124,6 +126,9 @@ export function buildManagedCliInvocation(
     }
     for (const dir of addDirs) {
       args.push("--add-dir", dir);
+    }
+    if (options?.mcpConfigPath?.trim()) {
+      args.push("--mcp-config", options.mcpConfigPath.trim());
     }
     return { command: executable, args };
   }

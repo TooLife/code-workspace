@@ -1266,6 +1266,7 @@ function inferRecordedEventSource(
       }
       if (
         toolName === "propose_open_workspace_tool" ||
+        toolName === "propose_dispatch_workers" ||
         toolName === "propose_archive_release" ||
         toolName === "propose_send_notification" ||
         toolName === "propose_manage_repository_group" ||
@@ -1274,7 +1275,10 @@ function inferRecordedEventSource(
         toolName === "get_review_notification_preview" ||
         toolName === "get_workspace_git_status" ||
         toolName === "list_workspace_sessions" ||
-        toolName === "get_workspace_progress_feedback"
+        toolName === "get_workspace_progress_feedback" ||
+        toolName === "get_workspace_artifacts" ||
+        toolName === "inspect_worker_batch" ||
+        toolName === "answer_worker_decision"
       ) {
         return {
           file: "frontend/client/agent-workflow-tools.ts",
