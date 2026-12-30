@@ -156,16 +156,102 @@ export type ChatMessage = {
   updated_at: string;
 };
 
+export type TopicEntityType = "workspace" | "requirement" | "release" | "repository";
+export type TopicRelationKind = "mentioned" | "artifact" | "manual";
+export type TopicDigestStatus = "fresh" | "stale" | "missing";
+export type ChatLifecycleState = "active" | "settled";
+export type ChatLifecycleScope = "active" | "settled" | "all";
+export type ChatSettledReason = "" | "manual_archived" | "entity_completed" | "inactive_decay";
+
+export type ChatSessionPage = Page<ChatSessionSummary> & {
+  active_count?: number;
+  settled_count?: number;
+};
+
+export type ChatSessionLink = {
+  id: string;
+  session_id: string;
+  entity_type: TopicEntityType;
+  entity_id: string;
+  entity_label: string;
+  relation_kind: TopicRelationKind;
+  source: string;
+  updated_at: string;
+};
+
 export type ChatSessionSummary = {
   id: string;
   title: string;
   pinned: boolean;
+  archived_at?: string | null;
+  lifecycle_state?: ChatLifecycleState;
+  settled_reason?: ChatSettledReason;
   last_message_at: string | null;
   summary_md?: string;
   summary_upto_seq?: number;
   compacted_at?: string | null;
+  links?: ChatSessionLink[];
   created_at: string;
   updated_at: string;
+};
+
+export type ChatTopicSummary = {
+  entity_type: TopicEntityType;
+  entity_id: string;
+  entity_label: string;
+  session_count: number;
+  active_session_count?: number;
+  settled_session_count?: number;
+  lifecycle_state?: ChatLifecycleState;
+  is_entity_completed?: boolean;
+  last_message_at: string | null;
+  digest_status: TopicDigestStatus;
+  digest_preview: string;
+  source_fingerprint: string;
+  generated_by: string;
+  generated_at: string | null;
+  sessions: ChatSessionSummary[];
+};
+
+export type ChatTopicList = {
+  items: ChatTopicSummary[];
+  unlinked_count: number;
+  unlinked_active_count?: number;
+  unlinked_settled_count?: number;
+  total_topics: number;
+  active_topic_count?: number;
+  settled_topic_count?: number;
+};
+
+export type ChatTopicSourceSession = {
+  session_id: string;
+  title: string;
+  relation_kind: TopicRelationKind;
+  last_message_at: string | null;
+  summary_md: string;
+  recent_messages: string[];
+  action_summaries: string[];
+  other_entities: string[];
+};
+
+export type ChatTopicDetail = {
+  entity_type: TopicEntityType;
+  entity_id: string;
+  entity_label: string;
+  session_count: number;
+  digest_status: TopicDigestStatus;
+  digest_md: string;
+  source_session_count: number;
+  source_fingerprint: string;
+  generated_by: string;
+  generated_at: string | null;
+  sessions: ChatSessionSummary[];
+  source_sessions: ChatTopicSourceSession[];
+};
+
+export type BackfillChatLinksResponse = {
+  sessions_scanned: number;
+  links_changed: number;
 };
 
 export type ChatSessionDetail = ChatSessionSummary & {
@@ -354,15 +440,134 @@ export function useAgentContextMeta(sessionId = "") {
   });
 }
 
-export function useChatSessions(query = "") {
+export function useChatSessions(
+  query = "",
+  filter?: {
+    entityType?: TopicEntityType;
+    entityId?: string;
+    unlinked?: boolean;
+    scope?: ChatLifecycleScope;
+  },
+) {
   const trimmed = query.trim();
+  const entityType = filter?.entityType || "";
+  const entityId = filter?.entityId || "";
+  const unlinked = Boolean(filter?.unlinked);
+  const scope: ChatLifecycleScope = filter?.scope || "all";
+  const params = new URLSearchParams({ page_size: "50", scope });
+  if (trimmed) params.set("q", trimmed);
+  if (unlinked) {
+    params.set("unlinked", "true");
+  } else if (entityType) {
+    params.set("entity_type", entityType);
+    if (entityId) params.set("entity_id", entityId);
+  }
   return useQuery({
-    queryKey: ["chat-sessions", trimmed],
-    queryFn: () =>
-      apiFetch<Page<ChatSessionSummary>>(
-        "/api/chats?page_size=50" + (trimmed ? "&q=" + encodeURIComponent(trimmed) : ""),
-      ),
+    queryKey: ["chat-sessions", trimmed, entityType, entityId, unlinked, scope],
+    queryFn: () => apiFetch<ChatSessionPage>("/api/chats?" + params.toString()),
     staleTime: 10_000,
+  });
+}
+
+export function useChatTopics(
+  entityType?: TopicEntityType,
+  enabled = true,
+  scope: ChatLifecycleScope = "active",
+) {
+  const params = new URLSearchParams({ scope });
+  if (entityType) params.set("entity_type", entityType);
+  const qs = params.toString();
+  return useQuery({
+    queryKey: ["chat-topics", entityType || "all", scope],
+    queryFn: () => apiFetch<ChatTopicList>("/api/chats/topics" + (qs ? "?" + qs : "")),
+    enabled,
+    staleTime: 10_000,
+  });
+}
+
+export function useArchiveChatSession() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, archived }: { id: string; archived: boolean }) =>
+      apiFetch<ChatSessionSummary>("/api/chats/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: JSON.stringify({ archived }),
+      }),
+    onSuccess: (_data, vars) => {
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.invalidateQueries({ queryKey: ["chat-topics"] });
+      void client.invalidateQueries({ queryKey: ["chat-session", vars.id] });
+    },
+  });
+}
+
+export function useChatTopicDetail(
+  entityType: TopicEntityType | "",
+  entityId: string,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: ["chat-topic-detail", entityType, entityId],
+    queryFn: () =>
+      apiFetch<ChatTopicDetail>(
+        `/api/chats/topics/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`,
+      ),
+    enabled: Boolean(enabled && entityType && entityId),
+    staleTime: 10_000,
+  });
+}
+
+export function useGenerateChatTopicDigest() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ entityType, entityId }: { entityType: TopicEntityType; entityId: string }) =>
+      apiFetch<ChatTopicDetail>(
+        `/local/agent/topics/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/digest`,
+        { method: "POST" },
+      ),
+    onSuccess: (data) => {
+      client.setQueryData(["chat-topic-detail", data.entity_type, data.entity_id], data);
+      void client.invalidateQueries({ queryKey: ["chat-topics"] });
+    },
+  });
+}
+
+export function useBackfillChatLinks() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<BackfillChatLinksResponse>("/api/chats/links/backfill", { method: "POST" }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["chat-topics"] });
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+    },
+  });
+}
+
+export function useDeleteChatSessionLink() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      sessionId,
+      entityType,
+      entityId,
+    }: {
+      sessionId: string;
+      entityType: TopicEntityType;
+      entityId: string;
+    }) =>
+      apiFetch<void>(
+        `/api/chats/${encodeURIComponent(sessionId)}/links/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: (_data, vars) => {
+      void client.invalidateQueries({ queryKey: ["chat-topics"] });
+      void client.invalidateQueries({
+        queryKey: ["chat-topic-detail", vars.entityType, vars.entityId],
+      });
+      void client.invalidateQueries({ queryKey: ["chat-sessions"] });
+      void client.invalidateQueries({ queryKey: ["chat-session", vars.sessionId] });
+    },
   });
 }
 

@@ -7,6 +7,87 @@ export function mentionTokenText(mention: Pick<ChatMention, "label">): string {
   return `@${mention.label}`;
 }
 
+function endsWithKnownMention(text: string, mentions: ChatMention[]): boolean {
+  const trimmed = text.replace(/[ \t]+$/, "");
+  if (!trimmed) return false;
+  return mentions.some((m) => {
+    const token = mentionTokenText(m);
+    return token.length > 1 && trimmed.endsWith(token);
+  });
+}
+
+function startsWithKnownMention(text: string, mentions: ChatMention[]): boolean {
+  const trimmed = text.replace(/^[ \t]+/, "");
+  if (!trimmed) return false;
+  return mentions.some((m) => {
+    const token = mentionTokenText(m);
+    return token.length > 1 && trimmed.startsWith(token);
+  });
+}
+
+/**
+ * 在指定光标/选区位置插入行内 `@<label>` 引用：
+ * - 若未提供光标位置，默认追加到文本末尾（而非强行插到最前面）；
+ * - 若相邻位置已是引用 pill，使用双空格留出视觉间距（零光标/IME 偏移）。
+ */
+export function insertMentionAtCursor(
+  text: string,
+  mention: ChatMention,
+  options?: {
+    cursorStart?: number | null;
+    cursorEnd?: number | null;
+    existingMentions?: ChatMention[];
+  },
+): { nextText: string; nextCursor: number } {
+  const token = mentionTokenText(mention);
+  const len = text.length;
+  const rawStart =
+    typeof options?.cursorStart === "number" && Number.isFinite(options.cursorStart)
+      ? options.cursorStart
+      : len;
+  const rawEnd =
+    typeof options?.cursorEnd === "number" && Number.isFinite(options.cursorEnd)
+      ? options.cursorEnd
+      : rawStart;
+  const start = Math.max(0, Math.min(rawStart, len));
+  const end = Math.max(start, Math.min(rawEnd, len));
+
+  if (token.length <= 1 || text.includes(token)) {
+    return { nextText: text, nextCursor: end };
+  }
+
+  const knownMentions = options?.existingMentions ?? [];
+  const rawBefore = text.slice(0, start);
+  const rawAfter = text.slice(end);
+  const beforeEndsWithMention = endsWithKnownMention(rawBefore, knownMentions);
+  const afterStartsWithMention = startsWithKnownMention(rawAfter, knownMentions);
+
+  let before = rawBefore;
+  let leadingSpace = "";
+  if (beforeEndsWithMention) {
+    before = rawBefore.replace(/[ \t]+$/, "");
+    leadingSpace = "  ";
+  } else if (rawBefore.length > 0 && !/\s$/.test(rawBefore)) {
+    leadingSpace = " ";
+  }
+
+  let after = rawAfter;
+  let trailingSpace = "";
+  if (afterStartsWithMention) {
+    after = rawAfter.replace(/^[ \t]+/, "");
+    trailingSpace = "  ";
+  } else if (rawAfter.length === 0) {
+    trailingSpace = " ";
+  } else if (!/^\s/.test(rawAfter)) {
+    trailingSpace = " ";
+  }
+
+  const nextText = `${before}${leadingSpace}${token}${trailingSpace}${after}`;
+  const cursorAfterToken = before.length + leadingSpace.length + token.length;
+  const cursorAdvance = afterStartsWithMention ? 0 : trailingSpace ? 1 : 0;
+  return { nextText, nextCursor: cursorAfterToken + cursorAdvance };
+}
+
 /** 确保每个已选中的 mention 在输入框文本中以 `@<label>` 形式内联呈现（单一事实源）。 */
 export function ensureMentionsInText(text: string, mentions: ChatMention[]): string {
   if (!mentions.length) return text;
@@ -14,7 +95,7 @@ export function ensureMentionsInText(text: string, mentions: ChatMention[]): str
     .map((m) => mentionTokenText(m))
     .filter((token) => Boolean(token.length > 1) && !text.includes(token));
   if (!missingTokens.length) return text;
-  const prefix = `${missingTokens.join(" ")} `;
+  const prefix = `${missingTokens.join("  ")} `;
   if (!text) return prefix;
   return `${prefix}${text.replace(/^\s+/, "")}`;
 }
@@ -27,7 +108,7 @@ export function reconcileMentionsWithText(text: string, mentions: ChatMention[])
   return next.length === mentions.length ? mentions : next;
 }
 
-/** 光标紧贴 `@<label>` 或 `@<label> ` 末尾按 Backspace 时，整块原子删除该引用。 */
+/** 光标紧贴 `@<label>` 或 `@<label> ` / `@<label>  ` 末尾按 Backspace 时，整块原子删除该引用。 */
 export function findAtomicBackspaceMention(
   text: string,
   cursorStart: number,
@@ -40,11 +121,13 @@ export function findAtomicBackspaceMention(
   const sorted = [...mentions].sort((a, b) => b.label.length - a.label.length);
   for (const item of sorted) {
     const token = mentionTokenText(item);
-    const matched = before.endsWith(`${token} `)
-      ? `${token} `
-      : before.endsWith(token)
-        ? token
-        : "";
+    const matched = before.endsWith(`${token}  `)
+      ? `${token}  `
+      : before.endsWith(`${token} `)
+        ? `${token} `
+        : before.endsWith(token)
+          ? token
+          : "";
     if (!matched) continue;
     const prefix = before.slice(0, before.length - matched.length);
     const nextText = prefix + after;

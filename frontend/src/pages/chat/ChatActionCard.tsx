@@ -183,7 +183,10 @@ function SingleActionCardView({
   async function refreshSchedulePreview(nextDate: string) {
     const reqId = String(payload.requirement_id || "");
     const seq = ++previewSeqRef.current;
-    setPayload((current) => ({ ...current, release_date: nextDate, token: "" }));
+    setPayload((current) => {
+      const { expected_release_id: _ignored, ...rest } = current;
+      return { ...rest, release_date: nextDate, token: "" };
+    });
     setPreviewError("");
     if (!reqId || !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
       setPreviewLoading(false);
@@ -193,7 +196,13 @@ function SingleActionCardView({
     try {
       const next = await fetchSchedulePreviewData(reqId, nextDate);
       if (seq !== previewSeqRef.current) return;
-      setPayload((current) => ({ ...current, release_date: nextDate, token: next.token }));
+      const hasExpected = Object.prototype.hasOwnProperty.call(next, "expected_release_id");
+      setPayload((current) => ({
+        ...current,
+        release_date: nextDate,
+        token: next.token,
+        ...(hasExpected ? { expected_release_id: next.expected_release_id ?? null } : {}),
+      }));
       setPreview({ summary: next.summary, changes: next.changes });
     } catch (failure) {
       if (seq !== previewSeqRef.current) return;

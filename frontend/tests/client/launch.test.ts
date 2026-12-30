@@ -73,7 +73,7 @@ test("打开工具使用客户端保存的命令，整 Workspace 优先传 .code
   }
 });
 
-test("Cursor Agent 与 Grok Build 均以 --new-window 打开 .code-workspace，IDEA 仍打开目录，且返回真实本机工具可用性", async () => {
+test("Cursor Agent 以 --new-window 打开 .code-workspace，Grok Build 以 --glass（Agent 窗口，不带 --new-window）打开，IDEA 仍打开目录，且返回真实本机工具可用性", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-launch-split-"));
   const home = path.join(root, "home");
   const target = path.join(root, "workspace");
@@ -193,7 +193,7 @@ test("Cursor Agent 与 Grok Build 均以 --new-window 打开 .code-workspace，I
     assert.equal(cursorSingleRepo.status, 202);
     assert.deepEqual(fs.readFileSync(cursorLog, "utf8").trim().split("\n"), ["--new-window", repo]);
 
-    // Grok Build 打开整个 Workspace：--new-window + .code-workspace，不触发旧版 Glass 窗口或 Cursor prompt deeplink
+    // Grok Build 打开整个 Workspace：--glass + .code-workspace（不能带 --new-window，否则会绕过 Agent Window 交接并打开经典 IDE 窗口）
     const grokBuild = await fetch(origin + "/local/tools/launch", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -214,18 +214,18 @@ test("Cursor Agent 与 Grok Build 均以 --new-window 打开 .code-workspace，I
     assert.equal(grokBuildJson.guiPrompt, "推进 D-027 赠品优化");
     assert.equal(grokBuildJson.prefilledGuiPrompt, undefined);
     assert.deepEqual(fs.readFileSync(grokLog, "utf8").trim().split("\n"), [
-      "--new-window",
+      "--glass",
       workspaceFile,
     ]);
 
-    // Grok Build 仅打开单个仓库子目录：--new-window + repo 目录
+    // Grok Build 仅打开单个仓库子目录：--glass + repo 目录
     const grokSingleRepo = await fetch(origin + "/local/tools/launch", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ workspaceId: "ws1", ide: "grok-build", repositoryId: "repo-1" }),
     });
     assert.equal(grokSingleRepo.status, 202);
-    assert.deepEqual(fs.readFileSync(grokLog, "utf8").trim().split("\n"), ["--new-window", repo]);
+    assert.deepEqual(fs.readFileSync(grokLog, "utf8").trim().split("\n"), ["--glass", repo]);
 
     // IDEA 仅接受目录，不会收到 .code-workspace 文本文件
     const ideaRes = await fetch(origin + "/local/tools/launch", {

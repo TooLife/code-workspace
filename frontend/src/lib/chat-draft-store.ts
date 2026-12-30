@@ -3,7 +3,11 @@ import type { ChatAttachment, ChatMention } from "../api/chat.ts";
 import type { ManagedCliPermissionMode } from "../api/local.ts";
 import type { WorkerAgentId } from "../api/workspace-artifacts.ts";
 import type { ChatHandoffState } from "./agent-handoff.ts";
-import { ensureMentionsInText, reconcileMentionsWithText } from "./inline-mentions.ts";
+import {
+  ensureMentionsInText,
+  insertMentionAtCursor,
+  reconcileMentionsWithText,
+} from "./inline-mentions.ts";
 
 export const NEW_CHAT_DRAFT_KEY = "__new__";
 const STORAGE_KEY = "cwm.chat.workspace.v1";
@@ -552,21 +556,29 @@ export function clearQuickDockDraft(): void {
   });
 }
 
-export function addQuickDockMention(mention: ChatMention): void {
+export function addQuickDockMention(
+  mention: ChatMention,
+  options?: { cursorStart?: number | null; cursorEnd?: number | null },
+): number | null {
   const cleanId = mention.id.trim();
   const cleanLabel = mention.label.trim();
-  if (!cleanId || !cleanLabel) return;
+  if (!cleanId || !cleanLabel) return null;
   const normalized: ChatMention = { type: mention.type, id: cleanId, label: cleanLabel };
   const key = `${mention.type}:${cleanId}`;
   const exists = state.quickDockMentions.some((item) => `${item.type}:${item.id}` === key);
   const nextMentions = exists ? state.quickDockMentions : [...state.quickDockMentions, normalized];
-  const nextInput = ensureMentionsInText(state.quickDockInput, [normalized]);
-  if (exists && nextInput === state.quickDockInput) return;
+  const { nextText, nextCursor } = insertMentionAtCursor(state.quickDockInput, normalized, {
+    cursorStart: options?.cursorStart,
+    cursorEnd: options?.cursorEnd,
+    existingMentions: state.quickDockMentions,
+  });
+  if (exists && nextText === state.quickDockInput) return nextCursor;
   persist({
     ...state,
-    quickDockInput: nextInput,
+    quickDockInput: nextText,
     quickDockMentions: nextMentions,
   });
+  return nextCursor;
 }
 
 export function removeQuickDockMention(type: ChatMention["type"], id: string): void {

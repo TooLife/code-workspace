@@ -1,4 +1,6 @@
 import {
+  Archive,
+  ArchiveRestore,
   ArrowUpCircle,
   ChevronDown,
   ChevronRight,
@@ -22,7 +24,19 @@ import {
 import { useEffect, useLayoutEffect, useState, type MouseEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
-import { useChatSessions, useDeleteChatSession, useRenameChatSession } from "../api/chat.ts";
+import {
+  useArchiveChatSession,
+  useBackfillChatLinks,
+  useChatSessions,
+  useChatTopics,
+  useDeleteChatSession,
+  useRenameChatSession,
+  type ChatLifecycleScope,
+  type ChatSettledReason,
+  type ChatTopicSummary,
+  type TopicEntityType,
+} from "../api/chat.ts";
+import { EntitySessionsDrawer } from "./EntitySessionsPanel.tsx";
 import { useHandoffSummary } from "../api/collaboration.ts";
 import { useReleases, useRepositories, useRequirements, useWorkspaces } from "../api/hooks.ts";
 import {
@@ -61,6 +75,31 @@ function isOpenWorkspace(item: WorkspaceDefinition, archivedRequirements: Set<st
   return (
     !item.archived_at && !(item.requirement_id && archivedRequirements.has(item.requirement_id))
   );
+}
+
+const HISTORY_MODE_KEY = "cwm.chat.historyMode";
+const TOPIC_TYPE_ORDER: TopicEntityType[] = ["workspace", "requirement", "release", "repository"];
+const TOPIC_TYPE_LABEL: Record<TopicEntityType, string> = {
+  workspace: "工作台",
+  requirement: "需求",
+  release: "版本",
+  repository: "仓库",
+};
+
+const SETTLED_REASON_TEXT: Record<ChatSettledReason, string> = {
+  "": "",
+  manual_archived: "已归档",
+  entity_completed: "关联结束",
+  inactive_decay: "超7天未动",
+};
+
+function readInitialHistoryMode(): "time" | "topic" {
+  if (typeof window === "undefined") return "time";
+  try {
+    return window.localStorage.getItem(HISTORY_MODE_KEY) === "topic" ? "topic" : "time";
+  } catch {
+    return "time";
+  }
 }
 
 export function useStageMenuStatus() {
@@ -187,6 +226,13 @@ export function StageManagerPopover({
   const defaultOwnerScope = teamEnabled && currentMember ? "mine" : "all";
 
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [historyMode, setHistoryMode] = useState<"time" | "topic">(readInitialHistoryMode);
+  const [historyScope, setHistoryScope] = useState<"active" | "settled">("active");
+  const [activeTopicDrawer, setActiveTopicDrawer] = useState<{
+    entityType: TopicEntityType;
+    entityId: string;
+    entityLabel: string;
+  } | null>(null);
   const [chatSearch, setChatSearch] = useState("");
   const [editingId, setEditingId] = useState("");
   const [editingTitle, setEditingTitle] = useState("");
@@ -198,11 +244,37 @@ export function StageManagerPopover({
     maxHeight: number;
   } | null>(null);
 
-  const chatSessions = useChatSessions(chatSearch);
+  // 搜索时自动穿透活跃与已沉降会话，避免历史记录“找不到”；平时严格按生命周期过滤保证 O(active)。
+  const effectiveScope: ChatLifecycleScope = chatSearch.trim() ? "all" : historyScope;
+  const chatSessions = useChatSessions(chatSearch, { scope: effectiveScope });
+  const chatTopics = useChatTopics(
+    undefined,
+    open && historyExpanded && historyMode === "topic",
+    effectiveScope,
+  );
+  const unlinkedSessions = useChatSessions(
+    chatSearch,
+    open && historyExpanded && historyMode === "topic"
+      ? { unlinked: true, scope: effectiveScope }
+      : undefined,
+  );
+  const archiveSession = useArchiveChatSession();
+  const backfillLinks = useBackfillChatLinks();
+  const activeSessionCount = chatSessions.data?.active_count ?? 0;
+  const settledSessionCount = chatSessions.data?.settled_count ?? 0;
   const renameSession = useRenameChatSession();
   const deleteSession = useDeleteChatSession();
   const chatWorkspace = useChatWorkspaceState();
   const { runningIds } = useRunningChatSessions();
+
+  const switchHistoryMode = (mode: "time" | "topic") => {
+    setHistoryMode(mode);
+    try {
+      window.localStorage.setItem(HISTORY_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (!open) {
@@ -476,7 +548,8 @@ export function StageManagerPopover({
                     ) : null}
                   </strong>
                   <small>
-                    {sessions.length} 条会话
+                    {activeSessionCount} 活跃
+                    {settledSessionCount > 0 ? ` · ${settledSessionCount} 已沉降` : ""}
                     {runningIds.size > 0 ? ` · ${runningIds.size} 进行中` : ""}
                   </small>
                 </span>
@@ -497,14 +570,179 @@ export function StageManagerPopover({
 
             {historyExpanded ? (
               <div className="stage-history-body">
+                <div className="stage-history-toolbar">
+                  <div className="stage-history-mode-tabs" role="tablist" aria-label="会话组织方式">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={historyMode === "time"}
+                      className={
+                        "stage-history-mode-btn" + (historyMode === "time" ? " is-active" : "")
+                      }
+                      onClick={() => switchHistoryMode("time")}
+                    >
+                      时间
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={historyMode === "topic"}
+                      className={
+                        "stage-history-mode-btn" + (historyMode === "topic" ? " is-active" : "")
+                      }
+                      onClick={() => switchHistoryMode("topic")}
+                    >
+                      主题
+                    </button>
+                  </div>
+                  <div className="stage-history-scope-tabs" role="tablist" aria-label="会话生命周期">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={historyScope === "active"}
+                      className={
+                        "stage-history-scope-btn" + (historyScope === "active" ? " is-active" : "")
+                      }
+                      onClick={() => setHistoryScope("active")}
+                    >
+                      活跃 {historyMode === "topic" ? (chatTopics.data?.active_topic_count ?? activeSessionCount) : activeSessionCount}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={historyScope === "settled"}
+                      className={
+                        "stage-history-scope-btn" + (historyScope === "settled" ? " is-active" : "")
+                      }
+                      onClick={() => setHistoryScope("settled")}
+                    >
+                      沉降 {historyMode === "topic" ? (chatTopics.data?.settled_topic_count ?? settledSessionCount) : settledSessionCount}
+                    </button>
+                  </div>
+                </div>
                 <div className="stage-history-search">
                   <input
                     aria-label="搜索历史对话"
-                    placeholder="搜索历史对话…"
+                    placeholder={chatSearch.trim() ? "正在搜索全部会话…" : "搜索全部会话（含已沉降）…"}
                     value={chatSearch}
                     onChange={(event) => setChatSearch(event.target.value)}
                   />
+                  {historyMode === "topic" ? (
+                    <button
+                      type="button"
+                      className="stage-topic-backfill-btn"
+                      disabled={backfillLinks.isPending}
+                      title="扫描历史会话的 @提及 与动作卡片，自动补齐主题关联"
+                      onClick={() => backfillLinks.mutate()}
+                    >
+                      {backfillLinks.isPending ? "…" : "扫描"}
+                    </button>
+                  ) : null}
                 </div>
+                {historyMode === "topic" ? (
+                  <div className="sidebar-chat-list stage-history-list">
+                    <div className="stage-topic-groups">
+                      {(() => {
+                        const kw = chatSearch.trim().toLowerCase();
+                        const allTopics: ChatTopicSummary[] = (chatTopics.data?.items ?? []).filter(
+                          (topic) =>
+                            !kw ||
+                            topic.entity_label.toLowerCase().includes(kw) ||
+                            topic.sessions.some((s) => s.title.toLowerCase().includes(kw)),
+                        );
+                        const unlinked = unlinkedSessions.data?.items ?? [];
+                        if (allTopics.length === 0 && unlinked.length === 0) {
+                          return (
+                            <p className="sidebar-chat-empty">
+                              {chatTopics.isLoading ? "正在聚合主题…" : "暂无主题关联，可点击上方「扫描关联」"}
+                            </p>
+                          );
+                        }
+                        return (
+                          <>
+                            {TOPIC_TYPE_ORDER.map((type) => {
+                              const groupItems = allTopics.filter((t) => t.entity_type === type);
+                              if (groupItems.length === 0) return null;
+                              return (
+                                <div key={type}>
+                                  <div className="stage-topic-group-head">
+                                    <span>{TOPIC_TYPE_LABEL[type]}</span>
+                                    <span>{groupItems.length}</span>
+                                  </div>
+                                  {groupItems.map((topic) => {
+                                    const key = `${topic.entity_type}:${topic.entity_id}`;
+                                    return (
+                                      <div key={key} className="stage-topic-row">
+                                        <button
+                                          type="button"
+                                          className="stage-topic-row-trigger"
+                                          onClick={() => {
+                                            onClose();
+                                            const encodedTopic = encodeURIComponent(key);
+                                            navigate(`/chat?topic=${encodedTopic}`, {
+                                              state: buildChatHandoffState({
+                                                prefillMentions: [
+                                                  {
+                                                    type: topic.entity_type,
+                                                    id: topic.entity_id,
+                                                    label: topic.entity_label,
+                                                  },
+                                                ],
+                                              }),
+                                            });
+                                          }}
+                                          title={`围绕「${topic.entity_label}」进入主题对话与 Sessions 概览（${topic.session_count} 条会话）`}
+                                        >
+                                          <span
+                                            className={`stage-topic-status-dot is-${topic.digest_status}`}
+                                            aria-hidden="true"
+                                          />
+                                          <span className="stage-topic-row-label">
+                                            {topic.entity_label}
+                                          </span>
+                                          <span className="stage-topic-row-count">
+                                            {topic.session_count}
+                                          </span>
+                                          <ChevronRight size={12} aria-hidden="true" />
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })}
+                            {unlinked.length > 0 ? (
+                              <div>
+                                <div className="stage-topic-group-head">
+                                  <span>未关联</span>
+                                  <span>{unlinked.length}</span>
+                                </div>
+                                {unlinked.map((s) => (
+                                  <div
+                                    key={s.id}
+                                    className={
+                                      "sidebar-chat-row" +
+                                      (activeChatId === s.id ? " active" : "")
+                                    }
+                                  >
+                                    <Link
+                                      className="sidebar-chat-link"
+                                      to={`/chat/${s.id}`}
+                                      title={s.title}
+                                      onClick={onClose}
+                                    >
+                                      <span>{s.title}</span>
+                                    </Link>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                ) : (
                 <div className="sidebar-chat-list stage-history-list">
                   {sessions.length ? (
                     sessions.map((session) => {
@@ -552,8 +790,34 @@ export function StageManagerPopover({
                             {isRunning ? <SessionRunningSpinner size={12} /> : null}
                             <span>{session.title}</span>
                           </Link>
+                          {session.lifecycle_state === "settled" && session.settled_reason ? (
+                            <span className="stage-settled-pill">
+                              {SETTLED_REASON_TEXT[session.settled_reason]}
+                            </span>
+                          ) : null}
                           {isRunning ? <SessionRunningBadge /> : null}
                           <div className="sidebar-chat-actions">
+                            <button
+                              type="button"
+                              aria-label={
+                                session.archived_at
+                                  ? "恢复 " + session.title
+                                  : "归档 " + session.title
+                              }
+                              title={session.archived_at ? "恢复到活跃区" : "手动归档沉降"}
+                              onClick={() =>
+                                archiveSession.mutate({
+                                  id: session.id,
+                                  archived: !session.archived_at,
+                                })
+                              }
+                            >
+                              {session.archived_at ? (
+                                <ArchiveRestore size={12} />
+                              ) : (
+                                <Archive size={12} />
+                              )}
+                            </button>
                             <button
                               type="button"
                               aria-label={"重命名 " + session.title}
@@ -590,6 +854,7 @@ export function StageManagerPopover({
                     </p>
                   )}
                 </div>
+                )}
               </div>
             ) : null}
           </div>
@@ -770,6 +1035,15 @@ export function StageManagerPopover({
           ) : null}
         </div>
       </div>
+      {activeTopicDrawer ? (
+        <EntitySessionsDrawer
+          open
+          entityType={activeTopicDrawer.entityType}
+          entityId={activeTopicDrawer.entityId}
+          entityLabel={activeTopicDrawer.entityLabel}
+          onClose={() => setActiveTopicDrawer(null)}
+        />
+      ) : null}
     </div>
   );
 

@@ -201,12 +201,21 @@ export function launchIde(
   }
   command ||= ide === "codex" ? "codex" : grokBuild ? "grok-build" : cursorLike ? "cursor" : "code";
   if (process.platform === "darwin" && command.endsWith(".app")) {
+    const openArgs = grokBuild
+      ? ["-a", command, "--args", "--glass", workspaceFile]
+      : ["-a", command, workspaceFile];
     return spawnIdeCommand(
       "/usr/bin/open",
-      ["-a", command, workspaceFile],
+      openArgs,
       grokBuild ? "Grok Build" : cursorLike ? "Cursor" : ide,
     );
   }
-  const args = ide === "codex" ? ["app", workingDirectory] : ["--new-window", workspaceFile];
+  // Grok Build 的 --new-window 会禁用 Agent Window (--glass) 的工作区交接路由，因此不能同时传。
+  const args =
+    ide === "codex"
+      ? ["app", workingDirectory]
+      : grokBuild
+        ? ["--glass", workspaceFile]
+        : ["--new-window", workspaceFile];
   return spawnIdeCommand(command, args, ide);
 }

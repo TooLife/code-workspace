@@ -588,6 +588,7 @@ class ReleaseService:
         )
         if body.token:
             await self._require_plan_token(body.token, "split", row.id, date, selected)
+        config: ReleaseNumberingModel | None = None
         if occupant is None:
             config = await self._numbering_row(create=True)
             target = await self._create_dated_release(releases, config, date)
@@ -596,7 +597,9 @@ class ReleaseService:
         await self._reassign_links(row.id, target.id, set(selected))
         now = utcnow()
         target.updated_at = now
-        row.updated_at = now
+        pruned = await self._prune_empty_release(row.id, releases=releases, config=config)
+        if not pruned:
+            row.updated_at = now
         await self.session.commit()
         await self.session.refresh(target)
         return target, await self._links(target.id)
@@ -753,7 +756,9 @@ class ReleaseService:
         )
         current_release_id = current.release_id if current is not None else None
         if check_expected and current_release_id != expected_release_id:
-            raise ConflictError("需求排期已变化，请刷新后重试")
+            raise ConflictError(
+                "需求排期已变化，请刷新后重试", code="REQUIREMENT_SCHEDULE_CHANGED"
+            )
         if current_release_id is not None:
             current_release = await self.session.get(ReleaseModel, current_release_id)
             if current_release is not None and current_release.archived_at is not None:
@@ -771,27 +776,37 @@ class ReleaseService:
     async def schedule_requirement(
         self, requirement_id: uuid.UUID, body: ScheduleRequirementRequest
     ) -> tuple[ReleaseModel, list[uuid.UUID]]:
+        # Only enforce expected_release_id when the caller explicitly sends it
+        # (distinguishing explicit null "must be unscheduled" from legacy omitted payloads).
+        check_expected = "expected_release_id" in body.model_fields_set
         date, current, releases, occupant = await self._resolve_schedule_context(
             requirement_id,
             body.release_date,
             expected_release_id=body.expected_release_id,
-            check_expected=True,
+            check_expected=check_expected,
         )
         if body.token:
             await self._require_plan_token(
                 body.token, "schedule", requirement_id, date, [requirement_id]
             )
+        config: ReleaseNumberingModel | None = None
         if occupant is None:
             config = await self._numbering_row(create=True)
             target = await self._create_dated_release(releases, config, date)
         else:
             target = occupant
+        source_release_id = current.release_id if current is not None else None
         if current is not None:
             await self.session.delete(current)
             await self.session.flush()
         self.session.add(
             ReleaseRequirementModel(release_id=target.id, requirement_id=requirement_id)
         )
+        await self.session.flush()
+        if source_release_id is not None and source_release_id != target.id:
+            await self._prune_empty_release(
+                source_release_id, releases=releases, config=config
+            )
         await self.session.commit()
         await self.session.refresh(target)
         return target, await self._links(target.id)
@@ -799,7 +814,7 @@ class ReleaseService:
     async def preview_schedule(
         self, requirement_id: uuid.UUID, release_date: str
     ) -> dict[str, object]:
-        date, _current, releases, occupant = await self._resolve_schedule_context(
+        date, current, releases, occupant = await self._resolve_schedule_context(
             requirement_id, release_date
         )
         config = await self._numbering_row(create=False)
@@ -810,21 +825,51 @@ class ReleaseService:
             if occupant is not None
             else ""
         )
+        pruned_source: ReleaseModel | None = None
+        if current is not None:
+            source = await self.session.get(ReleaseModel, current.release_id)
+            if source is not None and not _closed(source):
+                source_count = await self.session.scalar(
+                    select(func.count())
+                    .select_from(ReleaseRequirementModel)
+                    .where(ReleaseRequirementModel.release_id == source.id)
+                )
+                if int(source_count or 0) <= 1:
+                    pruned_source = source
+        simulated_releases = (
+            [item for item in releases if item.id != pruned_source.id]
+            if pruned_source is not None
+            else releases
+        )
         summary = (
             f"将排到 {_format_date_label(date, occ_label)}"
             if occupant is not None
             else f"将排到 {date}，并新建版本"
         )
+        if pruned_source is not None:
+            source_label = self._display_name_for(
+                pruned_source.name, pruned_source.release_date, enabled=bool(config.enabled)
+            )
+            summary += f"；原版本 {source_label} 将因无关联需求自动删除"
         if occupant is None:
-            name, changes = self._simulate_new_release(releases, config, date)
+            name, changes = self._simulate_new_release(simulated_releases, config, date)
         else:
-            name, changes = occ_label, []
+            name = occ_label
+            if pruned_source is not None and config.enabled:
+                start = self._effective_start_version(config, simulated_releases)
+                desired = self._desired_names(
+                    simulated_releases, enabled=bool(config.enabled), start_version=start
+                )
+                changes = self._rename_changes(simulated_releases, desired)
+            else:
+                changes = []
         token = await self._plan_token("schedule", requirement_id, date, [requirement_id])
         return {
             "summary": summary,
             "token": token,
             "merged": occupant is not None,
             "name": name,
+            "expected_release_id": current.release_id if current is not None else None,
             "changes": changes,
         }
 
@@ -983,7 +1028,7 @@ class ReleaseService:
     ) -> None:
         current = await self._plan_token(operation, release_id, date, requirement_ids)
         if token != current:
-            raise ConflictError("发布计划已变化，请重新预览")
+            raise ConflictError("发布计划已变化，请重新预览", code="PLAN_TOKEN_MISMATCH")
 
     async def _plan_token(
         self,
@@ -1063,6 +1108,34 @@ class ReleaseService:
                     sort_order=offset + index,
                 )
             )
+
+    async def _prune_empty_release(
+        self,
+        release_id: uuid.UUID | None,
+        *,
+        releases: list[ReleaseModel],
+        config: ReleaseNumberingModel | None = None,
+    ) -> bool:
+        """Delete an unpublished, unarchived release once its last requirement leaves, then renumber."""
+        if release_id is None:
+            return False
+        source = await self.session.get(ReleaseModel, release_id)
+        if source is None or _closed(source):
+            return False
+        remaining = await self.session.scalar(
+            select(func.count())
+            .select_from(ReleaseRequirementModel)
+            .where(ReleaseRequirementModel.release_id == source.id)
+        )
+        if int(remaining or 0) > 0:
+            return False
+        await self.session.delete(source)
+        await self.session.flush()
+        remaining_releases = [item for item in releases if item.id != source.id]
+        releases[:] = remaining_releases
+        numbering = config if config is not None else await self._numbering_row(create=True)
+        await self._renumber(remaining_releases, numbering)
+        return True
 
     async def _renumber(
         self, releases: list[ReleaseModel], config: ReleaseNumberingModel

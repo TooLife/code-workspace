@@ -439,6 +439,9 @@
   font-size: 12px;
   font-weight: 500;
 }
+.chat-user-bubble p .chat-mention-tag-inline {
+  margin: 0 3px;
+}
 .chat-assistant-block {
   display: flex;
   flex-direction: column;

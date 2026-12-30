@@ -133,7 +133,12 @@ export function ActionIntentIcon({
 }
 
 export async function fetchSchedulePreviewData(requirementId: string, releaseDate: string) {
-  return await apiFetch<{ summary: string; token: string; changes: ScheduleChange[] }>(
+  return await apiFetch<{
+    summary: string;
+    token: string;
+    expected_release_id?: string | null;
+    changes: ScheduleChange[];
+  }>(
     `/api/requirements/${encodeURIComponent(requirementId)}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
   );
 }

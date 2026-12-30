@@ -1012,6 +1012,7 @@ export function createChatAgentTools(
         const previewBody = (await previewRes.json()) as {
           summary?: string;
           token?: string;
+          expected_release_id?: string | null;
           changes?: Array<{
             release_id?: string | null;
             release_date?: string | null;
@@ -1024,6 +1025,10 @@ export function createChatAgentTools(
         if (!previewRes.ok) {
           throw new Error(previewBody.message || `排期预览失败（HTTP ${previewRes.status}）`);
         }
+        const hasExpectedReleaseId = Object.prototype.hasOwnProperty.call(
+          previewBody,
+          "expected_release_id",
+        );
 
         const keysPreview =
           targets.length <= 3
@@ -1061,6 +1066,9 @@ export function createChatAgentTools(
               : {}),
             release_date: releaseDate,
             token: previewBody.token || "",
+            ...(hasExpectedReleaseId
+              ? { expected_release_id: previewBody.expected_release_id ?? null }
+              : {}),
           },
           preview: {
             summary,

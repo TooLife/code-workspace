@@ -81,7 +81,9 @@ import {
   prepareImageForUpload,
 } from "../../lib/chat-image-upload.ts";
 import { AppShell } from "../../components/AppShell.tsx";
+import { ChatTopicOverviewWidget } from "../../components/ChatTopicOverviewWidget.tsx";
 import { FloatingCommandDock } from "../../components/FloatingCommandDock.tsx";
+import { MentionEntityChip } from "../../components/MentionEntityChip.tsx";
 import {
   SessionRunningSpinner,
   useRunningChatSessions,
@@ -2032,6 +2034,10 @@ export function ChatPage() {
 
         <div className="chat-workspace-split">
           <div className="chat-main-pane">
+            <ChatTopicOverviewWidget
+              activeSessionId={paramId}
+              sessionLinks={activeSession?.links}
+            />
             <div
               className="chat-scroll"
               ref={scrollRef}
@@ -2116,12 +2122,10 @@ export function ChatPage() {
                           {headerMentions.length ? (
                             <div className="chat-user-mentions">
                               {headerMentions.map((item) => (
-                                <span
-                                  className="chat-mention-tag-inline"
+                                <MentionEntityChip
                                   key={`${item.type}-${item.id}`}
-                                >
-                                  @{item.label}
-                                </span>
+                                  mention={item}
+                                />
                               ))}
                             </div>
                           ) : null}
@@ -2133,12 +2137,10 @@ export function ChatPage() {
                             <p>
                               {userSegments.map((seg, idx) =>
                                 seg.kind === "mention" ? (
-                                  <span
-                                    className="chat-mention-tag-inline"
+                                  <MentionEntityChip
                                     key={`${seg.mention.type}-${seg.mention.id}-${idx}`}
-                                  >
-                                    @{seg.mention.label}
-                                  </span>
+                                    mention={seg.mention}
+                                  />
                                 ) : (
                                   <span key={idx}>{seg.text}</span>
                                 ),
@@ -2286,12 +2288,10 @@ export function ChatPage() {
                                 {liveHeaderMentions.length ? (
                                   <div className="chat-user-mentions">
                                     {liveHeaderMentions.map((item) => (
-                                      <span
-                                        className="chat-mention-tag-inline"
+                                      <MentionEntityChip
                                         key={`${item.type}-${item.id}`}
-                                      >
-                                        @{item.label}
-                                      </span>
+                                        mention={item}
+                                      />
                                     ))}
                                   </div>
                                 ) : null}
@@ -2303,12 +2303,10 @@ export function ChatPage() {
                                   <p>
                                     {liveSegments.map((seg, idx) =>
                                       seg.kind === "mention" ? (
-                                        <span
-                                          className="chat-mention-tag-inline"
+                                        <MentionEntityChip
                                           key={`${seg.mention.type}-${seg.mention.id}-${idx}`}
-                                        >
-                                          @{seg.mention.label}
-                                        </span>
+                                          mention={seg.mention}
+                                        />
                                       ) : (
                                         <span key={idx}>{seg.text}</span>
                                       ),

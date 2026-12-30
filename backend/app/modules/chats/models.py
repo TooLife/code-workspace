@@ -3,7 +3,17 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.infra.db.base import Base, TimestampMixin
@@ -16,6 +26,9 @@ class ChatSessionModel(TimestampMixin, Base):
     owner: Mapped[str] = mapped_column(String(64), default="", server_default="", index=True)
     title: Mapped[str] = mapped_column(String(200), default="新对话")
     pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     summary_md: Mapped[str] = mapped_column(Text, default="", server_default="")
     summary_upto_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -25,6 +38,11 @@ class ChatSessionModel(TimestampMixin, Base):
         back_populates="session",
         cascade="all, delete-orphan",
         order_by="ChatMessageModel.seq, ChatMessageModel.created_at, ChatMessageModel.id",
+    )
+    links: Mapped[list[ChatSessionLinkModel]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="ChatSessionLinkModel.updated_at.desc()",
     )
 
 
@@ -112,3 +130,53 @@ class ChatAttachmentModel(TimestampMixin, Base):
     data: Mapped[bytes] = mapped_column(LargeBinary)
 
     message: Mapped[ChatMessageModel | None] = relationship(back_populates="attachments")
+
+
+class ChatSessionLinkModel(TimestampMixin, Base):
+    __tablename__ = "chat_session_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id",
+            "entity_type",
+            "entity_id",
+            name="uq_chat_session_links_session_entity",
+        ),
+        Index("ix_chat_session_links_owner_entity", "owner", "entity_type", "entity_id"),
+        Index("ix_chat_session_links_session", "session_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    owner: Mapped[str] = mapped_column(String(64), default="", server_default="", index=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("chat_sessions.id", ondelete="CASCADE")
+    )
+    entity_type: Mapped[str] = mapped_column(String(24))
+    entity_id: Mapped[str] = mapped_column(String(120))
+    entity_label: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    relation_kind: Mapped[str] = mapped_column(String(24), default="mentioned", server_default="mentioned")
+    source: Mapped[str] = mapped_column(String(24), default="auto_mention", server_default="auto_mention")
+
+    session: Mapped[ChatSessionModel] = relationship(back_populates="links")
+
+
+class ChatTopicDigestModel(TimestampMixin, Base):
+    __tablename__ = "chat_topic_digests"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner",
+            "entity_type",
+            "entity_id",
+            name="uq_chat_topic_digests_owner_entity",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    owner: Mapped[str] = mapped_column(String(64), default="", server_default="", index=True)
+    entity_type: Mapped[str] = mapped_column(String(24))
+    entity_id: Mapped[str] = mapped_column(String(120))
+    entity_label: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    digest_md: Mapped[str] = mapped_column(Text, default="", server_default="")
+    source_session_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    source_fingerprint: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    generated_by: Mapped[str] = mapped_column(String(24), default="", server_default="")
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

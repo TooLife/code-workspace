@@ -200,6 +200,14 @@ function extractErrorMessage(body: string, fallback: string): string {
   return parsed.message || fallback;
 }
 
+function isScheduleConflictError(code?: string): boolean {
+  return code === "PLAN_TOKEN_MISMATCH" || code === "REQUIREMENT_SCHEDULE_CHANGED";
+}
+
+function normalizeExpectedReleaseId(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
 async function injectLocalOrThrow<T extends Record<string, unknown>>(
   app: FastifyInstance,
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -485,9 +493,18 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
 
       const isFirstOverall = completedIds.length === 0 && executedInThisCall === 0;
       let tokenToUse = isFirstOverall ? String(payload.token || "").trim() : "";
+      let hasExpectedReleaseId =
+        isFirstOverall && Object.prototype.hasOwnProperty.call(payload, "expected_release_id");
+      let expectedReleaseIdToUse: string | null = hasExpectedReleaseId
+        ? normalizeExpectedReleaseId(payload.expected_release_id)
+        : null;
 
       if (!tokenToUse) {
-        const freshPreview = await apiJson<{ token?: string; message?: string }>(
+        const freshPreview = await apiJson<{
+          token?: string;
+          expected_release_id?: string | null;
+          message?: string;
+        }>(
           apiOrigin,
           `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
         );
@@ -498,49 +515,84 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
           throw new Error(msg);
         }
         tokenToUse = String(freshPreview.body.token || "").trim();
+        hasExpectedReleaseId = Object.prototype.hasOwnProperty.call(
+          freshPreview.body,
+          "expected_release_id",
+        );
+        expectedReleaseIdToUse = hasExpectedReleaseId
+          ? normalizeExpectedReleaseId(freshPreview.body.expected_release_id)
+          : null;
       }
 
-      let scheduledRes = await apiJson<{ id: string; name: string; message?: string }>(
-        apiOrigin,
-        `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule`,
-        {
-          method: "POST",
-          body: JSON.stringify({ release_date: releaseDate, token: tokenToUse }),
-        },
-      );
+      const scheduleBody = (token: string, includeExpected: boolean, expectedId: string | null) =>
+        JSON.stringify({
+          release_date: releaseDate,
+          token,
+          ...(includeExpected ? { expected_release_id: expectedId } : {}),
+        });
 
-      if (scheduledRes.status === 409) {
+      let scheduledRes = await apiJson<{
+        id: string;
+        name: string;
+        code?: string;
+        message?: string;
+      }>(apiOrigin, `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule`, {
+        method: "POST",
+        body: scheduleBody(tokenToUse, hasExpectedReleaseId, expectedReleaseIdToUse),
+      });
+
+      if (scheduledRes.status === 409 && isScheduleConflictError(scheduledRes.body.code)) {
         const fresh = await apiJson<{
           summary?: string;
           token?: string;
+          expected_release_id?: string | null;
           changes?: unknown[];
           message?: string;
         }>(
           apiOrigin,
           `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule-preview?release_date=${encodeURIComponent(releaseDate)}`,
         );
-        if (isFirstOverall) {
-          if (fresh.ok) {
-            return {
-              status: "pending",
-              payload: { ...payload, token: fresh.body.token || "" },
-              preview: {
-                ...preview,
-                summary: fresh.body.summary || "",
-                changes: fresh.body.changes || [],
-              },
-              error_message: "版本排期刚刚发生变化，已刷新最新版本号预览，请再次确认执行。",
-            };
-          }
-        } else if (fresh.ok && fresh.body.token) {
-          scheduledRes = await apiJson<{ id: string; name: string; message?: string }>(
-            apiOrigin,
-            `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule`,
-            {
-              method: "POST",
-              body: JSON.stringify({ release_date: releaseDate, token: fresh.body.token }),
-            },
+        if (fresh.ok) {
+          const freshToken = String(fresh.body.token || "").trim();
+          const hasFreshExpected = Object.prototype.hasOwnProperty.call(
+            fresh.body,
+            "expected_release_id",
           );
+          const freshExpected = hasFreshExpected
+            ? normalizeExpectedReleaseId(fresh.body.expected_release_id)
+            : null;
+          const snapshotChanged =
+            freshToken !== tokenToUse ||
+            (hasFreshExpected &&
+              (!hasExpectedReleaseId || freshExpected !== expectedReleaseIdToUse));
+          if (isFirstOverall) {
+            if (snapshotChanged) {
+              return {
+                status: "pending",
+                payload: {
+                  ...payload,
+                  token: freshToken,
+                  ...(hasFreshExpected ? { expected_release_id: freshExpected } : {}),
+                },
+                preview: {
+                  ...preview,
+                  summary: fresh.body.summary || "",
+                  changes: fresh.body.changes || [],
+                },
+                error_message: "版本排期刚刚发生变化，已刷新最新版本号预览，请再次确认执行。",
+              };
+            }
+          } else if (freshToken && snapshotChanged) {
+            scheduledRes = await apiJson<{
+              id: string;
+              name: string;
+              code?: string;
+              message?: string;
+            }>(apiOrigin, `/api/requirements/${encodeURIComponent(item.requirement_id)}/schedule`, {
+              method: "POST",
+              body: scheduleBody(freshToken, hasFreshExpected, freshExpected),
+            });
+          }
         }
       }
 
@@ -1048,12 +1100,13 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
       id: string;
       name: string;
       release_date?: string | null;
+      code?: string;
       message?: string;
     }>(apiOrigin, `/api/releases/${encodeURIComponent(releaseId)}`, {
       method: "PATCH",
       body: JSON.stringify(patchBody),
     });
-    if (patchRes.status === 409) {
+    if (patchRes.status === 409 && isScheduleConflictError(patchRes.body.code)) {
       const previewUrl =
         `/api/releases/${encodeURIComponent(releaseId)}/plan-preview?operation=edit` +
         (nextDate ? `&release_date=${encodeURIComponent(nextDate)}` : "");
@@ -1064,7 +1117,7 @@ const SINGLE_ACTION_HANDLERS: Record<SingleActionIntent, SingleActionHandler> = 
         name?: string;
         changes?: unknown[];
       }>(apiOrigin, previewUrl);
-      if (fresh.ok) {
+      if (fresh.ok && String(fresh.body.token || "").trim() !== token) {
         return {
           status: "pending",
           payload: { ...payload, token: fresh.body.token || "" },
@@ -2597,6 +2650,7 @@ export async function executeTaskPlan(
       const previewRes = await apiJson<{
         summary?: string;
         token?: string;
+        expected_release_id?: string | null;
         changes?: unknown[];
         message?: string;
       }>(
@@ -2609,10 +2663,24 @@ export async function executeTaskPlan(
         tasks[i] = { ...task, status: "failed", error_message: msg };
         return await savePlan(completedById.size > 0 ? "partial_failed" : "failed", msg);
       }
+      const hasPreviewExpected = Object.prototype.hasOwnProperty.call(
+        previewRes.body,
+        "expected_release_id",
+      );
       tasks[i] = {
         ...task,
         status: "waiting_confirm",
-        payload: { ...task.payload, token: previewRes.body.token || "" },
+        payload: {
+          ...task.payload,
+          token: previewRes.body.token || "",
+          ...(hasPreviewExpected
+            ? {
+                expected_release_id: normalizeExpectedReleaseId(
+                  previewRes.body.expected_release_id,
+                ),
+              }
+            : {}),
+        },
         preview: {
           ...task.preview,
           summary: previewRes.body.summary || "",

@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.context import normalize_member_slug
 from app.core.exceptions import AppError
 from app.infra.db.base import utcnow
-from app.modules.chats.models import ChatAttachmentModel, ChatSessionModel
+from app.modules.chats.models import (
+    ChatAttachmentModel,
+    ChatSessionLinkModel,
+    ChatSessionModel,
+    ChatTopicDigestModel,
+)
 from app.modules.members.models import MemberModel
 from app.modules.members.schemas import (
     ClaimUnownedResponse,
@@ -271,6 +276,16 @@ class MemberService:
         att_res = await self.session.execute(
             update(ChatAttachmentModel)
             .where(ChatAttachmentModel.owner == "")
+            .values(owner=member_slug, updated_at=now)
+        )
+        await self.session.execute(
+            update(ChatSessionLinkModel)
+            .where(ChatSessionLinkModel.owner == "")
+            .values(owner=member_slug, updated_at=now)
+        )
+        await self.session.execute(
+            update(ChatTopicDigestModel)
+            .where(ChatTopicDigestModel.owner == "")
             .values(owner=member_slug, updated_at=now)
         )
         await self.session.commit()

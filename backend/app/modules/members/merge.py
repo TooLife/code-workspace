@@ -13,6 +13,7 @@ from app.modules.chats.models import (
     ChatActionCardModel,
     ChatAttachmentModel,
     ChatMessageModel,
+    ChatSessionLinkModel,
     ChatSessionModel,
 )
 from app.modules.members.models import MemberModel
@@ -368,6 +369,7 @@ async def merge_sessions(
                 owner=chat.owner or normalized_owner,
                 title=chat.title,
                 pinned=chat.pinned,
+                archived_at=chat.archived_at,
                 last_message_at=chat.last_message_at,
                 summary_md=chat.summary_md,
                 summary_upto_seq=chat.summary_upto_seq,
@@ -451,6 +453,35 @@ async def merge_sessions(
             )
         )
         report.chat_attachments_created += 1
+
+    for link in (await src.scalars(select(ChatSessionLinkModel))).all():
+        if await dst.get(ChatSessionModel, link.session_id) is None:
+            continue
+        existing_link = (
+            await dst.execute(
+                select(ChatSessionLinkModel.id).where(
+                    ChatSessionLinkModel.session_id == link.session_id,
+                    ChatSessionLinkModel.entity_type == link.entity_type,
+                    ChatSessionLinkModel.entity_id == link.entity_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_link is not None:
+            continue
+        dst.add(
+            ChatSessionLinkModel(
+                id=link.id,
+                owner=link.owner or normalized_owner,
+                session_id=link.session_id,
+                entity_type=link.entity_type,
+                entity_id=link.entity_id,
+                entity_label=link.entity_label,
+                relation_kind=link.relation_kind,
+                source=link.source,
+                created_at=link.created_at,
+                updated_at=link.updated_at,
+            )
+        )
 
     for review in (await src.scalars(select(ReviewModel))).all():
         if await dst.get(ReviewModel, review.id) is not None:

@@ -51,6 +51,7 @@ import {
   ToastMessage,
 } from "../../components/Ui.tsx";
 import { BringToChatAction } from "../../components/BringToChatAction.tsx";
+import { EntitySessionsButton } from "../../components/EntitySessionsPanel.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { RepositoryFormDialog } from "./RegisterRepositoryDialog.tsx";
 import { RepositoryGroupDialog } from "./RepositoryGroupDialog.tsx";
@@ -841,6 +842,11 @@ function RepositorySummary({ repository }: { repository: Repository }) {
             </>
           ) : (
             <>
+              <EntitySessionsButton
+                entityType="repository"
+                entityId={repository.id}
+                entityLabel={repository.alias}
+              />
               <BringToChatAction
                 className="agent-handoff-btn"
                 handoff={buildChatHandoffState({

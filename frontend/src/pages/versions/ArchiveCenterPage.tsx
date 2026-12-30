@@ -9,6 +9,7 @@ import {
   useWorkspaces,
 } from "../../api/hooks.ts";
 import { effectiveWorkspaceKind, useLocalMounts, useTeamMode } from "../../api/local.ts";
+import { Clock } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AppShell } from "../../components/AppShell.tsx";
@@ -25,6 +26,7 @@ import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspa
 import { ArchiveReleaseDialog } from "./ArchiveReleaseDialog.tsx";
 import { releaseDisplayName } from "./release-calendar.ts";
 import { ReleaseDateField } from "./ReleaseDateField.tsx";
+import { VersionReleaseCard } from "./VersionReleaseCard.tsx";
 import { ArchiveWorkspaceButton } from "../workbench/ArchiveWorkspaceButton.tsx";
 
 type View = "versions" | "requirements" | "workspaces";
@@ -256,67 +258,54 @@ export function ArchiveCenterPage() {
               onRetry={() => void releases.refetch()}
             />
           ) : (
-            <div className="archive-version-list">
+            <div className="vr-list">
               {visibleReleases.length ? (
                 visibleReleases.map((release) => {
-                  const linkedReqs = requirementRows.filter(
-                    ({ requirement, linkedReleases }) =>
-                      !requirement.cancelled_at &&
-                      linkedReleases.some((item) => item.id === release.id) &&
-                      matchesOwnerFilter(requirement.owner, ownerFilter, currentMember),
+                  const linkedAllReqs = requirementRows
+                    .filter(
+                      ({ requirement, linkedReleases }) =>
+                        !requirement.cancelled_at &&
+                        linkedReleases.some((item) => item.id === release.id),
+                    )
+                    .map(({ requirement }) => requirement);
+                  const displayedReqs = linkedAllReqs.filter((requirement) =>
+                    matchesOwnerFilter(requirement.owner, ownerFilter, currentMember),
                   );
-                  const workspaceCount = new Set(
-                    linkedReqs.flatMap(({ linkedWorkspaces }) =>
-                      linkedWorkspaces.map((workspace) => workspace.id),
-                    ),
-                  ).size;
+                  const allWorkspaces = workspaces.data?.items ?? [];
+                  const allRepositories = repositories.data?.items ?? [];
+                  const repoAliasById = new Map(
+                    allRepositories.map((repository) => [repository.id, repository.alias]),
+                  );
                   return (
-                    <article key={release.id}>
-                      <div className="archive-version-summary">
-                        <Link to={"/versions/" + release.id}>
-                          <span className="archive-label">已归档</span>
-                          <h2>{releaseDisplayName(release, numberingEnabled)}</h2>
-                          {release.notes_md ? <p>{release.notes_md}</p> : null}
-                          <div>
-                            <span>发布 {release.release_date || "待定"}</span>
-                            <span>
-                              {linkedReqs.length} 个需求 · {workspaceCount} 个 Workspace
-                            </span>
-                          </div>
-                          {release.archived_at ? (
-                            <small>归档于 {formatShortStamp(release.archived_at)}</small>
-                          ) : null}
-                        </Link>
+                    <VersionReleaseCard
+                      key={release.id}
+                      batch={release}
+                      numberingEnabled={numberingEnabled}
+                      linkedCount={linkedAllReqs.length}
+                      displayedRequirements={displayedReqs}
+                      workspaces={allWorkspaces}
+                      repositories={allRepositories}
+                      repoAliasById={repoAliasById}
+                      showOwnerBadge={ownerFilter !== "mine"}
+                      memberMap={memberMap}
+                      currentMember={currentMember}
+                      statusMeta={
+                        release.archived_at ? (
+                          <span className="vr-countdown">
+                            <Clock size={12} />
+                            归档于 {formatShortStamp(release.archived_at)}
+                          </span>
+                        ) : null
+                      }
+                      toolAction={
                         <ArchiveReleaseDialog
                           releaseId={release.id}
                           name={releaseDisplayName(release, numberingEnabled)}
                           mode="restore"
                         />
-                      </div>
-                      <div className="archive-version-requirements">
-                        {linkedReqs.length ? (
-                          linkedReqs.map(({ requirement }) => (
-                            <Link
-                              className="archive-version-requirement"
-                              key={requirement.id}
-                              to={"/requirements/" + requirement.id}
-                            >
-                              <b>{requirement.key}</b>
-                              <strong>{requirement.title}</strong>
-                              {ownerFilter !== "mine" ? (
-                                <OwnerBadge
-                                  owner={requirement.owner}
-                                  memberMap={memberMap}
-                                  currentMember={currentMember}
-                                />
-                              ) : null}
-                            </Link>
-                          ))
-                        ) : (
-                          <p className="is-empty">没有关联需求</p>
-                        )}
-                      </div>
-                    </article>
+                      }
+                      emptyDetail={<Link to={"/versions/" + release.id}>查看版本详情 →</Link>}
+                    />
                   );
                 })
               ) : (

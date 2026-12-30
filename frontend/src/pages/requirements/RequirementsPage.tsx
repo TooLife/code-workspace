@@ -40,6 +40,7 @@ import ReactMarkdown from "react-markdown";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import remarkGfm from "remark-gfm";
 import { BringToChatAction } from "../../components/BringToChatAction.tsx";
+import { EntitySessionsButton } from "../../components/EntitySessionsPanel.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { endEntityDrag, startEntityDrag } from "../../lib/entity-dnd.ts";
 import { isTemporaryRequirementKey } from "../../lib/requirement-key.ts";
@@ -378,6 +379,12 @@ export function RequirementsPage() {
                     <ScheduleListDialog requirement={item} release={release} />
                   </div>
                   <div className="rq-col-actions">
+                    <EntitySessionsButton
+                      entityType="requirement"
+                      entityId={item.id}
+                      entityLabel={`${item.key} ${item.title}`}
+                      compact
+                    />
                     <BringToChatAction
                       className="wb-chat-quick"
                       handoff={buildChatHandoffState({
@@ -748,6 +755,11 @@ export function RequirementDetailPage() {
                       compactTrigger
                     />
                   ) : null}
+                  <EntitySessionsButton
+                    entityType="requirement"
+                    entityId={item.id}
+                    entityLabel={`${item.key} ${item.title}`}
+                  />
                   {!item.cancelled_at ? (
                     <BringToChatAction
                       className="vd-skill-pill"

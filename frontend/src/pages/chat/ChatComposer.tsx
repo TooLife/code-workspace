@@ -36,6 +36,7 @@ import {
   ensureMentionsInText,
   findAtomicBackspaceMention,
   hasPromptTextBeyondMentions as hasTextBeyondInlineMentions,
+  insertMentionAtCursor,
   reconcileMentionsWithText,
 } from "../../lib/inline-mentions.ts";
 import {
@@ -139,6 +140,7 @@ export function ChatComposer({
   const composerRootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  const lastSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const menuPopoverRef = useRef<HTMLDivElement | null>(null);
   const contextPopoverRef = useRef<HTMLDivElement | null>(null);
   const contextTriggerRef = useRef<HTMLDivElement | null>(null);
@@ -285,26 +287,31 @@ export function ChatComposer({
   }
 
   function pickMention(candidate: MentionCandidate) {
-    const cursor = textareaRef.current?.selectionStart ?? value.length;
-    const prefix = mentionStart >= 0 ? value.slice(0, mentionStart) : value;
-    const suffix = mentionStart >= 0 ? value.slice(cursor) : "";
-    const inserted = `@${candidate.label} `;
-    const nextText = prefix + inserted + suffix;
+    const cursor =
+      textareaRef.current?.selectionStart ?? lastSelectionRef.current?.start ?? value.length;
+    const rangeStart = mentionStart >= 0 ? mentionStart : cursor;
+    const nextMention: ChatMention = {
+      type: candidate.type,
+      id: candidate.id,
+      label: candidate.label,
+    };
+    const { nextText, nextCursor } = insertMentionAtCursor(value, nextMention, {
+      cursorStart: rangeStart,
+      cursorEnd: cursor,
+      existingMentions: mentions,
+    });
     onChange(nextText);
     if (!mentions.some((item) => item.type === candidate.type && item.id === candidate.id)) {
-      onMentionsChange([
-        ...mentions,
-        { type: candidate.type, id: candidate.id, label: candidate.label },
-      ]);
+      onMentionsChange([...mentions, nextMention]);
     }
     setMentionQuery(null);
     setMentionStart(-1);
+    lastSelectionRef.current = { start: nextCursor, end: nextCursor };
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
       el.focus();
-      const pos = prefix.length + inserted.length;
-      el.setSelectionRange(pos, pos);
+      el.setSelectionRange(nextCursor, nextCursor);
     });
   }
 
@@ -472,17 +479,29 @@ export function ChatComposer({
     if (hasEntityDragPayload(event.dataTransfer)) {
       const entity = extractEntityFromDrop(event);
       if (entity) {
+        const el = textareaRef.current;
+        const isActive = Boolean(el && document.activeElement === el);
+        const cursorStart = isActive
+          ? el?.selectionStart
+          : (lastSelectionRef.current?.start ?? value.length);
+        const cursorEnd = isActive
+          ? el?.selectionEnd
+          : (lastSelectionRef.current?.end ?? cursorStart);
         const exists = mentions.some((item) => item.type === entity.type && item.id === entity.id);
         const nextMentions = exists ? mentions : [...mentions, entity];
-        const nextText = ensureMentionsInText(value, [entity]);
+        const { nextText, nextCursor } = insertMentionAtCursor(value, entity, {
+          cursorStart,
+          cursorEnd,
+          existingMentions: mentions,
+        });
         if (nextText !== value) onChange(nextText);
         if (!exists) onMentionsChange(nextMentions);
+        lastSelectionRef.current = { start: nextCursor, end: nextCursor };
         requestAnimationFrame(() => {
-          const el = textareaRef.current;
-          if (!el) return;
-          el.focus();
-          const len = nextText.length;
-          el.setSelectionRange(len, len);
+          const target = textareaRef.current;
+          if (!target) return;
+          target.focus();
+          target.setSelectionRange(nextCursor, nextCursor);
         });
       }
       return;
@@ -715,19 +734,28 @@ export function ChatComposer({
                   ? "描述你想做的事，可直接粘贴截图，输入 / 调用 Skills，或 @ 引用实体"
                   : "输入你的想法…"
             }
-            onFocus={() => {
+            onFocus={(event) => {
               setFocused(true);
               onFocusComposer?.();
+              lastSelectionRef.current = {
+                start: event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                end: event.currentTarget.selectionEnd ?? event.currentTarget.value.length,
+              };
             }}
             onChange={(next, cursor) => {
+              lastSelectionRef.current = { start: cursor, end: cursor };
               onChange(next);
               const reconciled = reconcileMentionsWithText(next, mentions);
               if (reconciled !== mentions) onMentionsChange(reconciled);
               detectTriggers(next, cursor);
             }}
             onSelect={(event) => {
+              const target = event.currentTarget;
+              lastSelectionRef.current = {
+                start: target.selectionStart ?? target.value.length,
+                end: target.selectionEnd ?? target.value.length,
+              };
               if (mentionQuery !== null || skillQuery !== null) {
-                const target = event.currentTarget;
                 detectTriggers(target.value, target.selectionStart ?? target.value.length);
               }
             }}

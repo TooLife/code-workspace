@@ -9,18 +9,26 @@ from app.api.deps import chat_service
 from app.core.exceptions import LocalExecutionRequired
 from app.modules.chats.image_utils import build_content_disposition
 from app.modules.chats.schemas import (
+    BackfillChatLinksResponse,
     ChatActionCardResponse,
     ChatAttachmentResponse,
+    ChatLifecycleScope,
     ChatMessageResponse,
     ChatMessageSearchResponse,
     ChatSessionDetailResponse,
+    ChatSessionLinkResponse,
     ChatSessionSummaryResponse,
+    ChatTopicDetailResponse,
+    ChatTopicListResponse,
     CreateChatMessageRequest,
     CreateChatSessionRequest,
     PaginatedChatSessionsResponse,
+    SaveChatTopicDigestRequest,
+    TopicEntityType,
     UpdateActionCardRequest,
     UpdateChatAttachmentRequest,
     UpdateChatSessionRequest,
+    UpsertChatSessionLinkRequest,
 )
 from app.modules.chats.service import (
     ChatService,
@@ -28,6 +36,7 @@ from app.modules.chats.service import (
     present_attachment,
     present_message,
     present_session_detail,
+    present_session_link,
     present_session_summary,
 )
 
@@ -39,16 +48,71 @@ async def list_sessions(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
     q: str | None = Query(default=None, max_length=200),
+    entity_type: TopicEntityType | None = Query(default=None),
+    entity_id: str | None = Query(default=None, max_length=120),
+    unlinked: bool = Query(default=False),
+    scope: ChatLifecycleScope = Query(default="all"),
     ctx: RequestContext = Depends(require_api_context),
     service: ChatService = Depends(chat_service),
 ) -> PaginatedChatSessionsResponse:
-    rows, total = await service.list_sessions(page, page_size, query=q, owner=ctx.member)
+    items, total, active_count, settled_count = await service.list_sessions(
+        page,
+        page_size,
+        query=q,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        unlinked=unlinked,
+        scope=scope,
+        owner=ctx.member,
+    )
     return PaginatedChatSessionsResponse(
-        items=[present_session_summary(row) for row in rows],
+        items=items,
         total=total,
+        active_count=active_count,
+        settled_count=settled_count,
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/topics", response_model=ChatTopicListResponse)
+async def list_topics(
+    entity_type: TopicEntityType | None = Query(default=None),
+    scope: ChatLifecycleScope = Query(default="active"),
+    ctx: RequestContext = Depends(require_api_context),
+    service: ChatService = Depends(chat_service),
+) -> ChatTopicListResponse:
+    return await service.list_topics(entity_type=entity_type, scope=scope, owner=ctx.member)
+
+
+@router.get("/topics/{entity_type}/{entity_id}", response_model=ChatTopicDetailResponse)
+async def get_topic_detail(
+    entity_type: TopicEntityType,
+    entity_id: str,
+    ctx: RequestContext = Depends(require_api_context),
+    service: ChatService = Depends(chat_service),
+) -> ChatTopicDetailResponse:
+    return await service.get_topic_detail(entity_type, entity_id, owner=ctx.member)
+
+
+@router.put("/topics/{entity_type}/{entity_id}/digest", response_model=ChatTopicDetailResponse)
+async def save_topic_digest(
+    entity_type: TopicEntityType,
+    entity_id: str,
+    body: SaveChatTopicDigestRequest,
+    ctx: RequestContext = Depends(require_api_context),
+    service: ChatService = Depends(chat_service),
+) -> ChatTopicDetailResponse:
+    await service.save_topic_digest(entity_type, entity_id, body, owner=ctx.member)
+    return await service.get_topic_detail(entity_type, entity_id, owner=ctx.member)
+
+
+@router.post("/links/backfill", response_model=BackfillChatLinksResponse)
+async def backfill_session_links(
+    ctx: RequestContext = Depends(require_api_context),
+    service: ChatService = Depends(chat_service),
+) -> BackfillChatLinksResponse:
+    return await service.backfill_session_links(owner=ctx.member)
 
 
 @router.post("", response_model=ChatSessionSummaryResponse, status_code=201)
@@ -177,6 +241,29 @@ async def delete_session(
     service: ChatService = Depends(chat_service),
 ) -> Response:
     await service.delete_session(session_id, owner=ctx.member)
+    return Response(status_code=204)
+
+
+@router.post("/{session_id}/links", response_model=ChatSessionLinkResponse)
+async def upsert_session_link(
+    session_id: uuid.UUID,
+    body: UpsertChatSessionLinkRequest,
+    ctx: RequestContext = Depends(require_api_context),
+    service: ChatService = Depends(chat_service),
+) -> ChatSessionLinkResponse:
+    row = await service.upsert_manual_link(session_id, body, owner=ctx.member)
+    return present_session_link(row)
+
+
+@router.delete("/{session_id}/links/{entity_type}/{entity_id}", status_code=204)
+async def delete_session_link(
+    session_id: uuid.UUID,
+    entity_type: TopicEntityType,
+    entity_id: str,
+    ctx: RequestContext = Depends(require_api_context),
+    service: ChatService = Depends(chat_service),
+) -> Response:
+    await service.delete_session_link(session_id, entity_type, entity_id, owner=ctx.member)
     return Response(status_code=204)
 
 

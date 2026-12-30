@@ -152,6 +152,7 @@ class PlanPreviewResponse(BaseModel):
     token: str
     merged: bool = False
     name: str = ""
+    expected_release_id: uuid.UUID | None = None
     changes: list[PlanChangeResponse] = Field(default_factory=list)
 
 

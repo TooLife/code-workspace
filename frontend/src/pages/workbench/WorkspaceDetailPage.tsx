@@ -53,6 +53,7 @@ import {
   useWorkspaceOrchestrations,
 } from "../../api/workspace-artifacts.ts";
 import { BringToChatAction } from "../../components/BringToChatAction.tsx";
+import { EntitySessionsButton } from "../../components/EntitySessionsPanel.tsx";
 import { buildChatHandoffState } from "../../lib/agent-handoff.ts";
 import { workspaceDisplayTitle, workspaceSecondarySlug } from "../../lib/workspace-display.ts";
 import { buildMemberDisplayMap, OwnerBadge } from "../../components/OwnerFilter.tsx";
@@ -310,6 +311,11 @@ export function WorkspaceDetailPage() {
                 </div>
               </div>
               <div className="vd-header-actions workspace-detail-actions">
+                <EntitySessionsButton
+                  entityType="workspace"
+                  entityId={item.id}
+                  entityLabel={item.slug}
+                />
                 {!archivedAt ? (
                   <BringToChatAction
                     className="agent-handoff-btn"

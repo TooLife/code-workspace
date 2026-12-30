@@ -167,6 +167,13 @@ export {
   type CompactionResult,
 } from "./ai/compaction.ts";
 export {
+  buildDeterministicTopicDigest,
+  generateTopicDigest,
+  type TopicDigestResult,
+  type TopicEntityType,
+  type TopicSourceSession,
+} from "./ai/topic-digest.ts";
+export {
   CHAT_HISTORY_WINDOW,
   estimateChatMessageContentTokens,
   estimateChatRequestBodyTokens,

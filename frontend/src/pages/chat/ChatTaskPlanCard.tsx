@@ -494,7 +494,10 @@ export function ChatTaskPlanCard({
     const reqId = String(task.payload.requirement_id || "").trim();
     const seq = (previewSeqRef.current[task.id] ?? 0) + 1;
     previewSeqRef.current[task.id] = seq;
-    setTaskPayload(task.id, (prev) => ({ ...prev, release_date: nextDate, token: "" }));
+    setTaskPayload(task.id, (prev) => {
+      const { expected_release_id: _ignored, ...rest } = prev;
+      return { ...rest, release_date: nextDate, token: "" };
+    });
     setPreviewErrorById((prev) => ({ ...prev, [task.id]: "" }));
     if (!reqId || !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
       if (previewLoadingId === task.id) setPreviewLoadingId("");
@@ -504,7 +507,13 @@ export function ChatTaskPlanCard({
     try {
       const next = await fetchSchedulePreviewData(reqId, nextDate);
       if (previewSeqRef.current[task.id] !== seq) return;
-      setTaskPayload(task.id, (prev) => ({ ...prev, release_date: nextDate, token: next.token }));
+      const hasExpected = Object.prototype.hasOwnProperty.call(next, "expected_release_id");
+      setTaskPayload(task.id, (prev) => ({
+        ...prev,
+        release_date: nextDate,
+        token: next.token,
+        ...(hasExpected ? { expected_release_id: next.expected_release_id ?? null } : {}),
+      }));
       setTaskPreview(task.id, (prev) => ({
         ...prev,
         summary: next.summary,

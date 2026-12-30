@@ -278,7 +278,7 @@ test("排期动作卡片遇到 409 版本变化时自动刷新预览并回到待
       scheduleAttempts += 1;
       const parsed = JSON.parse(body) as { token: string };
       if (parsed.token === "stale-token") {
-        return json(409, { code: "PLAN_CONFLICT", message: "预览已过期" });
+        return json(409, { code: "PLAN_TOKEN_MISMATCH", message: "发布计划已变化，请重新预览" });
       }
       return json(200, { id: "rel-2", name: "V1.9.15" });
     }
@@ -315,6 +315,211 @@ test("排期动作卡片遇到 409 版本变化时自动刷新预览并回到待
     assert.equal(done.status, "succeeded");
     assert.equal(done.result.href, "/versions/rel-2");
     assert.equal(scheduleAttempts, 2);
+  } finally {
+    await app.close();
+    await backend.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("批量排期透传 expected_release_id，且非排期漂移或快照未变的 409 直接失败不死循环", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-agent-sched-loop-"));
+  const cards = new Map<string, Record<string, unknown>>([
+    [
+      "card-batch-move",
+      {
+        id: "card-batch-move",
+        session_id: "s-1",
+        message_id: "m-1",
+        intent: "schedule_requirement",
+        title: "关联 #34452、D-030 → 2027-01-08",
+        status: "pending",
+        payload: {
+          requirement_id: "req-1",
+          requirement_key: "#34452",
+          requirement_title: "需求一",
+          requirements: [
+            { requirement_id: "req-1", requirement_key: "#34452", requirement_title: "需求一" },
+            { requirement_id: "req-2", requirement_key: "D-030", requirement_title: "需求二" },
+          ],
+          release_date: "2027-01-08",
+          token: "tok-1",
+          expected_release_id: "rel-old-1",
+        },
+        preview: { summary: "将排到 2027-01-08，并新建版本", changes: [] },
+        result: {},
+        error_message: "",
+      },
+    ],
+    [
+      "card-non-drift-409",
+      {
+        id: "card-non-drift-409",
+        session_id: "s-1",
+        message_id: "m-2",
+        intent: "schedule_requirement",
+        title: "排期 #34453 → 2027-01-08",
+        status: "pending",
+        payload: {
+          requirement_id: "req-3",
+          requirement_key: "#34453",
+          release_date: "2027-01-08",
+          token: "tok-3",
+          expected_release_id: "rel-archived",
+        },
+        preview: { summary: "将排到 2027-01-08", changes: [] },
+        result: {},
+        error_message: "",
+      },
+    ],
+    [
+      "card-identical-409",
+      {
+        id: "card-identical-409",
+        session_id: "s-1",
+        message_id: "m-3",
+        intent: "schedule_requirement",
+        title: "排期 #34454 → 2027-01-08",
+        status: "pending",
+        payload: {
+          requirement_id: "req-4",
+          requirement_key: "#34454",
+          release_date: "2027-01-08",
+          token: "tok-same",
+          expected_release_id: "rel-old-4",
+        },
+        preview: { summary: "将排到 2027-01-08", changes: [] },
+        result: {},
+        error_message: "",
+      },
+    ],
+  ]);
+  const receivedBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let previewCallsForReq3 = 0;
+
+  const backend = await startHttpServer((req, body, res) => {
+    const url = req.url || "";
+    const json = (status: number, data: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === "GET" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      return json(200, cards.get(id) ?? {});
+    }
+    if (req.method === "PATCH" && url.startsWith("/api/chats/actions/")) {
+      const id = url.split("/").pop() || "";
+      const next = { ...(cards.get(id) ?? {}), ...(JSON.parse(body) as Record<string, unknown>) };
+      cards.set(id, next);
+      return json(200, next);
+    }
+    if (req.method === "GET" && url.startsWith("/api/requirements/req-2/schedule-preview")) {
+      return json(200, {
+        summary: "将排到 2027-01-08",
+        token: "tok-2",
+        expected_release_id: "rel-old-2",
+        changes: [],
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/requirements/req-3/schedule-preview")) {
+      previewCallsForReq3 += 1;
+      return json(200, {
+        summary: "将排到 2027-01-08",
+        token: "tok-3-new",
+        expected_release_id: "rel-archived",
+        changes: [],
+      });
+    }
+    if (req.method === "GET" && url.startsWith("/api/requirements/req-4/schedule-preview")) {
+      return json(200, {
+        summary: "将排到 2027-01-08",
+        token: "tok-same",
+        expected_release_id: "rel-old-4",
+        changes: [],
+      });
+    }
+    if (req.method === "POST" && /^\/api\/requirements\/req-\d+\/schedule$/.test(url)) {
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      receivedBodies.push({ url, body: parsed });
+      if (url.includes("/req-1/")) {
+        if (parsed.expected_release_id !== "rel-old-1") {
+          return json(409, {
+            code: "REQUIREMENT_SCHEDULE_CHANGED",
+            message: "需求排期已变化，请刷新后重试",
+          });
+        }
+        return json(200, { id: "rel-2027-01-08", name: "2027-01-08" });
+      }
+      if (url.includes("/req-2/")) {
+        if (parsed.expected_release_id !== "rel-old-2") {
+          return json(409, {
+            code: "REQUIREMENT_SCHEDULE_CHANGED",
+            message: "需求排期已变化，请刷新后重试",
+          });
+        }
+        return json(200, { id: "rel-2027-01-08", name: "2027-01-08" });
+      }
+      if (url.includes("/req-3/")) {
+        return json(409, {
+          code: "RELEASE_ARCHIVED",
+          message: "已归档版本不能调整需求",
+        });
+      }
+      if (url.includes("/req-4/")) {
+        return json(409, {
+          code: "REQUIREMENT_SCHEDULE_CHANGED",
+          message: "需求排期已变化，请刷新后重试",
+        });
+      }
+    }
+    return json(200, {});
+  });
+
+  const app = await buildClient({ apiOrigin: backend.origin, home });
+  try {
+    const batchRes = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-batch-move/execute",
+      payload: {},
+    });
+    assert.equal(batchRes.statusCode, 200);
+    const batchDone = JSON.parse(batchRes.body) as { status: string; result: { id: string } };
+    assert.equal(batchDone.status, "succeeded");
+    assert.equal(batchDone.result.id, "rel-2027-01-08");
+    assert.deepEqual(
+      receivedBodies.map((entry) => [entry.url, entry.body.expected_release_id]),
+      [
+        ["/api/requirements/req-1/schedule", "rel-old-1"],
+        ["/api/requirements/req-2/schedule", "rel-old-2"],
+      ],
+    );
+
+    const nonDriftRes = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-non-drift-409/execute",
+      payload: {},
+    });
+    assert.equal(nonDriftRes.statusCode, 200);
+    const nonDriftDone = JSON.parse(nonDriftRes.body) as {
+      status: string;
+      error_message: string;
+    };
+    assert.equal(nonDriftDone.status, "failed");
+    assert.equal(nonDriftDone.error_message, "已归档版本不能调整需求");
+    assert.equal(previewCallsForReq3, 0);
+
+    const identicalRes = await app.inject({
+      method: "POST",
+      url: "/local/agent/actions/card-identical-409/execute",
+      payload: {},
+    });
+    assert.equal(identicalRes.statusCode, 200);
+    const identicalDone = JSON.parse(identicalRes.body) as {
+      status: string;
+      error_message: string;
+    };
+    assert.equal(identicalDone.status, "failed");
+    assert.equal(identicalDone.error_message, "需求排期已变化，请刷新后重试");
   } finally {
     await app.close();
     await backend.close();
@@ -1701,7 +1906,7 @@ test("propose_update_release 支持合并预览预警、需求先 PUT 后 PATCH 
       patchAttempts += 1;
       const parsed = JSON.parse(body) as { token?: string };
       if (parsed.token === "stale-rel-token") {
-        return json(409, { message: "发布计划已变化，请重新预览" });
+        return json(409, { code: "PLAN_TOKEN_MISMATCH", message: "发布计划已变化，请重新预览" });
       }
       return json(200, { id: "rel-merged", name: "V1.9.26", release_date: "2026-12-24" });
     }

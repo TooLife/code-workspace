@@ -16,6 +16,7 @@ import {
   formatAttachmentVisionText,
   formatCompactedMemoryBlock,
   formatLongTermMemoryBlock,
+  generateTopicDigest,
   isLikelyTextOnlyModel,
   LazyInterruptFileCheckpointer,
   loadLongTermMemories,
@@ -43,6 +44,8 @@ import {
   type LongTermMemoryKind,
   type OrchestrationManager,
   type PublicOrchestrationBatch,
+  type TopicEntityType,
+  type TopicSourceSession,
   type ToolApprovalResolution,
   type UpdateManager,
   type WorkerAgentId,
@@ -1873,6 +1876,67 @@ export function registerAgentRoutes(
       used_fallback: result.usedFallback,
       extracted_memories_count: extracted.length,
     };
+  });
+
+  app.post("/local/agent/topics/:entityType/:entityId/digest", async (request, reply) => {
+    const params = request.params as { entityType: string; entityId: string };
+    const entityType = params.entityType as TopicEntityType;
+    if (!["workspace", "requirement", "release", "repository"].includes(entityType)) {
+      return reply.code(400).send({
+        code: "INVALID_TOPIC_TYPE",
+        message: "不支持的主题实体类型",
+      });
+    }
+    const entityId = String(params.entityId || "").trim();
+    const state = load();
+    const detailRes = await apiJson<{
+      entity_type: TopicEntityType;
+      entity_id: string;
+      entity_label: string;
+      session_count: number;
+      source_fingerprint: string;
+      source_sessions: TopicSourceSession[];
+    }>(
+      apiOrigin,
+      `/api/chats/topics/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`,
+    );
+    if (!detailRes.ok) {
+      return reply.code(detailRes.status).send(detailRes.body);
+    }
+    const detail = detailRes.body;
+    if (!detail.source_sessions?.length) {
+      return detail;
+    }
+    const compactRoute = resolveAiSettingsForRole(state, "compact");
+    const hasAi = Boolean(
+      compactRoute.settings.baseUrl &&
+        compactRoute.settings.model &&
+        compactRoute.settings.apiKey,
+    );
+    const generated = await generateTopicDigest({
+      settings: hasAi ? compactRoute.settings : null,
+      entityType,
+      entityLabel: detail.entity_label || entityId,
+      sessions: detail.source_sessions,
+    });
+    const saved = await apiJson(
+      apiOrigin,
+      `/api/chats/topics/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/digest`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          entity_label: detail.entity_label || entityId,
+          digest_md: generated.digestMd,
+          source_session_count: generated.sourceSessionCount,
+          source_fingerprint: detail.source_fingerprint,
+          generated_by: generated.usedFallback ? "fallback" : "llm",
+        }),
+      },
+    );
+    if (!saved.ok) {
+      return reply.code(saved.status).send(saved.body);
+    }
+    return saved.body;
   });
 
   app.get("/local/agent/memories", async (request) => {

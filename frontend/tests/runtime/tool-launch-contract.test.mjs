@@ -32,9 +32,11 @@ test("Grok Build, VS Code, and Antigravity runtime launch contracts stay clean",
   assert.match(commands, /export function detectIdeAvailability/);
   assert.match(
     launch,
-    /ide === "codex" \? \["app", workingDirectory\] : \["--new-window", workspaceFile\]/,
+    /ide === "codex" \? \["app", workingDirectory\] : grokBuild \? \["--glass", workspaceFile\] : \["--new-window", workspaceFile\]/,
   );
-  assert.doesNotMatch(launch, /--classic|--glass/);
+  assert.match(launch, /\["-a", command, "--args", "--glass", workspaceFile\]/);
+  assert.doesNotMatch(launch, /"--glass",\s*"--new-window"/);
+  assert.doesNotMatch(launch, /--classic/);
   assert.match(launch, /"grok-cli": "grok"/);
   assert.doesNotMatch(launch, /"--chat"/);
   assert.doesNotMatch(launch, /"cursor-agent": "cursor-agent"/);

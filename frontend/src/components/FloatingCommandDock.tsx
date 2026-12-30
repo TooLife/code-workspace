@@ -16,7 +16,6 @@ import {
   useCreateChatSession,
   type AgentSkillSummary,
   type ChatMention,
-  type ChatPageContextPayload,
 } from "../api/chat.ts";
 import {
   addQuickDockMention,
@@ -36,6 +35,7 @@ import {
   useChatWorkspaceState,
 } from "../lib/chat-draft-store.ts";
 import { dispatchClientUiEffects } from "../lib/client-effects.ts";
+import { derivePageContext } from "../lib/dock-scene.ts";
 import {
   ENTITY_QUICK_ACTIONS,
   ENTITY_TYPE_LABELS,
@@ -47,6 +47,7 @@ import {
 import {
   findAtomicBackspaceMention,
   hasPromptTextBeyondMentions,
+  insertMentionAtCursor,
   reconcileMentionsWithText,
 } from "../lib/inline-mentions.ts";
 import { summarizeSessionTitle } from "../lib/session-title.ts";
@@ -68,20 +69,6 @@ import { notify } from "./Ui.tsx";
 function truncateSessionLabel(title: string, maxChars = 14): string {
   const clean = title.trim() || "对话";
   return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}…` : clean;
-}
-
-function derivePageContext(pathname: string): ChatPageContextPayload | null {
-  const wsMatch = /^\/workspaces\/([^/?#]+)/.exec(pathname);
-  if (wsMatch) return { path: pathname, workspace_id: decodeURIComponent(wsMatch[1]) };
-  const reqMatch = /^\/requirements\/([^/?#]+)/.exec(pathname);
-  if (reqMatch) return { path: pathname, requirement_id: decodeURIComponent(reqMatch[1]) };
-  const verMatch = /^\/versions\/([^/?#]+)/.exec(pathname);
-  if (verMatch && verMatch[1] !== "unscheduled") {
-    return { path: pathname, release_id: decodeURIComponent(verMatch[1]) };
-  }
-  const repoMatch = /^\/repositories\/([^/?#]+)/.exec(pathname);
-  if (repoMatch) return { path: pathname, repository_id: decodeURIComponent(repoMatch[1]) };
-  return null;
 }
 
 function QuickGlassInput({
@@ -128,6 +115,7 @@ function QuickGlassInput({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const menuPopoverRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
+  const lastSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const lastFocusNonceRef = useRef(focusNonce);
 
   const mentionCandidates = useComposerMentionCandidates(mentionQuery !== null);
@@ -266,26 +254,29 @@ function QuickGlassInput({
   }
 
   function pickMention(candidate: MentionCandidate) {
-    const cursor = inputRef.current?.selectionStart ?? value.length;
-    const prefix = mentionStart >= 0 ? value.slice(0, mentionStart) : value;
-    const suffix = mentionStart >= 0 ? value.slice(cursor) : "";
-    const inserted = `@${candidate.label} `;
-    const nextText = prefix + inserted + suffix;
+    const cursor =
+      inputRef.current?.selectionStart ?? lastSelectionRef.current?.start ?? value.length;
+    const rangeStart = mentionStart >= 0 ? mentionStart : cursor;
     const nextMention: ChatMention = {
       type: candidate.type,
       id: candidate.id,
       label: candidate.label,
     };
+    const { nextText, nextCursor } = insertMentionAtCursor(value, nextMention, {
+      cursorStart: rangeStart,
+      cursorEnd: cursor,
+      existingMentions: quickMentions,
+    });
     setQuickDockInputAndMentions(nextText, [...quickMentions, nextMention]);
     setMentionQuery(null);
     setMentionStart(-1);
     setFocused(true);
+    lastSelectionRef.current = { start: nextCursor, end: nextCursor };
     requestAnimationFrame(() => {
       const el = inputRef.current;
       if (!el) return;
       el.focus();
-      const pos = prefix.length + inserted.length;
-      el.setSelectionRange(pos, pos);
+      el.setSelectionRange(nextCursor, nextCursor);
     });
   }
 
@@ -581,15 +572,24 @@ function QuickGlassInput({
     onDragOverStateChange(false);
     const entity = extractEntityFromDrop(event);
     if (!entity) return;
-    addQuickDockMention(entity);
+    const el = inputRef.current;
+    const isActive = Boolean(el && document.activeElement === el);
+    const cursorStart = isActive
+      ? el?.selectionStart
+      : (lastSelectionRef.current?.start ?? value.length);
+    const cursorEnd = isActive ? el?.selectionEnd : (lastSelectionRef.current?.end ?? cursorStart);
+    const nextCursor = addQuickDockMention(entity, { cursorStart, cursorEnd });
     setFocused(true);
     onFocusComposer();
+    if (nextCursor !== null) {
+      lastSelectionRef.current = { start: nextCursor, end: nextCursor };
+    }
     requestAnimationFrame(() => {
-      const el = inputRef.current;
-      if (!el) return;
-      el.focus();
-      const len = el.value.length;
-      el.setSelectionRange(len, len);
+      const target = inputRef.current;
+      if (!target) return;
+      target.focus();
+      const pos = nextCursor ?? target.value.length;
+      target.setSelectionRange(pos, pos);
     });
   }
 
@@ -699,17 +699,26 @@ function QuickGlassInput({
           }
           value={value}
           mentions={quickMentions}
-          onFocus={() => {
+          onFocus={(event) => {
             setFocused(true);
             onFocusComposer();
+            lastSelectionRef.current = {
+              start: event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+              end: event.currentTarget.selectionEnd ?? event.currentTarget.value.length,
+            };
           }}
           onChange={(next, cursor) => {
+            lastSelectionRef.current = { start: cursor, end: cursor };
             setQuickDockInput(next);
             detectTriggers(next, cursor);
           }}
           onSelect={(event) => {
+            const target = event.currentTarget;
+            lastSelectionRef.current = {
+              start: target.selectionStart ?? target.value.length,
+              end: target.selectionEnd ?? target.value.length,
+            };
             if (mentionQuery !== null || skillQuery !== null) {
-              const target = event.currentTarget;
               detectTriggers(target.value, target.selectionStart ?? target.value.length);
             }
           }}
