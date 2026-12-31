@@ -11,6 +11,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+async function configureTestCommitter(repo: string) {
+  // 克隆不会继承源仓库的本地身份，测试仓库需各自配置，避免依赖开发机的全局 Git 设置。
+  await runGit(repo, ["config", "user.name", "Tester"]);
+  await runGit(repo, ["config", "user.email", "tester@example.test"]);
+}
+
 async function setupRemoteRepo(root: string) {
   const bare = path.join(root, "remote.git");
   const seed = path.join(root, "seed");
@@ -18,8 +24,7 @@ async function setupRemoteRepo(root: string) {
   fs.mkdirSync(seed, { recursive: true });
   await runGit(bare, ["init", "--bare", "-b", "production"]);
   await runGit(seed, ["init", "-b", "production"]);
-  await runGit(seed, ["config", "user.name", "Tester"]);
-  await runGit(seed, ["config", "user.email", "tester@example.test"]);
+  await configureTestCommitter(seed);
   fs.writeFileSync(path.join(seed, "a.txt"), "base\n");
   await runGit(seed, ["add", "."]);
   await runGit(seed, ["commit", "-m", "init production"]);
@@ -61,6 +66,7 @@ test("Checkout 模式保留真实 origin 远端地址，可正常合入 test 且
   const originUrl = await runGit(dest, ["remote", "get-url", "origin"]);
   assert.equal(fs.realpathSync(originUrl), fs.realpathSync(bare));
 
+  await configureTestCommitter(dest);
   const merged = await mergeMountedBranch(dest, "feat/demo", "test");
   assert.equal(merged.status, "merged");
 

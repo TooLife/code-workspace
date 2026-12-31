@@ -1,0 +1,2 @@
+# 与 .editorconfig 和 Prettier 保持一致，避免 Windows 检出时将文本转换为 CRLF。
+* text=auto eol=lf
