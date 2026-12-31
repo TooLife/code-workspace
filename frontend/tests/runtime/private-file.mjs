@@ -10,10 +10,13 @@ export function assertPrivateFile(file) {
   // Windows 以 ACL 表达访问权限，mode 不区分组和其他用户。用 SID 避免依赖系统语言。
   const script = `
     $ErrorActionPreference = "Stop"
-    $acl = Get-Acl -LiteralPath $env:CWM_TEST_FILE
-    $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
-      Where-Object { $_.AccessControlType -eq "Allow" -and ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::ReadData) } |
-      ForEach-Object { $_.IdentityReference.Value }
+    $acl = [System.IO.File]::GetAccessControl($env:CWM_TEST_FILE)
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    foreach ($rule in $rules) {
+      if ($rule.AccessControlType -eq "Allow" -and ($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::ReadData)) {
+        $rule.IdentityReference.Value
+      }
+    }
   `;
   const readers = execFileSync(
     "powershell.exe",
