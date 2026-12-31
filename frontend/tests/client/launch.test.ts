@@ -11,17 +11,23 @@ import {
   resolveToolCommandForIde,
 } from "../../client/runtime/index.ts";
 
+function writeToolStub(root: string, name: string, log: string) {
+  const script = path.join(root, name + ".mjs");
+  const source = `import fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(log)}, process.argv.slice(2).join("\\n"));`;
+  fs.writeFileSync(script, source);
+  return script;
+}
+
 test("打开工具使用客户端保存的命令，整 Workspace 优先传 .code-workspace，单仓传子目录，不进入后端", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cwm-launch-"));
   const home = path.join(root, "home");
   const target = path.join(root, "workspace");
   const workspaceFile = path.join(target, "demo.code-workspace");
-  const script = path.join(root, "tool.sh");
   const log = path.join(root, "log");
   fs.mkdirSync(target);
   fs.writeFileSync(workspaceFile, JSON.stringify({ folders: [] }));
-  fs.writeFileSync(script, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + JSON.stringify(log) + "\n");
-  fs.chmodSync(script, 0o755);
+  const script = writeToolStub(root, "tool", log);
   const state = emptyState();
   state.tools.cursor = script;
   state.tools.vscode = script;
@@ -79,10 +85,6 @@ test("Cursor Agent 以 --new-window 打开 .code-workspace，Grok Build 以 --gl
   const target = path.join(root, "workspace");
   const workspaceFile = path.join(target, "demo.code-workspace");
   const repo = path.join(target, "repo-1");
-  const cursorStub = path.join(root, "cursor-stub.sh");
-  const grokStub = path.join(root, "grok-build-stub.sh");
-  const ideaStub = path.join(root, "idea-stub.sh");
-  const failingCli = path.join(root, "cursor-agent-cli.sh");
   const missingGrokCli = path.join(root, "missing-grok-cli");
   const missingCodex = path.join(root, "missing-codex");
   const cursorLog = path.join(root, "cursor.log");
@@ -91,23 +93,14 @@ test("Cursor Agent 以 --new-window 打开 .code-workspace，Grok Build 以 --gl
   fs.mkdirSync(repo, { recursive: true });
   fs.writeFileSync(workspaceFile, JSON.stringify({ folders: [{ path: "repo-1" }] }));
   fs.mkdirSync(home, { recursive: true });
+  const cursorStub = writeToolStub(root, "cursor-stub", cursorLog);
+  const grokStub = writeToolStub(root, "grok-build-stub", grokLog);
+  const ideaStub = writeToolStub(root, "idea-stub", ideaLog);
+  const failingCli = path.join(root, "cursor-agent-cli.mjs");
   fs.writeFileSync(
-    cursorStub,
-    "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + JSON.stringify(cursorLog) + "\n",
+    failingCli,
+    'console.error("Error: Authentication required."); process.exit(1);',
   );
-  fs.writeFileSync(
-    grokStub,
-    "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + JSON.stringify(grokLog) + "\n",
-  );
-  fs.writeFileSync(
-    ideaStub,
-    "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + JSON.stringify(ideaLog) + "\n",
-  );
-  fs.writeFileSync(failingCli, "#!/bin/sh\necho 'Error: Authentication required.' >&2\nexit 1\n");
-  fs.chmodSync(cursorStub, 0o755);
-  fs.chmodSync(grokStub, 0o755);
-  fs.chmodSync(ideaStub, 0o755);
-  fs.chmodSync(failingCli, 0o755);
   // 模拟旧版设置页已写入的脏 state.json：cursor-agent 误指向 cursor-agent CLI，且含已卸载失效路径
   fs.writeFileSync(
     path.join(home, "state.json"),

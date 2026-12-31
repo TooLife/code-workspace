@@ -208,11 +208,6 @@ rl.on("line", async (line) => {
 });
 `;
   fs.writeFileSync(mjsPath, src, { mode: 0o755 });
-  if (process.platform === "win32") {
-    const cmdPath = path.join(dir, "mock-acp-agent.cmd");
-    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${mjsPath}" %*\r\n`, "utf8");
-    return cmdPath;
-  }
   return mjsPath;
 }
 

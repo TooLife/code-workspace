@@ -171,6 +171,8 @@ export function openTrace(file: string, secretPaths: string[]) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   // 同一次审查内逐步追加；新一次审查整份覆盖，避免轨迹里留下上一轮步骤。
   fs.writeFileSync(file, "", { mode: 0o600 });
+  // JSONL 中反斜杠和引号已经转义，路径也须使用相同的 JSON 字符串表示（含对象键）。
+  const encodedPaths = secretPaths.map((item) => JSON.stringify(item).slice(1, -1));
   const tools: string[] = [];
   let seq = 0;
   const write = (step: TraceDraft) => {
@@ -189,7 +191,7 @@ export function openTrace(file: string, secretPaths: string[]) {
     // 对序列化后的整行 JSON 做统一路径脱敏，确保 args/result/system/error 中的任何路径字段都不会漏网
     const line = redactLocalPaths(
       JSON.stringify({ seq, at: new Date().toISOString(), ...body }),
-      secretPaths,
+      encodedPaths,
     );
     fs.appendFileSync(file, line + "\n");
     // 每次追加后重申 0o600 权限，防止跨进程或不同 umask 下文件权限放宽（对应 [P-12]）

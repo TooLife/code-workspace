@@ -41,12 +41,12 @@ export function removeLocalWorkspace(options: {
     otherMounts,
     discardChanges,
   } = options;
-  const parent = fs.realpathSync(parentDirectory);
+  const parent = fs.realpathSync.native(parentDirectory);
   const requestedFile = path.resolve(workspaceFile);
   // The .code-workspace document is optional; the directory itself is the workspace.
   const hasFile = fs.existsSync(requestedFile);
   // Resolve the workspace directory: a workbench root may itself be reached through a symlink.
-  const root = fs.realpathSync(path.dirname(requestedFile));
+  const root = fs.realpathSync.native(path.dirname(requestedFile));
   const file = path.join(root, path.basename(requestedFile));
   // Only dedicated, directly managed workspace directories may be removed.
   if (
@@ -58,10 +58,14 @@ export function removeLocalWorkspace(options: {
   const repositories = new Set<string>();
   for (const mount of mounts) {
     const declared = path.resolve(mount.folder_path);
-    if (!inside(root, declared) || !fs.existsSync(declared)) continue;
-    const real = fs.realpathSync(declared);
-    if (!samePath(real, declared)) throw new Error("Workspace 内有符号链接挂载，请先移除链接");
-    const top = fs.realpathSync(git(real, "rev-parse", "--show-toplevel"));
+    if (!fs.existsSync(declared)) continue;
+    // 原路径用于识别符号链接，原生路径用于与 Git 返回的 Windows 长文件名比较。
+    const real = fs.realpathSync.native(declared);
+    if (!inside(root, real) && !inside(path.dirname(requestedFile), declared)) continue;
+    if (!samePath(fs.realpathSync(declared), declared))
+      throw new Error("Workspace 内有符号链接挂载，请先移除链接");
+    if (!inside(root, real)) throw new Error("挂载目录并非独立仓库，拒绝清理");
+    const top = fs.realpathSync.native(git(real, "rev-parse", "--show-toplevel"));
     if (!inside(root, top)) throw new Error("挂载目录并非独立仓库，拒绝清理");
     repositories.add(top);
   }
@@ -72,7 +76,7 @@ export function removeLocalWorkspace(options: {
     path.basename(p) === ".DS_Store" && fs.lstatSync(p).isFile();
   const blocking = otherMounts.filter((m) => {
     try {
-      const p = fs.realpathSync(m.folder_path);
+      const p = fs.realpathSync.native(m.folder_path);
       return p === root || inside(root, p);
     } catch {
       return false;
@@ -107,7 +111,7 @@ export function removeLocalWorkspace(options: {
     }
     if (changedFiles)
       warnings.push(`${repo} 存在未提交、未跟踪或忽略文件，继续删除将丢弃这些本地内容。`);
-    const common = fs.realpathSync(
+    const common = fs.realpathSync.native(
       git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"),
     );
     if (repos.some((r) => r !== repo && inside(r, repo))) throw new Error("不支持嵌套仓库清理");

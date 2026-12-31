@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { assertPrivateFile } from "./private-file.mjs";
 import {
   MAX_TOOL_FAILURES,
   MAX_TOOL_ROUNDS,
@@ -138,15 +139,16 @@ test("trace files redact local directories", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-trace-"));
   const secret = path.join(dir, "state");
   const file = path.join(dir, "ai-trace.jsonl");
-  const trace = openTrace(file, [secret]);
+  const windowsSecret = String.raw`C:\Users\tester\work space`;
+  const trace = openTrace(file, [secret, windowsSecret]);
   trace.write({
     type: "error",
-    message: "失败于 " + secret + "/reviews",
+    message: "失败于 " + secret + "/reviews 和 " + windowsSecret,
   });
   const text = fs.readFileSync(file, "utf8");
-  assert.equal(text.includes(secret), false);
+  assert.equal(JSON.parse(text).message, "失败于 [本机目录]/reviews 和 [本机目录]");
   assert.match(text, /\[本机目录\]/);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assertPrivateFile(file);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

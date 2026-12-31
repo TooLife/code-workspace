@@ -20,8 +20,10 @@ test("客户端把远端仓库克隆到本机，后端不执行克隆", async ()
   await exec("git", ["init", "-b", "main", source]);
   await exec("git", ["-C", source, "config", "user.email", "t@example.com"]);
   await exec("git", ["-C", source, "config", "user.name", "t"]);
+  // 明确样例仓库的换行约定，克隆结果不依赖系统 core.autocrlf 配置。
+  fs.writeFileSync(path.join(source, ".gitattributes"), "README text eol=lf\n");
   fs.writeFileSync(path.join(source, "README"), "hi\n");
-  await exec("git", ["-C", source, "add", "README"]);
+  await exec("git", ["-C", source, "add", ".gitattributes", "README"]);
   await exec("git", ["-C", source, "commit", "-m", "init"]);
   const requests: string[] = [];
   const api = http.createServer((request, response) => {

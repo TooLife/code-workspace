@@ -32,7 +32,7 @@ test("Git arguments bypass the shell, progress lines survive stream chunk bounda
   const logs = [];
   processFixture(t, (child, command, actualArgs, options) => {
     assert.equal(command, "git");
-    assert.deepEqual(actualArgs, ["-C", "/project", ...args]);
+    assert.deepEqual(actualArgs, [...longPathArgs(), "-C", "/project", ...args]);
     assert.equal(options.shell, false);
     assert.equal(options.env.GIT_TERMINAL_PROMPT, "0");
     child.stderr.write("pro");

@@ -83,6 +83,16 @@ test("a mount that only names a different workspace still blocks with the generi
   );
 });
 
+test("清理前识别 Workspace 内的目录链接，拒绝删除链接指向的外部仓库", (t) => {
+  const f = fixture(t);
+  const link = path.join(f.root, "linked");
+  const source = path.join(f.parent, "source");
+  fs.symlinkSync(source, link, process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => remove({ ...f, repo: link }, []), /符号链接挂载/);
+  assert.ok(fs.existsSync(path.join(source, "tracked")));
+  assert.ok(fs.existsSync(f.repo));
+});
+
 test("no sibling mount lets the workspace be removed", (t) => {
   const f = fixture(t);
   assert.deepEqual(remove(f, []), { deleted: true });

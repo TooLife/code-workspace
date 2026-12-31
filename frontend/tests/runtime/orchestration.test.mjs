@@ -18,11 +18,6 @@ import {
 function writeFakeCliShim(dir, baseName, jsSource) {
   const mjsPath = path.join(dir, `${baseName}.mjs`);
   fs.writeFileSync(mjsPath, `#!/usr/bin/env node\n${jsSource}\n`, { mode: 0o755 });
-  if (process.platform === "win32") {
-    const cmdPath = path.join(dir, `${baseName}.cmd`);
-    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${mjsPath}" %*\r\n`, "utf8");
-    return cmdPath;
-  }
   return mjsPath;
 }
 

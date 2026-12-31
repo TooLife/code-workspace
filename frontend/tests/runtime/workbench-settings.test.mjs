@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { assertPrivateFile } from "./private-file.mjs";
 
 import {
   loadWorkbenchSettings,
@@ -33,7 +34,7 @@ test("global settings persist paths and tool overrides outside the workspace roo
   saveWorkbenchSettings(settingsFile, value);
 
   assert.deepEqual(loadWorkbenchSettings(settingsFile, "/fallback"), value);
-  assert.equal(fs.statSync(settingsFile).mode & 0o777, 0o600);
+  assertPrivateFile(settingsFile);
 });
 
 test("external workspace scan accepts arbitrary names and resolves relative folders from the workspace file", () => {

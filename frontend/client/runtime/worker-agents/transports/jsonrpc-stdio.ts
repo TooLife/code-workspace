@@ -7,6 +7,13 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
+import {
+  resolveToolInvocation,
+  terminateProcessTree,
+  trackProcessClose,
+} from "../../tools/process.ts";
+export { terminateProcessTree };
+
 export type JsonRpcId = number | string;
 
 type PendingRequest = {
@@ -30,35 +37,9 @@ export type JsonRpcStdioOptions = {
 
 const MAX_STDERR_CHARS = 16_000;
 
-export function terminateProcessTree(child: ChildProcessWithoutNullStreams): void {
-  if (!child.pid || child.killed) return;
-  try {
-    if (process.platform === "win32") {
-      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.unref();
-      return;
-    }
-    child.kill("SIGTERM");
-    const forceTimer = setTimeout(() => {
-      try {
-        if (child.exitCode === null && !child.killed) {
-          child.kill("SIGKILL");
-        }
-      } catch {
-        // already exited
-      }
-    }, 2500);
-    forceTimer.unref();
-  } catch {
-    // ignore process termination races
-  }
-}
-
 export class JsonRpcStdioTransport {
   private readonly child: ChildProcessWithoutNullStreams;
+  private readonly waitForClose: () => Promise<void>;
   private nextId = 1;
   private pending = new Map<JsonRpcId, PendingRequest>();
   private serverHandlers = new Map<string, JsonRpcRequestHandler>();
@@ -68,8 +49,9 @@ export class JsonRpcStdioTransport {
   private closed = false;
 
   constructor(private readonly options: JsonRpcStdioOptions) {
+    const launch = resolveToolInvocation(options.command, options.args);
     const needsShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(options.command.trim());
-    this.child = spawn(options.command, options.args, {
+    this.child = spawn(launch.command, launch.args, {
       cwd: options.cwd,
       env: options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -77,6 +59,7 @@ export class JsonRpcStdioTransport {
       ...(needsShell ? { shell: true } : {}),
     });
 
+    this.waitForClose = trackProcessClose(this.child);
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => {
       this.stdoutBuffer += chunk;
@@ -97,7 +80,7 @@ export class JsonRpcStdioTransport {
       this.failAllPending(new Error(`启动 Agent 进程失败：${err.message}`));
     });
 
-    this.child.on("exit", (code, signal) => {
+    this.child.on("close", (code, signal) => {
       if (this.stdoutBuffer.trim()) {
         this.handleLine(this.stdoutBuffer);
         this.stdoutBuffer = "";
@@ -168,7 +151,7 @@ export class JsonRpcStdioTransport {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed) return this.waitForClose();
     this.closed = true;
     this.failAllPending(new Error("Agent 会话已主动关闭"));
     try {
@@ -179,6 +162,7 @@ export class JsonRpcStdioTransport {
     if (this.child.exitCode === null) {
       terminateProcessTree(this.child);
     }
+    await this.waitForClose();
   }
 
   private writeFrame(payload: Record<string, unknown>): void {

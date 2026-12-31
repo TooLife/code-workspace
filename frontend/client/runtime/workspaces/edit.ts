@@ -262,10 +262,10 @@ export async function editLocalWorkspace(options: {
       const mount = item.mount!;
       if (await git(mount.folder_path, ["status", "--porcelain"]))
         throw new Error(item.repo.alias + " 有未提交改动，已停止转换挂载方式");
-      const oldRoot = fs.realpathSync(
+      const oldRoot = fs.realpathSync.native(
         await git(mount.folder_path, ["rev-parse", "--show-toplevel"]),
       );
-      const subpath = path.relative(oldRoot, fs.realpathSync(mount.folder_path));
+      const subpath = path.relative(oldRoot, fs.realpathSync.native(mount.folder_path));
       if (subpath.split(path.sep).includes("..") || path.isAbsolute(subpath))
         throw new Error("挂载子目录不适合自动转换");
       const conversionDirectory = path.join(directory, ".workbench-mounts", randomUUID());

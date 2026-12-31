@@ -36,6 +36,7 @@ import {
   type Tier1CliTool,
 } from "./cli-adapters.ts";
 import { resolveCursorAgent } from "./cursor-agent.ts";
+import { resolveToolInvocation, terminateProcessTree } from "./process.ts";
 import { resolveGrokCli } from "./grok-cli.ts";
 import { windowsCodexExecutable, windowsCommandAvailable } from "./windows.ts";
 
@@ -281,47 +282,6 @@ function diagnoseCliFailure(
   return `CLI 进程异常退出（exit=${code ?? "null"}${sig ? `, signal=${sig}` : ""}）`;
 }
 
-function killProcessTree(child: ChildProcess): void {
-  if (!child.pid) return;
-  if (process.platform === "win32") {
-    try {
-      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.once("error", () => {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // ignore
-        }
-      });
-    } catch {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
-    }
-    return;
-  }
-  try {
-    child.kill("SIGTERM");
-  } catch {
-    // ignore
-  }
-  const forceTimer = setTimeout(() => {
-    try {
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGKILL");
-      }
-    } catch {
-      // ignore
-    }
-  }, 3000);
-  forceTimer.unref();
-}
-
 type ActiveRunEntry = {
   record: ManagedCliRunRecord;
   child: ChildProcess;
@@ -447,23 +407,18 @@ export class ManagedCliRunner {
     delete childEnv.ELECTRON_RUN_AS_NODE;
     delete childEnv.VSCODE_IPC_HOOK_CLI;
 
-    const child = isWindowsCmd
-      ? spawn(
-          process.env.ComSpec || "cmd.exe",
-          ["/d", "/s", "/c", invocation.command, ...invocation.args],
-          {
-            cwd,
-            env: childEnv,
-            stdio: ["ignore", "pipe", "pipe"],
-            windowsHide: true,
-          },
-        )
-      : spawn(invocation.command, invocation.args, {
-          cwd,
-          env: childEnv,
-          stdio: ["ignore", "pipe", "pipe"],
-          windowsHide: true,
-        });
+    const launch = isWindowsCmd
+      ? {
+          command: process.env.ComSpec || "cmd.exe",
+          args: ["/d", "/s", "/c", invocation.command, ...invocation.args],
+        }
+      : resolveToolInvocation(invocation.command, invocation.args);
+    const child = spawn(launch.command, launch.args, {
+      cwd,
+      env: childEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
 
     const timeoutMs = Math.max(5_000, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const listeners = new Set<(msg: ManagedCliStreamMessage) => void>();
@@ -476,7 +431,7 @@ export class ManagedCliRunner {
       listeners,
       timer: setTimeout(() => {
         entry.record.error = `托管运行超时（>${Math.round(timeoutMs / 1000)}s），已自动中止`;
-        killProcessTree(child);
+        terminateProcessTree(child);
       }, timeoutMs),
     };
     entry.timer.unref();
@@ -754,7 +709,7 @@ export class ManagedCliRunner {
     entry.cancelled = true;
     entry.record.status = "cancelled";
     entry.record.error = "已由用户手动中止";
-    killProcessTree(entry.child);
+    terminateProcessTree(entry.child);
     return cloneRun(entry.record);
   }
 }

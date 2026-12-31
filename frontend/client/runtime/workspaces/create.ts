@@ -43,7 +43,7 @@ function stat(file: string) {
 }
 async function commonDirectory(source: string): Promise<string> {
   const common = await runGit(source, ["rev-parse", "--git-common-dir"]);
-  return fs.realpathSync(path.resolve(source, common));
+  return fs.realpathSync.native(path.resolve(source, common));
 }
 async function hasRef(source: string, ref: string): Promise<boolean> {
   return (await tryGit(source, ["show-ref", "--verify", "--quiet", ref])) !== undefined;
@@ -164,7 +164,7 @@ export async function createWorkspace(
     )
       throw new Error("SUBPATH 必须是仓库内相对路径");
     if (!repo.sourcePath) throw new Error("SOURCE 不能为空");
-    const source = fs.realpathSync(path.resolve(repo.sourcePath));
+    const source = fs.realpathSync.native(path.resolve(repo.sourcePath));
     if ((await runGit(source, ["rev-parse", "--is-inside-work-tree"])) !== "true")
       throw new Error(`SOURCE 不是 Git 工作目录：${source}`);
     if (repo.branch) {
@@ -191,7 +191,9 @@ export async function createWorkspace(
     if (stat(dest)?.isSymbolicLink()) throw new Error(`目标不能是符号链接：${dest}`);
     if (
       fs.existsSync(dest) &&
-      [fs.realpathSync(main), fs.realpathSync(source)].includes(fs.realpathSync(dest))
+      [fs.realpathSync.native(main), fs.realpathSync.native(source)].includes(
+        fs.realpathSync.native(dest),
+      )
     )
       throw new Error("目标目录不能复用源仓库自身");
     prepared.push({ repo, source, common, main, branch });
@@ -215,7 +217,7 @@ export async function createWorkspace(
     if (stat(dest)) {
       if (stat(dest)?.isSymbolicLink()) throw new Error(`目标不能是符号链接：${dest}`);
       const root = await runGit(dest, ["rev-parse", "--show-toplevel"]);
-      if (fs.realpathSync(root) !== fs.realpathSync(dest))
+      if (fs.realpathSync.native(root) !== fs.realpathSync.native(dest))
         throw new Error(`目标目录不是仓库根目录：${dest}`);
       const linked = (await commonDirectory(dest)) === common;
       if (repo.mode === "checkout" && linked)
@@ -248,7 +250,10 @@ export async function createWorkspace(
       await runGit(main, args, { onLog });
     }
     const folder = path.resolve(dest, repo.subpath || "");
-    if (!fs.existsSync(folder) || !inside(fs.realpathSync(dest), fs.realpathSync(folder)))
+    if (
+      !fs.existsSync(folder) ||
+      !inside(fs.realpathSync.native(dest), fs.realpathSync.native(folder))
+    )
       throw new Error(`SUBPATH 不存在或超出仓库：${folder}`);
     // Editing reads a temporary document outside directory, then rebases these mount paths.
     folders.push({

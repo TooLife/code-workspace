@@ -13,7 +13,11 @@ import type {
   WorkerTurnResult,
   WorkerUsageTelemetry,
 } from "../types.ts";
-import { terminateProcessTree } from "./jsonrpc-stdio.ts";
+import {
+  resolveToolInvocation,
+  terminateProcessTree,
+  trackProcessClose,
+} from "../../tools/process.ts";
 
 export type StreamJsonCommandBuilder = (input: {
   executable: string;
@@ -57,6 +61,7 @@ export class StreamJsonSession implements WorkerSession {
   private _externalSessionId = "";
   private model = "";
   private permissionMode: WorkerPermissionMode;
+  private waitForClose?: () => Promise<void>;
   private activeChild: ChildProcessWithoutNullStreams | null = null;
   private cancelled = false;
 
@@ -100,10 +105,11 @@ export class StreamJsonSession implements WorkerSession {
       additionalDirectories: this.options.additionalDirectories,
     });
 
+    const launch = resolveToolInvocation(inv.command, inv.args);
     const needsShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(inv.command.trim());
 
     return await new Promise<WorkerTurnResult>((resolve) => {
-      const child = spawn(inv.command, inv.args, {
+      const child = spawn(launch.command, launch.args, {
         cwd: this.options.cwd,
         env: {
           ...process.env,
@@ -114,6 +120,7 @@ export class StreamJsonSession implements WorkerSession {
         ...(needsShell ? { shell: true } : {}),
       });
       this.activeChild = child;
+      this.waitForClose = trackProcessClose(child);
       try {
         child.stdin.end();
       } catch {
@@ -294,7 +301,7 @@ export class StreamJsonSession implements WorkerSession {
         finalize("failed", `启动 CLI 失败（${inv.command}）：${err.message}`);
       });
 
-      child.on("exit", (code) => {
+      child.on("close", (code) => {
         if (this.cancelled) {
           finalize("cancelled");
           return;
@@ -318,5 +325,6 @@ export class StreamJsonSession implements WorkerSession {
 
   async close(): Promise<void> {
     await this.cancelTurn();
+    await this.waitForClose?.();
   }
 }
