@@ -199,8 +199,7 @@ export function DockSessionPillsBar() {
     }
 
     const combinedSessions = [...preemptSlots, ...primaryActive];
-    const quickActions =
-      primaryActive.length === 0 ? getSceneQuickActions(scene) : [];
+    const quickActions = primaryActive.length === 0 ? getSceneQuickActions(scene) : [];
 
     const allSlots: PillSlot[] = [];
     if (combinedSessions.length === 0 && quickActions.length > 0) {
@@ -267,8 +266,8 @@ export function DockSessionPillsBar() {
 
     const hasPendingDraft = Boolean(
       chatWorkspace.quickDockMentions.length > 0 ||
-        chatWorkspace.quickDockInput.trim() ||
-        chatWorkspace.quickDockSkillId,
+      chatWorkspace.quickDockInput.trim() ||
+      chatWorkspace.quickDockSkillId,
     );
     if (hasPendingDraft) {
       const handoff = buildChatHandoffState({
@@ -380,9 +379,7 @@ export function DockSessionPillsBar() {
               aria-haspopup="menu"
               onClick={() => setMoreOpen((v) => !v)}
             >
-              <span>
-                {totalOverflowCount > 0 ? `更多 +${totalOverflowCount}` : "更多"}
-              </span>
+              <span>{totalOverflowCount > 0 ? `更多 +${totalOverflowCount}` : "更多"}</span>
               <ChevronDown size={12} />
             </button>
 
@@ -416,7 +413,9 @@ export function DockSessionPillsBar() {
 
                 {overflowSettled.length > 0 ? (
                   <>
-                    {overflowActive.length > 0 ? <div className="glass-session-more-divider" /> : null}
+                    {overflowActive.length > 0 ? (
+                      <div className="glass-session-more-divider" />
+                    ) : null}
                     <div className="glass-session-more-section-label">已沉降历史</div>
                     {overflowSettled.map((item) => (
                       <button

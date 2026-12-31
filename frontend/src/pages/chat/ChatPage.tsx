@@ -2122,10 +2122,7 @@ export function ChatPage() {
                           {headerMentions.length ? (
                             <div className="chat-user-mentions">
                               {headerMentions.map((item) => (
-                                <MentionEntityChip
-                                  key={`${item.type}-${item.id}`}
-                                  mention={item}
-                                />
+                                <MentionEntityChip key={`${item.type}-${item.id}`} mention={item} />
                               ))}
                             </div>
                           ) : null}

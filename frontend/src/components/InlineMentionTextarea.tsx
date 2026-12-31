@@ -241,8 +241,7 @@ export function InlineMentionTextarea({
                 key={idx}
                 data-mention-seg={idx}
                 className={
-                  "composer-inline-mention" +
-                  (hovered?.segIdx === idx ? " is-hovered" : "")
+                  "composer-inline-mention" + (hovered?.segIdx === idx ? " is-hovered" : "")
                 }
               >
                 <span>@</span>

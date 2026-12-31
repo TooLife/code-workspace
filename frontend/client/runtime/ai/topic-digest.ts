@@ -127,7 +127,12 @@ export function buildDeterministicTopicDigest(options: {
 
   if (relatedEntities.size > 0) {
     lines.push("", "### 涉及的其他对象");
-    lines.push([...relatedEntities].slice(0, 12).map((item) => `- ${item}`).join("\n"));
+    lines.push(
+      [...relatedEntities]
+        .slice(0, 12)
+        .map((item) => `- ${item}`)
+        .join("\n"),
+    );
   }
 
   return clip(lines.join("\n"), MAX_DIGEST_CHARS);

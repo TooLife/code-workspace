@@ -4,7 +4,7 @@
   z-index: 1200;
   display: flex;
   justify-content: flex-end;
-  background: rgba(15, 23, 42, 0.34);
+  background: var(--color-overlay);
   backdrop-filter: blur(4px);
 }
 
@@ -13,10 +13,10 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--surface, var(--bg-elevated, #ffffff));
-  color: var(--ink, var(--text-primary, #111827));
-  border-left: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.12)));
-  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.16);
+  background: var(--surface);
+  color: var(--ink);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 36px var(--color-shadow-md);
 }
 
 .topic-drawer-header {
@@ -25,7 +25,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px 18px;
-  border-bottom: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.1)));
+  border-bottom: 1px solid var(--line);
 }
 
 .topic-drawer-title-group {
@@ -50,8 +50,8 @@
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
-  background: var(--accent-soft, rgba(59, 130, 246, 0.12));
-  color: var(--accent, #2563eb);
+  background: var(--color-accent-bg);
+  color: var(--color-accent);
 }
 
 .topic-icon-btn {
@@ -70,7 +70,7 @@
 
 .topic-icon-btn:hover {
   opacity: 1;
-  background: var(--surface-hover, rgba(15, 23, 42, 0.06));
+  background: var(--color-chip);
 }
 
 .topic-drawer-body {
@@ -83,10 +83,10 @@
 }
 
 .topic-digest-card {
-  border: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.1)));
+  border: 1px solid var(--line);
   border-radius: 12px;
   padding: 12px 14px;
-  background: var(--surface-muted, rgba(15, 23, 42, 0.03));
+  background: var(--color-surface-muted);
 }
 
 .topic-digest-head {
@@ -115,23 +115,23 @@
 }
 
 .topic-status-pill.is-fresh {
-  background: rgba(16, 185, 129, 0.14);
-  color: var(--success, #059669);
+  background: var(--color-success-bg);
+  color: var(--color-success);
 }
 
 .topic-status-pill.is-stale {
-  background: rgba(245, 158, 11, 0.16);
-  color: var(--warning, #d97706);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
 }
 
 .topic-status-pill.is-missing {
-  background: rgba(100, 116, 139, 0.14);
-  color: var(--muted, #64748b);
+  background: var(--color-archive-bg);
+  color: var(--muted);
 }
 
 .topic-fallback-pill {
-  background: rgba(100, 116, 139, 0.14);
-  color: var(--muted, #64748b);
+  background: var(--color-archive-bg);
+  color: var(--muted);
 }
 
 .topic-refresh-btn {
@@ -141,8 +141,8 @@
   font-size: 12px;
   padding: 4px 8px;
   border-radius: 7px;
-  border: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.14)));
-  background: var(--surface, #ffffff);
+  border: 1px solid var(--line);
+  background: var(--surface);
   color: inherit;
   cursor: pointer;
 }
@@ -170,7 +170,7 @@
 .topic-section-head {
   font-size: 12px;
   font-weight: 600;
-  color: var(--muted, #64748b);
+  color: var(--muted);
   margin-bottom: 8px;
 }
 
@@ -184,10 +184,10 @@
   display: flex;
   align-items: stretch;
   gap: 6px;
-  border: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.1)));
+  border: 1px solid var(--line);
   border-radius: 10px;
   padding: 9px 10px;
-  background: var(--surface, #ffffff);
+  background: var(--surface);
 }
 
 .topic-session-link {
@@ -217,18 +217,18 @@
 }
 
 .topic-relation-pill.is-artifact {
-  background: rgba(59, 130, 246, 0.14);
-  color: var(--accent, #2563eb);
+  background: var(--color-accent-bg);
+  color: var(--color-accent);
 }
 
 .topic-relation-pill.is-manual {
-  background: rgba(139, 92, 246, 0.14);
-  color: #7c3aed;
+  background: var(--color-purple-bg);
+  color: var(--color-purple);
 }
 
 .topic-relation-pill.is-mentioned {
-  background: rgba(100, 116, 139, 0.12);
-  color: var(--muted, #64748b);
+  background: var(--color-archive-bg);
+  color: var(--muted);
 }
 
 .topic-session-meta {
@@ -236,7 +236,7 @@
   flex-wrap: wrap;
   gap: 8px;
   font-size: 11px;
-  color: var(--muted, #64748b);
+  color: var(--muted);
 }
 
 .topic-unlink-btn {
@@ -247,7 +247,7 @@
   border-radius: 6px;
   border: none;
   background: transparent;
-  color: var(--muted, #64748b);
+  color: var(--muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -255,20 +255,20 @@
 }
 
 .topic-unlink-btn:hover {
-  color: var(--danger, #dc2626);
-  background: rgba(220, 38, 38, 0.08);
+  color: var(--color-danger);
+  background: var(--color-danger-bg);
 }
 
 .topic-empty-hint {
   margin: 0;
   font-size: 12px;
-  color: var(--muted, #64748b);
+  color: var(--muted);
   line-height: 1.5;
 }
 
 .topic-drawer-footer {
   padding: 12px 18px;
-  border-top: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.1)));
+  border-top: 1px solid var(--line);
 }
 
 .topic-new-chat-btn {
@@ -280,8 +280,8 @@
   padding: 8px 12px;
   border-radius: 9px;
   border: none;
-  background: var(--accent, #2563eb);
-  color: #ffffff;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -293,8 +293,8 @@
   gap: 5px;
   padding: 5px 10px;
   border-radius: 8px;
-  border: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.14)));
-  background: var(--surface, #ffffff);
+  border: 1px solid var(--line);
+  background: var(--surface);
   color: inherit;
   font-size: 12px;
   cursor: pointer;
@@ -306,8 +306,8 @@
 }
 
 .topic-trigger-btn:hover {
-  border-color: var(--accent, #2563eb);
-  color: var(--accent, #2563eb);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
 }
 
 /* StageManagerMenu topic grouping & compact single-row toolbar */
@@ -325,7 +325,7 @@
   align-items: center;
   border-radius: 6px;
   padding: 2px;
-  background: rgba(15, 23, 42, 0.06);
+  background: var(--color-chip);
   flex-shrink: 0;
 }
 
@@ -351,11 +351,11 @@ button.stage-history-scope-btn {
 
 button.stage-history-mode-btn.is-active,
 button.stage-history-scope-btn.is-active {
-  background: var(--surface, #ffffff);
+  background: var(--surface);
   opacity: 1;
   font-weight: 600;
-  color: var(--accent, #2563eb);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+  color: var(--color-accent);
+  box-shadow: 0 1px 2px var(--color-shadow-sm);
 }
 
 .stage-history-search {
@@ -377,9 +377,9 @@ button.stage-history-scope-btn.is-active {
 button.stage-topic-backfill-btn {
   flex-shrink: 0;
   appearance: none;
-  border: 1px solid rgba(59, 130, 246, 0.28);
-  background: rgba(59, 130, 246, 0.08);
-  color: var(--accent, #2563eb);
+  border: 1px solid var(--color-accent-border-subtle);
+  background: var(--color-accent-bg);
+  color: var(--color-accent);
   font-size: 11px;
   line-height: 1;
   height: 26px;
@@ -401,8 +401,8 @@ button.stage-topic-backfill-btn:disabled {
   line-height: 1;
   padding: 2px 5px;
   border-radius: 999px;
-  background: rgba(100, 116, 139, 0.14);
-  color: var(--muted, #64748b);
+  background: var(--color-archive-bg);
+  color: var(--muted);
 }
 
 .stage-topic-groups {
@@ -417,13 +417,13 @@ button.stage-topic-backfill-btn:disabled {
   justify-content: space-between;
   font-size: 11px;
   font-weight: 600;
-  color: var(--muted, #64748b);
+  color: var(--muted);
   padding: 2px 4px;
 }
 
 .stage-topic-row {
   border-radius: 7px;
-  background: rgba(15, 23, 42, 0.03);
+  background: var(--color-surface-muted);
 }
 
 .stage-topic-row-trigger {
@@ -450,7 +450,7 @@ button.stage-topic-backfill-btn:disabled {
 
 .stage-topic-row-count {
   font-size: 11px;
-  color: var(--muted, #64748b);
+  color: var(--muted);
 }
 
 .stage-topic-status-dot {
@@ -461,15 +461,15 @@ button.stage-topic-backfill-btn:disabled {
 }
 
 .stage-topic-status-dot.is-fresh {
-  background: #10b981;
+  background: var(--color-success-bright);
 }
 
 .stage-topic-status-dot.is-stale {
-  background: #f59e0b;
+  background: var(--color-warning);
 }
 
 .stage-topic-status-dot.is-missing {
-  background: #94a3b8;
+  background: var(--color-ink-faint);
 }
 
 .stage-topic-row-sessions {
@@ -482,7 +482,7 @@ button.stage-topic-backfill-btn:disabled {
 .stage-topic-digest-open {
   border: none;
   background: transparent;
-  color: var(--accent, #2563eb);
+  color: var(--color-accent);
   font-size: 11px;
   text-align: left;
   padding: 3px 6px;
@@ -503,7 +503,9 @@ button.stage-topic-backfill-btn:disabled {
 .chat-mention-tag-inline.is-interactive {
   text-decoration: none;
   cursor: pointer;
-  transition: filter 0.12s ease, transform 0.12s ease;
+  transition:
+    filter 0.12s ease,
+    transform 0.12s ease;
 }
 
 .chat-mention-tag-inline.is-interactive:hover {
@@ -518,21 +520,14 @@ button.stage-topic-backfill-btn:disabled {
   width: min(340px, calc(100vw - 24px));
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.97);
+  background: var(--color-surface);
   backdrop-filter: blur(20px) saturate(160%);
-  color: var(--ink, var(--text-primary, #111827));
-  border: 1px solid rgba(15, 23, 42, 0.14);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.2);
+  color: var(--ink);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: 0 14px 36px var(--color-shadow-md);
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-[data-theme="dark"] .mention-preview-card,
-.dark .mention-preview-card {
-  background: rgba(24, 28, 38, 0.97);
-  border-color: rgba(148, 163, 184, 0.24);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
 
 .composer-inline-mention.is-hovered {
@@ -553,7 +548,7 @@ button.stage-topic-backfill-btn:disabled {
   gap: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--accent, #2563eb);
+  color: var(--color-accent);
 }
 
 .mention-preview-status {
@@ -564,18 +559,18 @@ button.stage-topic-backfill-btn:disabled {
 }
 
 .mention-preview-status.is-active {
-  background: rgba(16, 185, 129, 0.14);
-  color: var(--success, #059669);
+  background: var(--color-success-bg);
+  color: var(--color-success);
 }
 
 .mention-preview-status.is-done {
-  background: rgba(100, 116, 139, 0.14);
-  color: var(--muted, #64748b);
+  background: var(--color-archive-bg);
+  color: var(--muted);
 }
 
 .mention-preview-status.is-muted {
-  background: rgba(100, 116, 139, 0.1);
-  color: var(--muted, #64748b);
+  background: var(--color-archive-bg);
+  color: var(--muted);
 }
 
 .mention-preview-title {
@@ -590,7 +585,7 @@ button.stage-topic-backfill-btn:disabled {
   flex-wrap: wrap;
   gap: 8px;
   font-size: 11px;
-  color: var(--muted, #64748b);
+  color: var(--muted);
 }
 
 .mention-preview-summary {
@@ -606,7 +601,7 @@ button.stage-topic-backfill-btn:disabled {
 }
 
 .mention-preview-summary.is-muted {
-  color: var(--muted, #64748b);
+  color: var(--muted);
   opacity: 1;
 }
 
@@ -615,9 +610,9 @@ button.stage-topic-backfill-btn:disabled {
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  color: var(--accent, #2563eb);
+  color: var(--color-accent);
   padding-top: 4px;
-  border-top: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.08)));
+  border-top: 1px solid var(--line);
 }
 
 /* Chat top-right Sessions Overview floating mini-window */
@@ -646,28 +641,22 @@ button.chat-overview-pill {
   min-height: 0;
   padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
   backdrop-filter: blur(18px) saturate(160%);
-  color: var(--ink, #111827);
+  color: var(--ink);
   font-size: 12px;
   font-weight: 500;
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+  box-shadow: 0 6px 20px var(--color-shadow-sm);
   cursor: pointer;
-}
-
-[data-theme="dark"] button.chat-overview-pill,
-.dark button.chat-overview-pill {
-  background: rgba(24, 28, 38, 0.94);
-  border-color: rgba(148, 163, 184, 0.22);
 }
 
 .chat-overview-pill-count {
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(59, 130, 246, 0.12);
-  color: var(--accent, #2563eb);
+  background: var(--color-accent-bg);
+  color: var(--color-accent);
   font-weight: 600;
 }
 
@@ -677,19 +666,12 @@ button.chat-overview-pill {
   display: flex;
   flex-direction: column;
   border-radius: 14px;
-  border: 1px solid rgba(15, 23, 42, 0.13);
-  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
   backdrop-filter: blur(20px) saturate(160%);
-  color: var(--ink, #111827);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+  color: var(--ink);
+  box-shadow: 0 14px 36px var(--color-shadow-md);
   overflow: hidden;
-}
-
-[data-theme="dark"] .chat-overview-panel,
-.dark .chat-overview-panel {
-  background: rgba(24, 28, 38, 0.96);
-  border-color: rgba(148, 163, 184, 0.22);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
 }
 
 .chat-overview-head {
@@ -697,7 +679,7 @@ button.chat-overview-pill {
   align-items: center;
   justify-content: space-between;
   padding: 9px 11px;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .chat-overview-head-left {
@@ -712,8 +694,8 @@ button.chat-overview-pill {
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(59, 130, 246, 0.12);
-  color: var(--accent, #2563eb);
+  background: var(--color-accent-bg);
+  color: var(--color-accent);
 }
 
 .chat-overview-head-actions {
@@ -741,7 +723,7 @@ button.chat-overview-icon-btn {
 
 button.chat-overview-icon-btn:hover {
   opacity: 1;
-  background: rgba(15, 23, 42, 0.07);
+  background: var(--color-chip);
 }
 
 button.chat-overview-icon-btn:disabled {
@@ -783,7 +765,7 @@ button.chat-overview-switch-chip {
   min-height: 0;
   padding: 0 7px;
   border-radius: 999px;
-  border: 1px solid rgba(15, 23, 42, 0.12);
+  border: 1px solid var(--color-border-strong);
   background: transparent;
   color: inherit;
   font-size: 10px;
@@ -791,9 +773,9 @@ button.chat-overview-switch-chip {
 }
 
 button.chat-overview-switch-chip.is-active {
-  background: rgba(59, 130, 246, 0.12);
-  border-color: rgba(59, 130, 246, 0.35);
-  color: var(--accent, #2563eb);
+  background: var(--color-accent-bg);
+  border-color: var(--color-accent-border);
+  color: var(--color-accent);
   font-weight: 600;
 }
 
@@ -801,8 +783,8 @@ button.chat-overview-switch-chip.is-active {
   margin: 4px 10px 6px;
   padding: 8px 9px;
   border-radius: 10px;
-  background: rgba(15, 23, 42, 0.035);
-  border: 1px solid rgba(15, 23, 42, 0.07);
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border-subtle);
 }
 
 .chat-overview-digest-bar {
@@ -840,7 +822,7 @@ button.chat-overview-switch-chip.is-active {
 .chat-overview-empty {
   margin: 0;
   font-size: 11px;
-  color: var(--muted, #64748b);
+  color: var(--muted);
   line-height: 1.45;
 }
 
@@ -870,13 +852,13 @@ button.chat-overview-switch-chip.is-active {
 }
 
 .chat-overview-session-item:hover {
-  background: rgba(15, 23, 42, 0.05);
+  background: var(--color-chip);
 }
 
 .chat-overview-session-item.is-current {
-  background: rgba(59, 130, 246, 0.1);
-  border-color: rgba(59, 130, 246, 0.25);
-  color: var(--accent, #2563eb);
+  background: var(--color-accent-bg);
+  border-color: var(--color-accent-border-subtle);
+  color: var(--color-accent);
   font-weight: 600;
 }
 
@@ -891,13 +873,13 @@ button.chat-overview-switch-chip.is-active {
 .chat-overview-session-time {
   flex-shrink: 0;
   font-size: 10px;
-  color: var(--muted, #64748b);
+  color: var(--muted);
   font-weight: 400;
 }
 
 .chat-overview-foot {
   padding: 8px 10px;
-  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 button.chat-overview-new-btn {
@@ -906,10 +888,10 @@ button.chat-overview-new-btn {
   height: 28px;
   min-height: 0;
   padding: 0 10px;
-  border: 1px solid rgba(59, 130, 246, 0.28);
+  border: 1px solid var(--color-accent-border-subtle);
   border-radius: 8px;
-  background: rgba(59, 130, 246, 0.08);
-  color: var(--accent, #2563eb);
+  background: var(--color-accent-bg);
+  color: var(--color-accent);
   font-size: 11px;
   font-weight: 600;
   display: inline-flex;
@@ -920,19 +902,19 @@ button.chat-overview-new-btn {
 }
 
 button.chat-overview-new-btn:hover {
-  background: rgba(59, 130, 246, 0.14);
+  background: var(--color-accent-bg);
 }
 
 /* Context-aware DockSessionPillsBar extensions */
 .glass-session-pill.is-scene-action {
-  border-color: rgba(59, 130, 246, 0.28);
-  color: var(--accent, #2563eb);
+  border-color: var(--color-accent-border-subtle);
+  color: var(--color-accent);
 }
 
 .glass-session-more-section-label {
   font-size: 10px;
   font-weight: 600;
-  color: var(--muted, #64748b);
+  color: var(--muted);
   padding: 4px 10px 2px;
 }
 

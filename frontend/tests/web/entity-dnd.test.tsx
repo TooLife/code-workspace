@@ -105,12 +105,16 @@ test("dispatchClientUiEffects 支持实时切主题、关闭团队协作清缓�
 });
 
 test("离开活跃对话 A-Session 后，底浮命令坞微胶囊与 #05 叠牌首卡均可一键返回 A-Session", async () => {
-  setLastActiveSession({ id: "session-alpha", title: "重构订单导出接口" });
+  const session = { id: "session-alpha", title: "重构订单导出接口" };
+  setLastActiveSession(session);
 
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       const target = String(url);
+      if (target.startsWith("/api/chats?") && target.includes("scope=active")) {
+        return json({ items: [session], total: 1 });
+      }
       if (target === "/local/team") {
         return json({ enabled: false, member: "", displayName: "" });
       }
@@ -145,8 +149,8 @@ test("离开活跃对话 A-Session 后，底浮命令坞微胶囊与 #05 叠牌�
   );
 
   // 1. 底部命令坞上方出现图 2 风格会话胶囊标签
-  const pillsNav = await screen.findByRole("navigation", { name: "后台与最近对话标签" });
-  const returnBtn = within(pillsNav).getByRole("button", { name: /重构订单导出接口/ });
+  const pillsNav = await screen.findByRole("navigation", { name: "场景上下文与对话快捷栏" });
+  const returnBtn = await within(pillsNav).findByRole("button", { name: /重构订单导出接口/ });
   expect(returnBtn).toBeTruthy();
 
   // 2. #05 透视叠牌首卡同步升级为「继续对话」+ 紧凑「新建对话」
@@ -163,13 +167,17 @@ test("离开活跃对话 A-Session 后，底浮命令坞微胶囊与 #05 叠牌�
 });
 
 test("支持从工作台拖拽实体到底部悬浮命令坞，原地后台发送不离开当前页并保留会话标签", async () => {
-  setLastActiveSession({ id: "session-alpha", title: "需求联调会话" });
+  const session = { id: "session-alpha", title: "需求联调会话" };
+  setLastActiveSession(session);
   const sentTurns: Array<{ url: string; body: Record<string, unknown> }> = [];
 
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       const target = String(url);
+      if (target.startsWith("/api/chats?") && target.includes("scope=active")) {
+        return json({ items: [session], total: 1 });
+      }
       if (target === "/local/agent/sessions/session-alpha/turns" && init?.method === "POST") {
         sentTurns.push({ url: target, body: JSON.parse(String(init.body || "{}")) });
         return json({ ok: true });
@@ -294,6 +302,6 @@ test("支持从工作台拖拽实体到底部悬浮命令坞，原地后台发�
   });
   // 停留在工作台页，且上方胶囊标签栏保留该会话
   expect(screen.queryByTestId("chat-target-probe")).toBeNull();
-  const pillsNav = await screen.findByRole("navigation", { name: "后台与最近对话标签" });
-  expect(within(pillsNav).getByRole("button", { name: /需求联调会话/ })).toBeTruthy();
+  const pillsNav = await screen.findByRole("navigation", { name: "场景上下文与对话快捷栏" });
+  expect(await within(pillsNav).findByRole("button", { name: /需求联调会话/ })).toBeTruthy();
 });

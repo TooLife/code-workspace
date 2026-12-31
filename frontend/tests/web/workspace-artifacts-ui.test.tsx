@@ -391,11 +391,19 @@ describe("Workspace 详情页三标签布局（仓库 / Agent 与产出 / Change
       );
     });
 
+    const counts = screen.getByLabelText("任务状态统计");
+    expect(within(counts).getByText("共 1 项")).toBeTruthy();
+    expect(within(counts).getByText("待拍板 1")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "路由与请求调研结论" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开全文" }));
     const summaryHeading = await screen.findByRole("heading", { name: "路由与请求调研结论" });
     expect(summaryHeading.tagName).toBe("H3");
     expect(screen.getByText("1) 现有懒加载路由").tagName).toBe("STRONG");
     expect(screen.getByText("js")).toBeTruthy();
     expect(screen.queryByText(/```js/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "收起" }));
+    expect(screen.queryByRole("heading", { name: "路由与请求调研结论" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /保留兼容字段/ }));
     await waitFor(() => {

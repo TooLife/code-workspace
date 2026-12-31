@@ -4,7 +4,6 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { AppShell } from "../../src/components/AppShell.tsx";
 import {
   markSessionUnreadCompleted,
-  recordDockSession,
   resetChatDraftStore,
   setLastActiveSession,
 } from "../../src/lib/chat-draft-store.ts";
@@ -131,6 +130,9 @@ test("点击「带入对话」不跳转页面，原地注入底部浮窗；发�
         });
       }
       if (target === "/local/mounts") return json({ items: [] });
+      if (target.startsWith("/api/chats?") && turnPayloads.length > 0) {
+        return json({ items: [{ id: "sess-bg-1", title: "分析订单限流" }], total: 1 });
+      }
       if (target === "/api/chats" && init?.method === "POST") {
         return json({
           id: "sess-bg-1",
@@ -230,26 +232,32 @@ test("点击「带入对话」不跳转页面，原地注入底部浮窗；发�
   });
 
   // 4. 底部浮窗上方出现图 2 风格会话胶囊，点击可进入完整对话页
-  const pillsNav = await screen.findByRole("navigation", { name: "后台与最近对话标签" });
-  const pillBtn = within(pillsNav).getByRole("button", { name: /分析订单限流/ });
+  const pillsNav = await screen.findByRole("navigation", { name: "场景上下文与对话快捷栏" });
+  const pillBtn = await within(pillsNav).findByRole("button", { name: /分析订单限流/ });
   fireEvent.click(pillBtn);
   expect(await screen.findByText("进入完整对话页")).toBeTruthy();
   expect(screen.getByTestId("current-path").textContent).toBe("/chat/sess-bg-1");
 });
 
 test("图 2 会话标签栏支持超过 4 个会话时折叠为「更多 +N」下拉并展示已完成未读红点", async () => {
-  setLastActiveSession({ id: "s1", title: "通用问答" });
-  recordDockSession({ id: "s2", title: "古籍原文与释义" });
-  recordDockSession({ id: "s3", title: "税率改造方案" });
-  recordDockSession({ id: "s4", title: "新能源项目核查" });
-  recordDockSession({ id: "s5", title: "香港交通统计" });
-  recordDockSession({ id: "s6", title: "第六条隐藏会话" });
+  const sessions = [
+    { id: "s6", title: "第六条隐藏会话" },
+    { id: "s5", title: "香港交通统计" },
+    { id: "s4", title: "新能源项目核查" },
+    { id: "s3", title: "税率改造方案" },
+    { id: "s2", title: "古籍原文与释义" },
+    { id: "s1", title: "通用问答" },
+  ];
+  setLastActiveSession(sessions[5]);
   markSessionUnreadCompleted("s2");
 
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       const target = String(url);
+      if (target.startsWith("/api/chats?") && target.includes("scope=active")) {
+        return json({ items: sessions, total: sessions.length });
+      }
       if (target === "/local/worker-agents/catalog") return json(MOCK_WORKER_CATALOG);
       if (target === "/local/team") return json({ enabled: false, member: "", displayName: "" });
       if (target === "/local/settings") return json({ root: "/tmp/work" });
@@ -276,11 +284,11 @@ test("图 2 会话标签栏支持超过 4 个会话时折叠为「更多 +N」�
     </QueryClientProvider>,
   );
 
-  const pillsNav = await screen.findByRole("navigation", { name: "后台与最近对话标签" });
-  expect(within(pillsNav).getByLabelText("已完成未读")).toBeTruthy();
+  const pillsNav = await screen.findByRole("navigation", { name: "场景上下文与对话快捷栏" });
+  expect(await within(pillsNav).findByLabelText("已完成未读")).toBeTruthy();
   const moreBtn = within(pillsNav).getByRole("button", { name: /更多 \+3/ });
   fireEvent.click(moreBtn);
-  const menu = await screen.findByRole("menu", { name: "更多最近对话" });
+  const menu = await screen.findByRole("menu", { name: "更多相关对话" });
   expect(within(menu).getByRole("menuitem", { name: /税率改造方案/ })).toBeTruthy();
   fireEvent.click(within(menu).getByRole("menuitem", { name: /税率改造方案/ }));
   await waitFor(() => {

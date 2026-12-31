@@ -595,7 +595,11 @@ export function StageManagerPopover({
                       主题
                     </button>
                   </div>
-                  <div className="stage-history-scope-tabs" role="tablist" aria-label="会话生命周期">
+                  <div
+                    className="stage-history-scope-tabs"
+                    role="tablist"
+                    aria-label="会话生命周期"
+                  >
                     <button
                       type="button"
                       role="tab"
@@ -605,7 +609,10 @@ export function StageManagerPopover({
                       }
                       onClick={() => setHistoryScope("active")}
                     >
-                      活跃 {historyMode === "topic" ? (chatTopics.data?.active_topic_count ?? activeSessionCount) : activeSessionCount}
+                      活跃{" "}
+                      {historyMode === "topic"
+                        ? (chatTopics.data?.active_topic_count ?? activeSessionCount)
+                        : activeSessionCount}
                     </button>
                     <button
                       type="button"
@@ -616,14 +623,19 @@ export function StageManagerPopover({
                       }
                       onClick={() => setHistoryScope("settled")}
                     >
-                      沉降 {historyMode === "topic" ? (chatTopics.data?.settled_topic_count ?? settledSessionCount) : settledSessionCount}
+                      沉降{" "}
+                      {historyMode === "topic"
+                        ? (chatTopics.data?.settled_topic_count ?? settledSessionCount)
+                        : settledSessionCount}
                     </button>
                   </div>
                 </div>
                 <div className="stage-history-search">
                   <input
                     aria-label="搜索历史对话"
-                    placeholder={chatSearch.trim() ? "正在搜索全部会话…" : "搜索全部会话（含已沉降）…"}
+                    placeholder={
+                      chatSearch.trim() ? "正在搜索全部会话…" : "搜索全部会话（含已沉降）…"
+                    }
                     value={chatSearch}
                     onChange={(event) => setChatSearch(event.target.value)}
                   />
@@ -654,7 +666,9 @@ export function StageManagerPopover({
                         if (allTopics.length === 0 && unlinked.length === 0) {
                           return (
                             <p className="sidebar-chat-empty">
-                              {chatTopics.isLoading ? "正在聚合主题…" : "暂无主题关联，可点击上方「扫描关联」"}
+                              {chatTopics.isLoading
+                                ? "正在聚合主题…"
+                                : "暂无主题关联，可点击上方「扫描关联」"}
                             </p>
                           );
                         }
@@ -721,8 +735,7 @@ export function StageManagerPopover({
                                   <div
                                     key={s.id}
                                     className={
-                                      "sidebar-chat-row" +
-                                      (activeChatId === s.id ? " active" : "")
+                                      "sidebar-chat-row" + (activeChatId === s.id ? " active" : "")
                                     }
                                   >
                                     <Link
@@ -743,117 +756,117 @@ export function StageManagerPopover({
                     </div>
                   </div>
                 ) : (
-                <div className="sidebar-chat-list stage-history-list">
-                  {sessions.length ? (
-                    sessions.map((session) => {
-                      const isActive = activeChatId === session.id;
-                      const isRunning = runningIds.has(session.id);
-                      if (editingId === session.id) {
+                  <div className="sidebar-chat-list stage-history-list">
+                    {sessions.length ? (
+                      sessions.map((session) => {
+                        const isActive = activeChatId === session.id;
+                        const isRunning = runningIds.has(session.id);
+                        if (editingId === session.id) {
+                          return (
+                            <form
+                              key={session.id}
+                              className="sidebar-chat-rename"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                commitRename(session.id);
+                              }}
+                            >
+                              <input
+                                aria-label="重命名对话"
+                                value={editingTitle}
+                                autoFocus
+                                onChange={(event) => setEditingTitle(event.target.value)}
+                                onBlur={() => commitRename(session.id)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Escape") setEditingId("");
+                                }}
+                              />
+                            </form>
+                          );
+                        }
                         return (
-                          <form
+                          <div
                             key={session.id}
-                            className="sidebar-chat-rename"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              commitRename(session.id);
-                            }}
+                            className={
+                              "sidebar-chat-row" +
+                              (isActive ? " active" : "") +
+                              (isRunning ? " is-running" : "")
+                            }
+                            data-running={isRunning ? "true" : undefined}
                           >
-                            <input
-                              aria-label="重命名对话"
-                              value={editingTitle}
-                              autoFocus
-                              onChange={(event) => setEditingTitle(event.target.value)}
-                              onBlur={() => commitRename(session.id)}
-                              onKeyDown={(event) => {
-                                if (event.key === "Escape") setEditingId("");
-                              }}
-                            />
-                          </form>
-                        );
-                      }
-                      return (
-                        <div
-                          key={session.id}
-                          className={
-                            "sidebar-chat-row" +
-                            (isActive ? " active" : "") +
-                            (isRunning ? " is-running" : "")
-                          }
-                          data-running={isRunning ? "true" : undefined}
-                        >
-                          <Link
-                            className="sidebar-chat-link"
-                            to={`/chat/${session.id}`}
-                            title={isRunning ? `${session.title}（进行中）` : session.title}
-                            onClick={onClose}
-                          >
-                            {isRunning ? <SessionRunningSpinner size={12} /> : null}
-                            <span>{session.title}</span>
-                          </Link>
-                          {session.lifecycle_state === "settled" && session.settled_reason ? (
-                            <span className="stage-settled-pill">
-                              {SETTLED_REASON_TEXT[session.settled_reason]}
-                            </span>
-                          ) : null}
-                          {isRunning ? <SessionRunningBadge /> : null}
-                          <div className="sidebar-chat-actions">
-                            <button
-                              type="button"
-                              aria-label={
-                                session.archived_at
-                                  ? "恢复 " + session.title
-                                  : "归档 " + session.title
-                              }
-                              title={session.archived_at ? "恢复到活跃区" : "手动归档沉降"}
-                              onClick={() =>
-                                archiveSession.mutate({
-                                  id: session.id,
-                                  archived: !session.archived_at,
-                                })
-                              }
+                            <Link
+                              className="sidebar-chat-link"
+                              to={`/chat/${session.id}`}
+                              title={isRunning ? `${session.title}（进行中）` : session.title}
+                              onClick={onClose}
                             >
-                              {session.archived_at ? (
-                                <ArchiveRestore size={12} />
-                              ) : (
-                                <Archive size={12} />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={"重命名 " + session.title}
-                              title="重命名"
-                              onClick={() => {
-                                setEditingId(session.id);
-                                setEditingTitle(session.title);
-                              }}
-                            >
-                              <Pencil size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={"删除 " + session.title}
-                              title="删除"
-                              onClick={() => {
-                                deleteSession.mutate(session.id, {
-                                  onSuccess: () => {
-                                    removeChatTab(session.id);
-                                    if (isActive) navigate("/chat", { replace: true });
-                                  },
-                                });
-                              }}
-                            >
-                              <Trash2 size={12} />
-                            </button>
+                              {isRunning ? <SessionRunningSpinner size={12} /> : null}
+                              <span>{session.title}</span>
+                            </Link>
+                            {session.lifecycle_state === "settled" && session.settled_reason ? (
+                              <span className="stage-settled-pill">
+                                {SETTLED_REASON_TEXT[session.settled_reason]}
+                              </span>
+                            ) : null}
+                            {isRunning ? <SessionRunningBadge /> : null}
+                            <div className="sidebar-chat-actions">
+                              <button
+                                type="button"
+                                aria-label={
+                                  session.archived_at
+                                    ? "恢复 " + session.title
+                                    : "归档 " + session.title
+                                }
+                                title={session.archived_at ? "恢复到活跃区" : "手动归档沉降"}
+                                onClick={() =>
+                                  archiveSession.mutate({
+                                    id: session.id,
+                                    archived: !session.archived_at,
+                                  })
+                                }
+                              >
+                                {session.archived_at ? (
+                                  <ArchiveRestore size={12} />
+                                ) : (
+                                  <Archive size={12} />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={"重命名 " + session.title}
+                                title="重命名"
+                                onClick={() => {
+                                  setEditingId(session.id);
+                                  setEditingTitle(session.title);
+                                }}
+                              >
+                                <Pencil size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={"删除 " + session.title}
+                                title="删除"
+                                onClick={() => {
+                                  deleteSession.mutate(session.id, {
+                                    onSuccess: () => {
+                                      removeChatTab(session.id);
+                                      if (isActive) navigate("/chat", { replace: true });
+                                    },
+                                  });
+                                }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <p className="sidebar-chat-empty">
-                      {chatSearch.trim() ? "没有匹配的对话" : "还没有对话记录"}
-                    </p>
-                  )}
-                </div>
+                        );
+                      })
+                    ) : (
+                      <p className="sidebar-chat-empty">
+                        {chatSearch.trim() ? "没有匹配的对话" : "还没有对话记录"}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             ) : null}

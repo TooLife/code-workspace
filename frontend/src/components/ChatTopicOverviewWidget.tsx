@@ -20,12 +20,7 @@ import { buildChatHandoffState } from "../lib/agent-handoff.ts";
 import { ChatMarkdown } from "../pages/chat/ChatMarkdown.tsx";
 import { EntitySessionsDrawer } from "./EntitySessionsPanel.tsx";
 
-const VALID_TYPES = new Set<TopicEntityType>([
-  "workspace",
-  "requirement",
-  "release",
-  "repository",
-]);
+const VALID_TYPES = new Set<TopicEntityType>(["workspace", "requirement", "release", "repository"]);
 
 const TYPE_LABEL: Record<TopicEntityType, string> = {
   workspace: "工作台",
@@ -68,10 +63,7 @@ export function ChatTopicOverviewWidget({
 }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const topicFromUrl = useMemo(
-    () => parseTopicParam(searchParams.get("topic")),
-    [searchParams],
-  );
+  const topicFromUrl = useMemo(() => parseTopicParam(searchParams.get("topic")), [searchParams]);
 
   const availableLinks = sessionLinks ?? [];
   const selectedTopic = useMemo(() => {
@@ -147,10 +139,7 @@ export function ChatTopicOverviewWidget({
 
   return (
     <div className="chat-overview-anchor">
-      <aside
-        className="chat-overview-panel"
-        aria-label={`Sessions Overview · ${displayLabel}`}
-      >
+      <aside className="chat-overview-panel" aria-label={`Sessions Overview · ${displayLabel}`}>
         <header className="chat-overview-head">
           <div className="chat-overview-head-left">
             <Layers size={13} aria-hidden="true" />
@@ -263,9 +252,7 @@ export function ChatTopicOverviewWidget({
                 <Link
                   key={session.id}
                   to={`/chat/${session.id}?topic=${encodeURIComponent(topicKey)}`}
-                  className={
-                    "chat-overview-session-item" + (isCurrent ? " is-current" : "")
-                  }
+                  className={"chat-overview-session-item" + (isCurrent ? " is-current" : "")}
                   title={session.title}
                 >
                   <MessageSquare size={12} aria-hidden="true" />

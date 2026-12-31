@@ -1909,9 +1909,7 @@ export function registerAgentRoutes(
     }
     const compactRoute = resolveAiSettingsForRole(state, "compact");
     const hasAi = Boolean(
-      compactRoute.settings.baseUrl &&
-        compactRoute.settings.model &&
-        compactRoute.settings.apiKey,
+      compactRoute.settings.baseUrl && compactRoute.settings.model && compactRoute.settings.apiKey,
     );
     const generated = await generateTopicDigest({
       settings: hasAi ? compactRoute.settings : null,

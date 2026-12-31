@@ -1,11 +1,4 @@
-import {
-  MessageSquare,
-  Plus,
-  RefreshCw,
-  Sparkles,
-  Trash2,
-  X,
-} from "lucide-react";
+import { MessageSquare, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
@@ -138,7 +131,10 @@ export function EntitySessionsDrawer({
                         : "未生成"}
                 </span>
                 {detail?.generated_by === "fallback" ? (
-                  <span className="topic-fallback-pill" title="客户端未配置模型或超时，已降级为结构化摘录">
+                  <span
+                    className="topic-fallback-pill"
+                    title="客户端未配置模型或超时，已降级为结构化摘录"
+                  >
                     结构摘录
                   </span>
                 ) : null}
@@ -199,7 +195,9 @@ export function EntitySessionsDrawer({
                           </span>
                         </div>
                         <div className="topic-session-meta">
-                          <span>{formatTimeShort(session.last_message_at || session.updated_at)}</span>
+                          <span>
+                            {formatTimeShort(session.last_message_at || session.updated_at)}
+                          </span>
                           {otherLinks.length > 0 ? (
                             <span className="topic-cross-links">
                               还涉及{" "}
@@ -232,7 +230,9 @@ export function EntitySessionsDrawer({
                 })}
               </div>
             ) : (
-              <p className="topic-empty-hint">还没有关联到此{ENTITY_TYPE_TEXT[entityType]}的会话。</p>
+              <p className="topic-empty-hint">
+                还没有关联到此{ENTITY_TYPE_TEXT[entityType]}的会话。
+              </p>
             )}
           </section>
         </div>

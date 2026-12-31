@@ -1,23 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  ArrowUpRight,
-  Calendar,
-  FileText,
-  FolderKanban,
-  GitBranch,
-  User,
-} from "lucide-react";
+import { ArrowUpRight, Calendar, FileText, FolderKanban, GitBranch, User } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import type { ChatMention } from "../api/chat.ts";
 import { apiFetch } from "../api/client.ts";
-import type {
-  Release,
-  Repository,
-  Requirement,
-  WorkspaceDefinition,
-} from "../api/types.ts";
+import type { Release, Repository, Requirement, WorkspaceDefinition } from "../api/types.ts";
 
 const TYPE_LABEL: Record<ChatMention["type"], string> = {
   requirement: "需求",
@@ -108,7 +96,9 @@ async function fetchMentionPreview(mention: ChatMention): Promise<MentionPreview
       ].filter(Boolean),
       summary:
         stripMarkdownPreview(ws.description || "") ||
-        (repoText ? `关联分支：${repoText}${repos.length > 4 ? ` 等 ${repos.length} 项` : ""}` : "暂无描述。"),
+        (repoText
+          ? `关联分支：${repoText}${repos.length > 4 ? ` 等 ${repos.length} 项` : ""}`
+          : "暂无描述。"),
     };
   }
   if (mention.type === "release") {
@@ -222,18 +212,14 @@ export function MentionHoverCard({
           <span>{TYPE_LABEL[mention.type]}</span>
         </span>
         {data ? (
-          <span className={`mention-preview-status is-${data.statusTone}`}>
-            {data.statusLabel}
-          </span>
+          <span className={`mention-preview-status is-${data.statusTone}`}>{data.statusLabel}</span>
         ) : null}
       </div>
       <div className="mention-preview-title">{data?.title || mention.label}</div>
       {previewQuery.isLoading ? (
         <p className="mention-preview-summary is-muted">正在加载摘要…</p>
       ) : previewQuery.isError ? (
-        <p className="mention-preview-summary is-muted">
-          该引用对象可能已被删除或暂时无法加载。
-        </p>
+        <p className="mention-preview-summary is-muted">该引用对象可能已被删除或暂时无法加载。</p>
       ) : data ? (
         <>
           {data.meta.length > 0 ? (
