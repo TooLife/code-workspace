@@ -119,7 +119,7 @@ export async function buildClient(options?: {
   app.addHook("onClose", async () => {
     turnManager.cancelAll();
     orchestrationManager.dispose();
-    await workerSessionManager.dispose();
+    await Promise.all([workerSessionManager.dispose(), defaultManagedCliRunner.close(home)]);
     pipelineWatcher.dispose();
     updateManager.dispose();
   });

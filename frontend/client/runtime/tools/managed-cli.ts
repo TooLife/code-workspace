@@ -36,7 +36,7 @@ import {
   type Tier1CliTool,
 } from "./cli-adapters.ts";
 import { resolveCursorAgent } from "./cursor-agent.ts";
-import { resolveToolInvocation, terminateProcessTree } from "./process.ts";
+import { resolveToolInvocation, terminateProcessTree, waitForProcessRelease } from "./process.ts";
 import { resolveGrokCli } from "./grok-cli.ts";
 import { windowsCodexExecutable, windowsCommandAvailable } from "./windows.ts";
 
@@ -689,9 +689,26 @@ export class ManagedCliRunner {
   }
 
   cancelAll(home: string): void {
-    for (const runId of [...this.active.keys()]) {
-      this.cancelRun(home, runId);
+    for (const [runId, entry] of this.active) {
+      if (entry.home === home && entry.record.status === "running") this.cancelRun(home, runId);
     }
+  }
+
+  async close(home: string): Promise<void> {
+    // 运行器由多个客户端实例共享，只等待当前实例的任务完成进程回收、验收和记录落盘。
+    const pending: Promise<void>[] = [];
+    for (const [runId, entry] of this.active) {
+      if (entry.home !== home) continue;
+      pending.push(
+        new Promise((resolve) => {
+          this.subscribe(runId, (message) => {
+            if (message.type === "done") resolve();
+          });
+        }),
+      );
+    }
+    this.cancelAll(home);
+    await Promise.all(pending.map(waitForProcessRelease));
   }
 
   subscribe(runId: string, listener: (msg: ManagedCliStreamMessage) => void): () => void {

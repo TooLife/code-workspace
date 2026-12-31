@@ -39,17 +39,20 @@ export function terminateProcessTree(child: ChildProcess): void {
 // 关闭标准流后进程才彻底释放 Windows 工作目录。启动时订阅，避免错过快速退出。
 export function trackProcessClose(child: ChildProcess) {
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  return () =>
-    new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("等待 Agent 进程释放资源超时")),
-        PROCESS_CLOSE_TIMEOUT_MS,
-      );
-      closed.then(() => {
-        clearTimeout(timer);
-        resolve();
-      });
+  return () => waitForProcessRelease(closed);
+}
+
+export function waitForProcessRelease(closed: Promise<void>) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("等待 Agent 进程释放资源超时")),
+      PROCESS_CLOSE_TIMEOUT_MS,
+    );
+    closed.then(() => {
+      clearTimeout(timer);
+      resolve();
     });
+  });
 }
 
 export function quoteWindows(value: string): string {

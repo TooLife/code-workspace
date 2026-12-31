@@ -39,6 +39,23 @@ function writeFakeCliShim(dir: string, baseName: string, jsSource: string): stri
   return mjsPath;
 }
 
+async function waitForCompletedBatch(
+  app: Awaited<ReturnType<typeof buildClient>>,
+  batchId: string,
+) {
+  // 与编排运行时集成测试一致，给 Git 验收和最终状态落盘最多 15 秒。
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const res = await app.inject({ method: "GET", url: `/local/orchestrations/${batchId}` });
+    assert.equal(res.statusCode, 200);
+    const { batch } = res.json();
+    if (batch.status === "completed") return;
+    assert.notEqual(batch.status, "failed", batch.workers[0]?.error);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`编排批次 ${batchId} 未按时完成`);
+}
+
 function initGitRepo(repoDir: string) {
   fs.mkdirSync(repoDir, { recursive: true });
   const env = {
@@ -73,6 +90,7 @@ test("客户端产出物路由、.cwm Pin、编排路由、MCP 回环鉴权与 d
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   );
 
+  const releaseWorker = path.join(tmp, "callback-complete");
   const fakeClaude = writeFakeCliShim(
     tmp,
     "fake-claude-client",
@@ -81,7 +99,10 @@ import fs from "node:fs";
 import path from "node:path";
 const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 emit({ type: "system", subtype: "init", session_id: "cl-client-1", model: "fake-sonnet" });
-await new Promise((r) => setTimeout(r, 250));
+// 回环令牌只在执行期间有效，收到测试端确认后再结束，避免与回调竞速。
+while (!fs.existsSync(${JSON.stringify(releaseWorker)})) {
+  await new Promise((r) => setTimeout(r, 20));
+}
 fs.appendFileSync(path.join(process.cwd(), "src", "index.ts"), "// worker ran\\n");
 emit({ type: "result", subtype: "success", is_error: false, session_id: "cl-client-1", result: "子 Agent 完工" });
     `,
@@ -135,7 +156,7 @@ emit({ type: "result", subtype: "success", is_error: false, session_id: "cl-clie
       {
         ...readState(home),
         root: tmp,
-        tools: { "claudecode-cli": fakeClaude },
+        tools: { claude: fakeClaude },
         mounts: {
           "ws-alpha": {
             directory: wsDir,
@@ -224,6 +245,7 @@ emit({ type: "result", subtype: "success", is_error: false, session_id: "cl-clie
     });
     assert.equal(startOrchRes.statusCode, 202);
     const batch = startOrchRes.json().batch;
+    assert.equal(batch.workers[0].status, "running", batch.workers[0].error);
     const dispatchId = batch.workers[0].dispatchId;
 
     // Bad callback token -> 401
@@ -262,15 +284,9 @@ emit({ type: "result", subtype: "success", is_error: false, session_id: "cl-clie
     assert.equal(httpCb.statusCode, 200);
     assert.equal(httpCb.json().ok, true);
 
-    // Wait for worker completion
-    for (let i = 0; i < 60; i++) {
-      const checkRes = await app.inject({
-        method: "GET",
-        url: `/local/orchestrations/${batch.batchId}`,
-      });
-      if (checkRes.json().batch.status === "completed") break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    fs.writeFileSync(releaseWorker, "done");
+    await waitForCompletedBatch(app, batch.batchId);
+    assert.match(fs.readFileSync(path.join(repoDir, "src", "index.ts"), "utf8"), /worker ran/);
 
     const listOrch = await app.inject({
       method: "GET",
@@ -314,15 +330,7 @@ emit({ type: "result", subtype: "success", is_error: false, session_id: "cl-clie
     assert.ok(typeof actionResult.result?.batch_id === "string");
     assert.equal(actionResult.result?.href, "/workspaces/ws-alpha?tab=agents");
 
-    // Wait briefly for second batch to finish before deleting temp dir
-    for (let i = 0; i < 60; i++) {
-      const bRes = await app.inject({
-        method: "GET",
-        url: `/local/orchestrations/${String(actionResult.result?.batch_id)}`,
-      });
-      if (bRes.json().batch?.status === "completed") break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    await waitForCompletedBatch(app, String(actionResult.result.batch_id));
   } finally {
     if (app) await app.close();
     await backend.close();

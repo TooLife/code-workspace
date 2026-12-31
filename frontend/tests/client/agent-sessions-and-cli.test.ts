@@ -12,6 +12,7 @@ import {
   buildInteractiveCliArgs,
   buildManagedCliInvocation,
   clipboardInvocation,
+  defaultManagedCliRunner,
   listAgentSessionDigests,
   listAgentSessions,
   parseTier1StreamLine,
@@ -375,6 +376,9 @@ if (args.some((a) => a.includes("SLEEP_FOR_CANCEL"))) {
     assert.equal(actionOutcome.status, "succeeded");
     assert.equal(actionOutcome.result?.run_mode, "managed");
     assert.ok(typeof actionOutcome.result?.run_id === "string" && actionOutcome.result.run_id);
+    await app.close();
+    assert.equal(defaultManagedCliRunner.isActive(longRun.runId), false);
+    assert.equal(defaultManagedCliRunner.isActive(actionOutcome.result.run_id), false);
   } finally {
     await app.close();
     await backend.close();
