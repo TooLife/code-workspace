@@ -15,7 +15,7 @@ import {
   Square,
   Terminal,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiClientError } from "../../api/client.ts";
 import {
@@ -69,6 +69,34 @@ const BATCH_STATUS_LABEL: Record<PublicOrchestrationBatch["status"], string> = {
   partial_failed: "部分异常",
   cancelled: "已中止",
 };
+
+const BATCH_COUNT_ORDER: ReadonlyArray<{
+  status: WorkerDispatchStatus;
+  label: string;
+}> = [
+  { status: "running", label: "运行中" },
+  { status: "waiting_decision", label: "待拍板" },
+  { status: "waiting_lock", label: "等同仓锁" },
+  { status: "reviewing", label: "验收中" },
+  { status: "retrying", label: "重试中" },
+  { status: "queued", label: "排队" },
+  { status: "succeeded", label: "已完成" },
+  { status: "failed", label: "失败" },
+  { status: "cancelled", label: "已中止" },
+];
+
+function summarizeBatchWorkers(
+  workers: PublicWorkerDispatch[],
+): Array<{ status: WorkerDispatchStatus; label: string; count: number }> {
+  const counts = new Map<WorkerDispatchStatus, number>();
+  for (const w of workers) {
+    counts.set(w.status, (counts.get(w.status) ?? 0) + 1);
+  }
+  return BATCH_COUNT_ORDER.flatMap((item) => {
+    const count = counts.get(item.status) ?? 0;
+    return count > 0 ? [{ ...item, count }] : [];
+  });
+}
 
 function cliToolLabel(tool: ManagedCliTool): string {
   return MANAGED_CLI_TOOL_OPTIONS.find((item) => item.id === tool)?.label || tool;
@@ -177,6 +205,62 @@ function DecisionGateCard({
   );
 }
 
+function WorkerSummaryBox({ summary }: { summary: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [isTruncated, setIsTruncated] = useState(false);
+  const previewRef = useRef<HTMLParagraphElement | null>(null);
+
+  const plainPreview = useMemo(() => stripMarkdownPreview(summary, 1200), [summary]);
+  const hasRichContent = useMemo(() => /\n|```|^#+\s/m.test(summary.trim()), [summary]);
+
+  useLayoutEffect(() => {
+    if (expanded) return;
+    const el = previewRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      setIsTruncated(el.scrollHeight > el.clientHeight + 1);
+    };
+    measure();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [expanded, plainPreview]);
+
+  const canToggle = expanded || isTruncated || hasRichContent;
+
+  return (
+    <div className="wo-worker-summary-box">
+      <div className="wo-worker-summary-head">
+        <span>执行摘要</span>
+        <div className="wo-worker-summary-tools">
+          <CopyMessageButton content={summary} />
+          {canToggle ? (
+            <button
+              type="button"
+              className="wo-summary-toggle-btn"
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? "收起" : "展开全文"}
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {expanded ? (
+        <div className="wo-worker-summary is-expanded">
+          <ChatMarkdown content={summary} />
+        </div>
+      ) : (
+        <p ref={previewRef} className="wo-worker-summary-preview">
+          {plainPreview}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function WorkerCard({
   batch,
   worker,
@@ -189,7 +273,6 @@ function WorkerCard({
   onSelectPlan?: (planRef: string) => void;
 }) {
   const [showThread, setShowThread] = useState(false);
-  const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
   const [resumeText, setResumeText] = useState("");
   const resumeWorker = useResumeOrchestrationWorker();
@@ -204,6 +287,8 @@ function WorkerCard({
     worker.status === "waiting_decision" ||
     worker.status === "reviewing" ||
     worker.status === "retrying";
+  const hasActions =
+    Boolean(rootRunId) || (!isActive && Boolean(worker.workerSessionId)) || isActive;
 
   async function handleResume() {
     if (!resumeText.trim()) return;
@@ -221,10 +306,9 @@ function WorkerCard({
   return (
     <div className={`wo-worker-card is-${worker.status}`}>
       <div className="wo-worker-head">
-        <div className="wo-worker-identity">
-          <code className="wo-task-key">{worker.taskKey}</code>
-          <strong>{worker.title}</strong>
-        </div>
+        <strong className="wo-worker-title" title={worker.title}>
+          {worker.title}
+        </strong>
         <span className={`wo-status-badge is-${worker.status}`}>
           {worker.status === "running" ||
           worker.status === "reviewing" ||
@@ -252,19 +336,21 @@ function WorkerCard({
               : cliToolLabel(worker.tool)
           }
         />
-        <span>{worker.role}</span>
+        <span className="wo-meta-role">{worker.role}</span>
+        {worker.repositoryAlias ? (
+          <span className="wa-repo-chip" title={worker.repositoryAlias}>
+            <GitBranch size={11} />
+            <span>{worker.repositoryAlias}</span>
+          </span>
+        ) : null}
         {worker.transport ? (
           <span className="wa-tag">{workerTransportLabel(worker.transport)}</span>
         ) : null}
-        <span>·</span>
-        <code>{worker.permissionMode}</code>
-        {worker.repositoryAlias ? (
-          <>
-            <span>·</span>
-            <span className="wa-repo-chip">
-              <GitBranch size={11} /> {worker.repositoryAlias}
-            </span>
-          </>
+        <code className="wo-meta-code">{worker.permissionMode}</code>
+        {worker.taskKey ? (
+          <code className="wo-task-key" title={worker.taskKey}>
+            {worker.taskKey}
+          </code>
         ) : null}
         {worker.attempt > 1 ? <span className="wa-tag">第 {worker.attempt} 轮</span> : null}
       </div>
@@ -281,35 +367,7 @@ function WorkerCard({
       ) : null}
 
       {worker.workerSummary?.summary ? (
-        <div className="wo-worker-summary-box">
-          <div className="wo-worker-summary-head">
-            <span>执行摘要</span>
-            <div className="wo-worker-summary-tools">
-              <CopyMessageButton content={worker.workerSummary.summary} />
-              {worker.workerSummary.summary.length > 500 ||
-              worker.workerSummary.summary.split("\n").length > 10 ? (
-                <button
-                  type="button"
-                  className="wo-summary-toggle-btn"
-                  onClick={() => setSummaryExpanded((v) => !v)}
-                >
-                  {summaryExpanded ? "收起" : "展开全文"}
-                </button>
-              ) : null}
-            </div>
-          </div>
-          <div
-            className={`wo-worker-summary${
-              (worker.workerSummary.summary.length > 500 ||
-                worker.workerSummary.summary.split("\n").length > 10) &&
-              !summaryExpanded
-                ? " is-clamped"
-                : ""
-            }`}
-          >
-            <ChatMarkdown content={worker.workerSummary.summary} />
-          </div>
-        </div>
+        <WorkerSummaryBox summary={worker.workerSummary.summary} />
       ) : null}
 
       {worker.livePlanEntries && worker.livePlanEntries.length > 0 ? (
@@ -352,50 +410,53 @@ function WorkerCard({
         </div>
       ) : null}
 
-      <div className="wo-worker-actions">
-        {rootRunId ? (
-          <button type="button" onClick={() => setShowThread((v) => !v)}>
-            {showThread ? "收起执行日志" : "查看实时日志与 Diff"}
-          </button>
-        ) : null}
-        {!isActive && (rootRunId || worker.workerSessionId) ? (
-          <>
+      {hasActions ? (
+        <div className="wo-worker-actions">
+          {rootRunId ? (
+            <button type="button" onClick={() => setShowThread((v) => !v)}>
+              {showThread ? "收起执行日志" : "查看实时日志与 Diff"}
+            </button>
+          ) : null}
+          {!isActive && (rootRunId || worker.workerSessionId) ? (
+            <>
+              <button
+                type="button"
+                disabled={reviewWorker.isPending}
+                onClick={() =>
+                  reviewWorker.mutate({
+                    batchId: batch.batchId,
+                    dispatchId: worker.dispatchId,
+                    workspaceId,
+                  })
+                }
+              >
+                <ShieldCheck size={12} />
+                <span>{reviewWorker.isPending ? "验收中…" : "主 Agent 验收"}</span>
+              </button>
+              <button type="button" onClick={() => setResumeOpen((v) => !v)}>
+                {resumeOpen ? "取消续跑" : "追问 / 打回重跑"}
+              </button>
+            </>
+          ) : null}
+          {isActive ? (
             <button
               type="button"
-              disabled={reviewWorker.isPending}
+              className="wo-action-stop"
+              disabled={cancelWorker.isPending}
               onClick={() =>
-                reviewWorker.mutate({
+                cancelWorker.mutate({
                   batchId: batch.batchId,
                   dispatchId: worker.dispatchId,
                   workspaceId,
                 })
               }
             >
-              <ShieldCheck size={12} />
-              <span>{reviewWorker.isPending ? "验收中…" : "主 Agent 验收"}</span>
+              <Square size={10} />
+              <span>中止</span>
             </button>
-            <button type="button" onClick={() => setResumeOpen((v) => !v)}>
-              {resumeOpen ? "取消续跑" : "追问 / 打回重跑"}
-            </button>
-          </>
-        ) : null}
-        {isActive ? (
-          <button
-            type="button"
-            disabled={cancelWorker.isPending}
-            onClick={() =>
-              cancelWorker.mutate({
-                batchId: batch.batchId,
-                dispatchId: worker.dispatchId,
-                workspaceId,
-              })
-            }
-          >
-            <Square size={11} />
-            <span>中止</span>
-          </button>
-        ) : null}
-      </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {resumeOpen ? (
         <div className="wo-resume-box">
@@ -559,60 +620,77 @@ export function WorkspaceOrchestrationPanel({
 
       {batches.length > 0 ? (
         <div className="wo-batch-list" aria-label="主/子 Agent 编排批次列表">
-          {batches.map((batch) => (
-            <article key={batch.batchId} className="wo-batch-card">
-              <header className="wo-batch-head">
-                <div>
-                  <div className="wo-batch-title-row">
-                    <strong>{batch.title}</strong>
-                    <span className={`wo-status-badge is-${batch.status}`}>
-                      {BATCH_STATUS_LABEL[batch.status]}
-                    </span>
-                    {batch.autoReviewPolicy.enabled ? (
-                      <span className="wa-tag">
-                        自动验收 ≤ {batch.autoReviewPolicy.maxRetriesPerWorker} 轮
+          {batches.map((batch) => {
+            const statusCounts = summarizeBatchWorkers(batch.workers);
+            return (
+              <article key={batch.batchId} className="wo-batch-card">
+                <header className="wo-batch-head">
+                  <div className="wo-batch-info">
+                    <div className="wo-batch-title-row">
+                      <strong>{batch.title}</strong>
+                      <span className={`wo-status-badge is-${batch.status}`}>
+                        {BATCH_STATUS_LABEL[batch.status]}
                       </span>
+                      {batch.autoReviewPolicy.enabled ? (
+                        <span className="wa-tag">
+                          自动验收 ≤ {batch.autoReviewPolicy.maxRetriesPerWorker} 轮
+                        </span>
+                      ) : null}
+                    </div>
+                    {batch.goal ? <p className="wo-batch-goal">{batch.goal}</p> : null}
+                    {statusCounts.length > 0 ? (
+                      <div className="wo-batch-counts" aria-label="任务状态统计">
+                        <span className="wo-batch-count-total">共 {batch.workers.length} 项</span>
+                        {statusCounts.map((item) => (
+                          <span
+                            key={item.status}
+                            className={`wo-batch-count-chip is-${item.status}`}
+                          >
+                            {item.label} {item.count}
+                          </span>
+                        ))}
+                      </div>
                     ) : null}
                   </div>
-                  {batch.goal ? <p className="wo-batch-goal">{batch.goal}</p> : null}
+                  <div className="wo-batch-actions">
+                    {batch.parentSessionId ? (
+                      <Link className="button-link" to={`/chat/${batch.parentSessionId}`}>
+                        <MessageSquare size={12} />
+                        <span>来源对话</span>
+                      </Link>
+                    ) : null}
+                    {isOrchestrationBatchActive(batch) ? (
+                      <button
+                        type="button"
+                        className="wo-action-stop"
+                        disabled={cancelBatch.isPending}
+                        onClick={() => cancelBatch.mutate({ batchId: batch.batchId, workspaceId })}
+                      >
+                        <Square size={10} />
+                        <span>中止</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </header>
+                {batch.summaryMd ? (
+                  <div className="wo-batch-summary">
+                    <ChatMarkdown content={batch.summaryMd} />
+                  </div>
+                ) : null}
+                <div className="wo-workers-grid">
+                  {batch.workers.map((worker) => (
+                    <WorkerCard
+                      key={worker.dispatchId}
+                      batch={batch}
+                      worker={worker}
+                      workspaceId={workspaceId}
+                      onSelectPlan={(planRef) => setSelectedPlanRef(planRef)}
+                    />
+                  ))}
                 </div>
-                <div className="wo-batch-actions">
-                  {batch.parentSessionId ? (
-                    <Link className="button-link" to={`/chat/${batch.parentSessionId}`}>
-                      <MessageSquare size={12} />
-                      <span>来源对话</span>
-                    </Link>
-                  ) : null}
-                  {isOrchestrationBatchActive(batch) ? (
-                    <button
-                      type="button"
-                      disabled={cancelBatch.isPending}
-                      onClick={() => cancelBatch.mutate({ batchId: batch.batchId, workspaceId })}
-                    >
-                      <Square size={11} />
-                      <span>中止</span>
-                    </button>
-                  ) : null}
-                </div>
-              </header>
-              {batch.summaryMd ? (
-                <div className="wo-batch-summary">
-                  <ChatMarkdown content={batch.summaryMd} />
-                </div>
-              ) : null}
-              <div className="wo-workers-grid">
-                {batch.workers.map((worker) => (
-                  <WorkerCard
-                    key={worker.dispatchId}
-                    batch={batch}
-                    worker={worker}
-                    workspaceId={workspaceId}
-                    onSelectPlan={(planRef) => setSelectedPlanRef(planRef)}
-                  />
-                ))}
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       ) : null}
 
